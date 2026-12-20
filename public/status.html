@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Stav služby – Krafto</title>
+  <meta name="description" content="Aktuální stav aplikace Krafto, plánované údržby a výpadky.">
+  <meta name="theme-color" content="#1C2226">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&display=swap">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/landing.css">
+  <script src="/theme.js"></script>
+  <script src="/status.js" defer></script>
+</head>
+<body class="site">
+
+<header class="site-head">
+  <a class="site-logo" href="/" aria-label="Krafto, úvodní stránka">
+    <img class="logo-on-light" src="/img/logo.svg" alt="Krafto" width="122" height="32">
+    <img class="logo-on-dark" src="/img/logo-light.svg" alt="Krafto" width="122" height="32">
+  </a>
+  <div class="site-actions">
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Přepnout vzhled"></button>
+    <a class="btn quiet" href="/app">Přihlásit se</a>
+  </div>
+</header>
+
+<main class="site-main status-page">
+  <h1>Stav služby</h1>
+  <p class="overall" id="overall" aria-live="polite"><span class="state">Zjišťuji stav…</span></p>
+  <p class="muted small" id="checked"></p>
+
+  <section id="active" hidden>
+    <h2>Právě teď</h2>
+    <ul class="notices" id="activeList"></ul>
+  </section>
+
+  <section>
+    <h2>Části služby</h2>
+    <ul class="components" id="components"></ul>
+  </section>
+
+  <section id="upcoming" hidden>
+    <h2>Plánovaná údržba</h2>
+    <ul class="notices" id="upcomingList"></ul>
+  </section>
+
+  <section>
+    <h2>Posledních 30 dní</h2>
+    <ul class="notices" id="pastList"></ul>
+  </section>
+
+  <p class="muted">Něco nefunguje a tady o tom nic není? Napište na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>
+</main>
+
+<footer class="site-foot">
+  <div>
+    <img class="logo-on-light" src="/img/logo.svg" alt="Krafto" width="92" height="24">
+    <img class="logo-on-dark" src="/img/logo-light.svg" alt="Krafto" width="92" height="24">
+    <p class="muted small">Cenové nabídky pro řemeslníky.</p>
+  </div>
+  <p class="small"><a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a><br><a href="/">krafto.cz</a><br><span class="muted">© 2026 Krafto</span></p>
+</footer>
+</body>
+</html>

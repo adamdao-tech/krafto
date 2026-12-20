@@ -77,8 +77,10 @@ async function router() {
   }
   document.body.classList.add('authed');
   $('#bar').hidden = false;
+  loadNotice();
   const isAdmin = !!S.me.user.isAdmin;
   $('#adminTab').hidden = !isAdmin;
+  document.body.classList.toggle('admin', isAdmin);
   if (S.me.tenant.status !== 'active' && !isAdmin) return viewInactive();
   const [, view, id] = (location.hash.slice(1) || '/nabidky').split('/');
   setTab(view);
@@ -88,7 +90,8 @@ async function router() {
     if (view === 'cenik') return await viewItems();
     if (view === 'firmy') return await viewCompanies(id);
     if (view === 'nastaveni') { S.me = await api('GET', '/api/me'); return viewSettings(); }
-    if (view === 'admin' && isAdmin) return await viewAdmin();
+    if (view === 'predplatne') return await viewBilling();
+    if (view === 'admin' && isAdmin) return await viewAdmin(id);
     return await viewQuotes();
   } catch (e) {
     if (e.status !== 401) renderError(e);
@@ -146,6 +149,22 @@ async function submitAuth(form, kind) {
 }
 
 // ---------- Nabídky: seznam ----------
+// Upozornění na zkušební verzi nebo končící předplatné.
+function planNote() {
+  const p = S.me && S.me.plan;
+  if (!p) return '';
+  if (p.expired) return `<div class="plan-note"><p>Předplatné ${esc(p.expiredPlan || '')} skončilo ${dateCz(p.until)}. <a href="#/predplatne">Prodloužit předplatné</a></p></div>`;
+  if (p.id === 'free') {
+    const left = Math.max(0, p.aiLimit - p.usage.aiTotal);
+    return `<div class="plan-note"><p>Zkušební verze: ${p.usage.quotesCreated >= p.quotes ? 'nabídka je vyčerpaná' : '1 nabídka zdarma'}, zbývá ${left} ${left === 1 ? 'dotaz' : left > 1 && left < 5 ? 'dotazy' : 'dotazů'} na AI. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
+  }
+  if (p.until) {
+    const days = Math.round((new Date(`${p.until}T12:00:00`) - Date.now()) / 86400000);
+    if (days <= 14) return `<div class="plan-note"><p>Předplatné končí ${dateCz(p.until)}. <a href="#/predplatne">Prodloužit</a></p></div>`;
+  }
+  return '';
+}
+
 async function viewQuotes() {
   const [q, c, it] = await Promise.all([api('GET', '/api/quotes'), api('GET', '/api/companies'), api('GET', '/api/items')]);
   S.quotes = q.quotes; S.companies = c.companies; S.items = it.items;
@@ -157,6 +176,7 @@ async function viewQuotes() {
       <div><h1>Nabídky</h1>${S.quotes.length ? `<p class="muted">${S.quotes.length} ${S.quotes.length === 1 ? 'nabídka' : S.quotes.length < 5 ? 'nabídky' : 'nabídek'}</p>` : ''}</div>
       <button class="primary" data-act="newQuote">Nová nabídka</button>
     </div>
+    ${planNote()}
     ${setup.length ? `<div class="hint"><p><b>Dva kroky na začátek</b></p>${setup.map((s) => `<p>${s}</p>`).join('')}</div>` : ''}
     ${S.quotes.length
       ? `<ul class="list">${S.quotes.map(quoteRow).join('')}</ul>`
@@ -177,8 +197,15 @@ function quoteRow(q) {
 
 async function newQuote(btn) {
   busy(btn, true, 'Zakládám…');
-  try { const r = await api('POST', '/api/quotes'); location.hash = `#/nabidka/${r.id}`; }
-  catch (e) { toast(e.message); busy(btn, false); }
+  try {
+    const r = await api('POST', '/api/quotes');
+    location.hash = `#/nabidka/${r.id}`;
+  } catch (e) {
+    busy(btn, false);
+    toast(e.message);
+    // Vyčerpaná zkušební verze: rovnou nabídneme předplatné.
+    if (e.status === 402) location.hash = '#/predplatne';
+  }
 }
 
 // ---------- Nabídka: editor ----------
@@ -193,7 +220,9 @@ async function viewQuote(id) {
       <div><p class="muted"><a href="#/nabidky">Nabídky</a></p><h1 class="num">${esc(qq.number)}</h1></div>
       <div class="row">
         <select data-q="status" aria-label="Stav nabídky">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${qq.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
-        <button data-act="print">Tisk / PDF</button>
+        <button data-act="pdf">PDF</button>
+        <button data-act="print">Tisk</button>
+        <button data-act="sendDialog">Odeslat e-mailem</button>
         <button class="quiet" data-act="delQuote">Smazat</button>
       </div>
     </div>
@@ -609,7 +638,14 @@ function renderImport() {
     <h2>Nahrát ceník</h2>
     <p class="muted">PDF, fotka ceníku nebo CSV (z Excelu přes Uložit jako → CSV). Položky přečte AI, vy je před uložením zkontrolujete.</p>
     <div class="stack">
-      <input type="file" id="importFile" accept=".pdf,image/*,.csv,.txt,.tsv" aria-label="Soubor s ceníkem">
+      <label class="drop" id="importDrop">
+        <input type="file" id="importFile" accept=".pdf,image/*,.csv,.txt,.tsv" aria-label="Soubor s ceníkem">
+        ${S.imp.file
+          ? `<span class="file">${esc(S.imp.file.name)} <span class="muted">(${fileSize(S.imp.file.size)})</span><button type="button" class="quiet" data-act="clearImportFile">Odebrat</button></span>
+             <span class="muted">Jiný soubor vyberete kliknutím sem.</span>`
+          : `<span><b>Vybrat soubor</b> nebo ho sem přetáhněte</span>
+             <span class="muted">PDF, fotka nebo CSV, nejvýš 15 MB</span>`}
+      </label>
       <label>…nebo vložte text ceníku<textarea id="importText" placeholder="Název – jednotka – cena"></textarea></label>
       <div class="row"><button class="primary" data-act="runImport">Přečíst ceník</button></div>
     </div>
@@ -631,8 +667,27 @@ function renderImport() {
       </div>` : ''}`;
 }
 
+const fileSize = (b) => (b >= 1048576 ? `${nf.format(Math.round(b / 104857.6) / 10)} MB` : `${Math.max(1, Math.round(b / 1024))} kB`);
+
+// Překreslí import a zachová rozepsaný text ceníku.
+function renderImportKeepText() {
+  const t = $('#importText') ? $('#importText').value : '';
+  renderImport();
+  if ($('#importText')) $('#importText').value = t;
+}
+
+// Zvýraznění plochy při přetahování souboru.
+['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => {
+  const d = e.target.closest && e.target.closest('.drop');
+  if (d) d.classList.add('over');
+}));
+['dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => {
+  const d = e.target.closest && e.target.closest('.drop');
+  if (d) d.classList.remove('over');
+}));
+
 async function runImport(btn) {
-  const file = $('#importFile').files[0];
+  const file = S.imp.file;
   const text = $('#importText').value;
   if (!file && !text.trim()) { toast('Vyberte soubor nebo vložte text.'); return; }
   const fd = new FormData();
@@ -654,7 +709,7 @@ async function saveImport(btn) {
   busy(btn, true, 'Ukládám…');
   try {
     await api('POST', '/api/items/bulk', { items });
-    S.imp = { open: false, busy: false, result: null };
+    S.imp = { open: false, busy: false, result: null, file: null };
     toast(`Uloženo ${items.length} položek do ceníku.`);
     await viewItems();
   } catch (e) { toast(e.message); busy(btn, false); }
@@ -767,7 +822,12 @@ function planSection() {
       ${box('Vytvořené nabídky', u.quotesCreated, p.quotes)}
       ${box('Firmy', u.companies, p.companies)}
     </div>
-    ${p.id === 'free' ? '<p>Zkušební verze obsahuje jednu nabídku a 5 dotazů na AI. Pro další práci si vyberte tarif. Ceny najdete na <a href="/#cenik">krafto.cz</a>, tarif vám zatím aktivujeme po domluvě na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>' : ''}
+    ${p.until ? `<p>Předplaceno do ${dateCz(p.until)}.</p>` : ''}
+    <a class="btn${p.id === 'free' ? ' primary' : ''}" href="#/predplatne">${p.id === 'free' ? 'Vybrat tarif a předplatit' : 'Předplatné a platby'}</a>
+  </section>
+  <section class="section">
+    <h2>Pomoc</h2>
+    <p>Když něco nefunguje, mrkněte na <a href="/status" target="_blank" rel="noopener">stav služby</a>, nebo napište na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>
   </section>`;
 }
 
@@ -799,7 +859,7 @@ function viewInactive() {
 // ---------- Správa platformy (admin) ----------
 const TENANT_STATUS = { active: 'Aktivní', pending: 'Čeká na schválení', blocked: 'Zablokovaný' };
 
-async function viewAdmin() {
+async function viewAdminAccounts() {
   const r = await api('GET', '/api/admin/tenants');
   S.admin = r;
   const t = r.tenants;
@@ -809,7 +869,8 @@ async function viewAdmin() {
   const costTxt = (u) => `${usd(u).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
   const monthTotal = t.reduce((sum, x) => sum + (x.ai_cost_month_uusd || 0), 0);
   render(`
-    <div class="head"><div><h1>Správa účtů</h1>
+    ${adminTabs('ucty')}
+    <div class="head"><div><h1>Účty</h1>
       <p class="muted">${t.length} účtů${pending ? `, ${pending} čeká na schválení` : ''}. Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. AI limit podle tarifu (zkušební celkem, ostatní za měsíc), bezpečnostní strop ${r.dailyAiLimit} dotazů denně. Tarif „Tester“ je zdarma pro řemeslníky, kteří aplikaci testují. Náklady na AI tento měsíc: <b>${costTxt(monthTotal)}</b> (odhad podle ceníku Claude API).</p></div></div>
     <section class="section"><div class="table-wrap"><table class="admin-table">
       <thead><tr><th>Účet</th><th>Stav</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">Fotky MB</th><th class="right">AI dnes/měsíc</th><th class="right">Náklad AI</th><th>Tarif</th><th class="right">Vlastní limit</th><th>Přihlášení</th><th></th></tr></thead>
@@ -820,7 +881,8 @@ async function viewAdmin() {
         <td class="right num">${x.quotes}</td><td class="right num">${x.items}</td><td class="right num">${mb(x.file_bytes)}</td>
         <td class="right num">${x.ai_today || 0} / ${x.ai_month || 0}</td>
         <td class="right num">${costTxt(x.ai_cost_month_uusd)}</td>
-        <td><select data-plan aria-label="Tarif účtu">${Object.entries(r.plans).map(([k, p]) => `<option value="${k}" ${x.plan === k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></td>
+        <td><select data-plan aria-label="Tarif účtu">${Object.entries(r.plans).map(([k, p]) => `<option value="${k}" ${x.plan === k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+          ${x.plan_until ? `<br><span class="small ${x.plan_until < new Date().toISOString().slice(0, 10) ? 'danger' : 'muted'}">do ${dateCz(x.plan_until)}</span>` : ''}</td>
         <td class="qty"><input data-ailimit value="${x.ai_limit == null ? '' : esc(x.ai_limit)}" placeholder="${(r.plans[x.plan] || r.plans.free).ai}" inputmode="numeric" aria-label="Vlastní limit AI dotazů"></td>
         <td class="small">${x.last_login ? dateCz(x.last_login) : '–'}</td>
         <td><div class="row">
@@ -840,6 +902,391 @@ async function adminUpdate(tr, patch) {
   } catch (e) { toast(e.message); return false; }
 }
 
+
+// ---------- PDF a odeslání e-mailem ----------
+const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
+
+async function openPdf() {
+  const url = `/api/quotes/${encodeURIComponent(S.quote.id)}/pdf`;
+  // Okno otevřeme hned při kliknutí, jinak by ho prohlížeč po uložení zablokoval.
+  const w = window.open('about:blank', '_blank');
+  await flushSave();
+  if (w) w.location.href = url; else location.href = url;
+  // Na počítači PDF rovnou i stáhneme; v mobilu ho stáhnete z náhledu (Sdílet → Uložit).
+  if (!isTouch()) {
+    const a = document.createElement('a');
+    a.href = `${url}?dl=1`; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
+  }
+}
+
+function defaultMessage() {
+  const q = S.quote;
+  const c = S.companies.find((x) => x.id === q.company_id) || {};
+  return `Dobrý den,\nv příloze posílám cenovou nabídku${q.title ? ` na ${q.title}` : ''}.\nKdyby vám cokoli nebylo jasné, ozvěte se.\n\nS pozdravem\n${c.name || S.me.user.name || ''}${c.phone ? `\n${c.phone}` : ''}`;
+}
+
+async function openSendDialog() {
+  await flushSave();
+  const q = S.quote;
+  if (!q.lines.length) { toast('Nabídka zatím nemá žádné položky.'); return; }
+  let dlg = $('#sendDlg');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'sendDlg'; dlg.className = 'dlg'; document.body.appendChild(dlg); }
+  dlg.innerHTML = `<form data-form="sendQuote" method="dialog">
+    <h2>Odeslat nabídku ${esc(q.number)}</h2>
+    ${S.me.mail ? '' : '<p class="muted small">Odesílání e-mailů se ještě zapíná. Když to zatím nepůjde, stáhněte nabídku jako PDF.</p>'}
+    <label>E-mail zákazníka<input name="to" type="email" inputmode="email" autocomplete="off" value="${esc(q.customer_email)}" placeholder="zakaznik@example.cz"></label>
+    <label>Zpráva<textarea name="message" rows="7">${esc(defaultMessage())}</textarea></label>
+    <label class="check"><input type="checkbox" name="copy" checked> Poslat kopii i mně (${esc(S.me.user.email)})</label>
+    <p class="muted small">Odejde z adresy nabidky@krafto.cz pod vaším jménem, s nabídkou v PDF. Když zákazník odpoví, odpověď přijde vám.</p>
+    <ul class="sent-log" id="sentLog"></ul>
+    <div class="row">
+      <button type="button" class="quiet" data-act="closeDlg">Zrušit</button>
+      <button type="button" data-act="sendSelf">Poslat jen sobě</button>
+      <button type="submit" class="primary">Odeslat zákazníkovi</button>
+    </div>
+  </form>`;
+  dlg.showModal();
+  if (!q.customer_email) $('input[name=to]', dlg).focus();
+  api('GET', `/api/quotes/${encodeURIComponent(q.id)}/emails`).then((r) => {
+    const log = $('#sentLog');
+    if (log && r.emails.length) log.innerHTML = r.emails.slice(0, 5).map((m) => `<li>${m.status === 'sent' ? 'Odesláno' : 'Neodešlo'} ${new Date(m.created).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })} na ${esc(m.to_addr)}</li>`).join('');
+  }).catch(() => {});
+}
+
+async function sendQuote(form, self) {
+  const btn = self ? $('[data-act=sendSelf]', form) : $('button[type=submit]', form);
+  const body = self ? { self: true } : { to: form.to.value.trim(), message: form.message.value, copy: form.copy.checked };
+  if (!self && !body.to) { toast('Vyplňte e-mail zákazníka.'); form.to.focus(); return; }
+  busy(btn, true, 'Odesílám…');
+  try {
+    const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/send`, body);
+    $('#sendDlg').close();
+    toast(self ? `PDF odesláno na ${r.to}.` : `Nabídka odeslána na ${r.to}.`);
+    if (!self) {
+      if (!S.quote.customer_email) { S.quote.customer_email = body.to; const f = $('[data-q=customer_email]'); if (f) f.value = body.to; scheduleSave(); }
+      if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
+    }
+  } catch (e) { toast(e.message); }
+  busy(btn, false);
+}
+
+// ---------- Předplatné ----------
+const PERIODS = [[1, 'Měsíčně', ''], [3, '3 měsíce', '−5 %'], [6, '6 měsíců', '−10 %'], [12, 'Ročně', '−20 %']];
+const monthsCz = (m) => (m === 1 ? '1 měsíc' : m < 5 ? `${m} měsíce` : `${m} měsíců`);
+
+function loadQrLib() {
+  if (window.qrcode) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const sc = document.createElement('script'); sc.src = '/vendor/qrcode.js'; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc);
+  });
+}
+
+async function viewBilling() {
+  S.billing = await api('GET', '/api/billing');
+  S.billing.period = S.billing.period || 12;
+  renderBilling();
+}
+
+function renderBilling() {
+  const b = S.billing;
+  const cur = b.current;
+  const p = S.me.plan;
+  const pend = b.pending;
+  const status = cur.expired
+    ? `<div class="plan-note"><p><b>Předplatné ${esc(PLAN_NAME(cur.stored))} skončilo ${dateCz(cur.until)}.</b> Účet teď běží ve zkušební verzi. Hotové nabídky zůstaly, nové vytvoříte po prodloužení.</p></div>`
+    : cur.id === 'free'
+      ? '<div class="plan-note"><p><b>Máte zkušební verzi:</b> jedna nabídka a 5 dotazů na AI. Vyberte si tarif níže.</p></div>'
+      : cur.id === 'tester'
+        ? '<div class="plan-note"><p><b>Máte testovací účet, vše je zdarma.</b> Děkujeme, že Krafto zkoušíte.</p></div>'
+        : `<div class="plan-note"><p><b>Tarif ${esc(cur.name)}</b>${cur.until ? ` předplacený do ${dateCz(cur.until)}` : ''}. Prodloužit můžete kdykoli, nové období navazuje na to stávající.</p></div>`;
+  render(`
+    <div class="head"><div><h1>Předplatné</h1><p class="muted">AI dotazy tento měsíc: ${p.aiPeriod === 'month' ? `${p.usage.aiMonth} z ${p.aiLimit}` : `${p.usage.aiTotal} z ${p.aiLimit} (zkušební)`}</p></div></div>
+    ${status}
+    ${pend ? payBox(pend) : ''}
+    <section class="section">
+      <h2>${cur.id === 'free' || cur.id === 'tester' ? 'Vyberte tarif' : 'Prodloužit nebo změnit tarif'}</h2>
+      <div class="period-tabs" role="group" aria-label="Délka předplatného">
+        ${PERIODS.map(([m, l, d]) => `<button type="button" data-act="billPeriod" data-m="${m}" aria-pressed="${b.period === m}">${l}${d ? `<span>${d}</span>` : ''}</button>`).join('')}
+      </div>
+      <div class="plan-cards">
+        ${b.plans.map((pl) => {
+          const total = pl.prices[b.period];
+          return `<div class="plan-card${cur.id === pl.id && !cur.expired ? ' current' : ''}">
+            <h3>${esc(pl.name)}</h3>
+            <div><span class="price">${kc(Math.round(total / b.period))}</span> <span class="muted">měsíčně</span></div>
+            <span class="muted small">${b.period === 1 ? 'platba každý měsíc' : `${kc(total)} za ${monthsCz(b.period)}`}</span>
+            <ul><li>Neomezeně nabídek</li><li>${pl.aiMonth} AI dotazů měsíčně</li><li>${pl.companies === 1 ? '1 firma' : `${pl.companies} firmy`} na nabídkách</li></ul>
+            <button type="button" data-act="orderPlan" data-plan="${pl.id}">${cur.id === pl.id && !cur.expired ? 'Prodloužit' : 'Objednat'} za ${kc(total)}</button>
+          </div>`;
+        }).join('')}
+      </div>
+      <p class="muted small">Platí se převodem nebo QR kódem z bankovní aplikace. Tarif zapneme, jakmile platba dorazí na účet. Platbu kartou, Apple Pay a Google Pay připravujeme. Dotazy na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>
+    </section>
+    ${b.orders.filter((o) => o.status === 'paid').length ? `<section class="section"><h2>Zaplacené období</h2><ul class="list plain">
+      ${b.orders.filter((o) => o.status === 'paid').map((o) => `<li>${esc(o.planName)}, ${monthsCz(o.months)}: ${dateCz(o.period_from)} až ${dateCz(o.period_to)}, ${kc(o.amount)}</li>`).join('')}
+    </ul></section>` : ''}
+  `);
+  if (pend && pend.payment.spayd) drawQr(pend.payment.spayd);
+}
+
+const PLAN_NAME = (k) => ({ start: 'Start', profi: 'Profi', tym: 'Tým' }[k] || k);
+
+function payBox(o) {
+  const pay = o.payment;
+  return `<section class="section" id="payBox">
+    <h2>Objednávka čeká na platbu</h2>
+    <p>${esc(o.planName)} na ${monthsCz(o.months)}. ${pay.configured ? 'Zaplaťte převodem nebo naskenujte QR kód v bankovní aplikaci.' : 'Platební údaje vám pošleme e-mailem, variabilní symbol je níže.'}</p>
+    <div class="pay">
+      <dl>
+        <dt>Částka</dt><dd>${kc(o.amount)}</dd>
+        ${pay.configured ? `<dt>Účet</dt><dd>${esc(pay.account)}</dd>` : ''}
+        <dt>Variabilní symbol</dt><dd>${esc(o.vs)}</dd>
+      </dl>
+      ${pay.spayd ? '<div class="qr" id="qr" aria-label="QR kód pro platbu"></div>' : ''}
+    </div>
+    <div class="row" style="margin-top:14px"><button type="button" class="quiet" data-act="cancelOrder" data-id="${esc(o.id)}">Zrušit objednávku</button></div>
+  </section>`;
+}
+
+async function drawQr(text) {
+  try {
+    await loadQrLib();
+    const qr = window.qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    const box = $('#qr');
+    if (box) box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true, alt: 'QR platba' });
+  } catch { const box = $('#qr'); if (box) box.remove(); }
+}
+
+async function orderPlan(btn) {
+  const pl = S.billing.plans.find((x) => x.id === btn.dataset.plan);
+  const m = S.billing.period;
+  if (!confirm(`Objednat ${pl.name} na ${monthsCz(m)} za ${kc(pl.prices[m])}?`)) return;
+  busy(btn, true, 'Objednávám…');
+  try {
+    await api('POST', '/api/billing/order', { plan: pl.id, months: m });
+    const period = S.billing.period;
+    await viewBilling();
+    S.billing.period = period;
+    const box = $('#payBox'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    toast('Objednávka vytvořena. Platební údaje jsme poslali i e-mailem.');
+  } catch (e) { toast(e.message); busy(btn, false); }
+}
+
+// ---------- Oznámení o údržbě ----------
+async function loadNotice() {
+  if (S.noticeLoaded) return;
+  S.noticeLoaded = true;
+  try {
+    const r = await fetch('/api/status', { credentials: 'same-origin' }).then((x) => x.json());
+    const soon = Date.now() + 48 * 3600000;
+    const n = r.notices.find((x) => x.phase === 'active' && x.kind !== 'info')
+      || r.notices.find((x) => x.phase === 'upcoming' && x.kind === 'maintenance' && x.starts <= soon);
+    const bar = $('#noticeBar');
+    if (!n || !bar) return;
+    const when = (t) => new Date(t).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+    bar.className = `notice-bar${n.kind === 'incident' ? ' incident' : ''}`;
+    bar.innerHTML = `<b>${n.kind === 'maintenance' ? (n.phase === 'active' ? 'Probíhá údržba' : `Plánovaná údržba ${when(n.starts)}${n.ends ? `–${new Date(n.ends).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })}` : ''}`) : 'Potíže se službou'}:</b>
+      <span>${esc(n.title)}</span> <a href="/status" target="_blank" rel="noopener">Podrobnosti</a>`;
+    bar.hidden = false;
+  } catch { /* stav služby není kritický */ }
+}
+
+// ---------- Admin: záložky ----------
+function adminTabs(active) {
+  const pending = S.adminPending || 0;
+  const tabs = [['ucty', 'Účty', '#/admin'], ['predplatne', 'Předplatné', '#/admin/predplatne'], ['grafy', 'Grafy', '#/admin/grafy'], ['stav', 'Stav služby', '#/admin/stav']];
+  return `<nav class="subtabs" aria-label="Správa">${tabs.map(([k, l, h]) => `<a href="${h}" ${k === active ? 'aria-current="page"' : ''}>${l}${k === 'predplatne' && pending ? `<span class="count">${pending}</span>` : ''}</a>`).join('')}</nav>`;
+}
+
+async function viewAdmin(sub) {
+  if (sub === 'predplatne') return viewAdminBilling();
+  if (sub === 'grafy') return viewAdminStats();
+  if (sub === 'stav') return viewAdminStatus();
+  return viewAdminAccounts();
+}
+
+async function viewAdminBilling() {
+  const [r, t] = await Promise.all([api('GET', '/api/admin/subscriptions'), api('GET', '/api/admin/tenants')]);
+  S.adminSubs = r;
+  S.adminPending = r.subscriptions.filter((x) => x.status === 'pending').length;
+  const st = { pending: 'Čeká na platbu', paid: 'Zaplaceno', cancelled: 'Zrušeno' };
+  render(`
+    ${adminTabs('predplatne')}
+    <div class="head"><div><h1>Předplatné</h1><p class="muted">Po připsání platby klikněte na Zaplaceno: tarif se zapne a prodlouží. Platbu mimo objednávku zadáte dole.</p></div></div>
+    <section class="section"><div class="table-wrap"><table class="admin-table">
+      <thead><tr><th>Účet</th><th>Tarif</th><th class="right">Částka</th><th>VS</th><th>Stav</th><th>Období</th><th></th></tr></thead>
+      <tbody>${r.subscriptions.length ? r.subscriptions.map((x) => `<tr>
+        <td><b>${esc(x.tenant_name)}</b><br><span class="muted small">${esc(x.email || '')}, ${dateCz(x.created)}</span></td>
+        <td>${esc(x.planName)}, ${monthsCz(x.months)}</td>
+        <td class="right num">${kc(x.amount)}</td>
+        <td class="num">${esc(x.vs)}</td>
+        <td><span class="status ${x.status === 'paid' ? 'prijata' : x.status === 'cancelled' ? 'zamitnuta' : ''}">${st[x.status]}</span>${x.source === 'manual' ? '<br><span class="muted small">zadáno ručně</span>' : ''}</td>
+        <td class="small">${x.period_from ? `${dateCz(x.period_from)} až ${dateCz(x.period_to)}` : '–'}</td>
+        <td><div class="row">${x.status === 'pending' ? `<button data-act="subPaid" data-id="${esc(x.id)}">Zaplaceno</button><button class="quiet" data-act="subCancel" data-id="${esc(x.id)}">Zrušit</button>` : ''}</div></td>
+      </tr>`).join('') : '<tr><td colspan="7" class="muted">Zatím žádné objednávky.</td></tr>'}</tbody></table></div></section>
+    <form class="section" data-form="manualSub">
+      <h2>Zadat platbu ručně</h2>
+      <div class="grid">
+        <label>Účet<select name="tenant_id">${t.tenants.map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (${esc(x.email || '')})</option>`).join('')}</select></label>
+        <label>Tarif<select name="plan">${Object.entries(r.plans).map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join('')}</select></label>
+        <label>Délka<select name="months">${PERIODS.map(([m, l]) => `<option value="${m}">${l === 'Měsíčně' ? '1 měsíc' : l === 'Ročně' ? '12 měsíců' : l}</option>`).join('')}</select></label>
+        <label>Částka v Kč<input name="amount" inputmode="numeric" placeholder="podle ceníku"></label>
+      </div>
+      <div class="row"><button class="primary" type="submit">Uložit platbu a zapnout tarif</button></div>
+    </form>`);
+}
+
+// ---------- Admin: grafy ----------
+const cz0 = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 0 });
+// Čisté hodnoty osy: krok 1, 2 nebo 5 × 10^n, nejvýš 5 čar.
+function axisTicks(max) {
+  const raw = Math.max(1, max) / 4;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  // Počty i korunové částky jsou celá čísla, takže krok osy je aspoň 1.
+  const step = Math.max(1, [1, 2, 5, 10].map((k) => k * p).find((k) => k >= raw));
+  const top = step * Math.ceil(Math.max(1, max) / step);
+  const ticks = [];
+  for (let v = 0; v <= top + 1e-9; v += step) ticks.push(v);
+  return { top, ticks };
+}
+
+// Sloupcový graf v SVG: jedna nebo dvě řady, mřížka, popisky os, tooltip přes data-tip.
+function barChart({ labels, series, unit = '', fmt = (v) => cz0.format(v) }) {
+  const W = 440, H = 200, L = 46, R = 6, T = 14, B = 26;
+  const pw = W - L - R, ph = H - T - B;
+  const { top: max, ticks } = axisTicks(Math.max(...series.flatMap((s) => s.values)));
+  const band = pw / labels.length;
+  const n = series.length;
+  const gap = 2;
+  const bw = Math.min(24, (band * 0.7 - gap * (n - 1)) / n);
+  const y = (v) => T + ph - (v / max) * ph;
+  const bar = (x, v, cls) => {
+    const h = Math.max(0, ph - (y(v) - T));
+    if (h <= 0) return '';
+    const r = Math.min(4, h, bw / 2), top = y(v), b = T + ph;
+    return `<path class="mk ${cls}" d="M${x},${b} L${x},${top + r} Q${x},${top} ${x + r},${top} L${x + bw - r},${top} Q${x + bw},${top} ${x + bw},${top + r} L${x + bw},${b} Z"/>`;
+  };
+  const every = Math.ceil(labels.length / 5);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map((s) => s.name).join(', '))}">`;
+  svg += `<g class="grid">${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`).join('')}</g>`;
+  svg += ticks.map((v) => `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${esc(fmt(v))}</text>`).join('');
+  labels.forEach((lab, i) => {
+    const x0 = L + i * band + (band - (bw * n + gap * (n - 1))) / 2;
+    const tip = series.map((s) => `${s.name}: ${fmt(s.values[i])}${unit}`).join('|');
+    svg += `<g data-tip="${esc(lab)}|${esc(tip)}" tabindex="0"><rect class="hit" x="${L + i * band}" y="${T}" width="${band}" height="${ph}"/>`;
+    series.forEach((s, k) => { svg += bar(x0 + k * (bw + gap), s.values[i], s.cls); });
+    svg += '</g>';
+    if (i % every === 0 || i === labels.length - 1) svg += `<text x="${L + i * band + band / 2}" y="${H - 8}" text-anchor="middle">${esc(lab)}</text>`;
+  });
+  // Popisek jen u poslední hodnoty první řady (aktuální období).
+  const last = series[0].values[labels.length - 1];
+  if (last > 0) {
+    const x0 = L + (labels.length - 1) * band + (band - (bw * n + gap * (n - 1))) / 2;
+    svg += `<text class="val" x="${x0 + bw / 2}" y="${y(last) - 5}" text-anchor="middle">${esc(fmt(last))}</text>`;
+  }
+  svg += '</svg>';
+  const legend = n > 1 ? `<ul class="legend">${series.map((s, k) => `<li><i class="k${k + 1}"></i>${esc(s.name)}</li>`).join('')}</ul>` : '';
+  const table = `<details><summary>Zobrazit jako tabulku</summary><div class="table-wrap"><table><thead><tr><th>Období</th>${series.map((s) => `<th class="right">${esc(s.name)}</th>`).join('')}</tr></thead>
+    <tbody>${labels.map((lab, i) => `<tr><td>${esc(lab)}</td>${series.map((s) => `<td class="right num">${esc(fmt(s.values[i]))}${unit}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
+  return legend + svg + table;
+}
+
+async function viewAdminStats() {
+  const r = await api('GET', '/api/admin/stats');
+  const t = r.totals;
+  S.adminPending = t.pendingOrders;
+  const wk = r.weeks.map((d) => { const x = new Date(`${d}T12:00:00`); return `${x.getDate()}. ${x.getMonth() + 1}.`; });
+  const mo = r.months.map((m) => { const [yy, mm] = m.split('-'); return `${Number(mm)}/${yy.slice(2)}`; });
+  const tile = (label, value, note) => `<div class="tile"><span>${label}</span><b>${value}</b>${note ? `<small>${note}</small>` : ''}</div>`;
+  const planRows = Object.entries(r.plans);
+  render(`
+    ${adminTabs('grafy')}
+    <div class="head"><div><h1>Grafy</h1><p class="muted">Náklady na AI přepočtené kurzem ${nf.format(r.usdCzk)} Kč za dolar.</p></div></div>
+    <div class="tiles">
+      ${tile('Účty celkem', cz0.format(t.accounts), `${cz0.format(t.newMonth)} nových tento měsíc`)}
+      ${tile('Platící', cz0.format(t.paying), `${cz0.format(t.testers)} testerů`)}
+      ${tile('Tržby tento měsíc', kc(t.revenueMonth), `celkem ${kc(t.revenueTotal)}`)}
+      ${tile('Náklady AI tento měsíc', kc(t.aiCostMonthCzk))}
+      ${tile('Odeslané e-maily', cz0.format(t.mailsMonth), 'tento měsíc')}
+      ${tile('Chyby serveru', cz0.format(t.errorsDay), 'za 24 hodin')}
+    </div>
+    ${t.pendingOrders ? `<p class="plan-note"><a href="#/admin/predplatne">${t.pendingOrders} ${t.pendingOrders === 1 ? 'objednávka čeká' : 'objednávky čekají'} na potvrzení platby</a></p>` : ''}
+    <div class="charts">
+      <section class="section chart"><h2>Tržby a náklady na AI</h2><p class="sub">Kč po měsících</p>
+        ${barChart({ labels: mo, series: [{ name: 'Tržby', values: r.revenue, cls: 's1' }, { name: 'Náklady AI', values: r.aiCostCzk, cls: 's2' }], unit: ' Kč' })}</section>
+      <section class="section chart"><h2>Nové účty</h2><p class="sub">Registrace po týdnech</p>
+        ${barChart({ labels: wk, series: [{ name: 'Nové účty', values: r.registrations, cls: 's1' }] })}</section>
+      <section class="section chart"><h2>Vytvořené nabídky</h2><p class="sub">Všechny účty po týdnech</p>
+        ${barChart({ labels: wk, series: [{ name: 'Nabídky', values: r.quotes, cls: 's1' }] })}</section>
+      <section class="section chart"><h2>Účty podle tarifu</h2><p class="sub">Aktuální stav</p>
+        ${barChart({ labels: planRows.map(([k]) => r.planNames[k].replace(' (zdarma)', '')), series: [{ name: 'Účty', values: planRows.map(([, v]) => v), cls: 's1' }] })}</section>
+    </div>`);
+}
+
+// Tooltip grafů (myš i klávesnice); text vkládáme přes textContent.
+function showTip(el, x, y) {
+  const tip = $('#tip');
+  const [head, ...rows] = el.dataset.tip.split('|');
+  tip.textContent = '';
+  rows.forEach((row) => {
+    const i = row.lastIndexOf(': ');
+    const b = document.createElement('b'); b.textContent = row.slice(i + 2);
+    const sp = document.createElement('span'); sp.textContent = `${row.slice(0, i)}, ${head}`;
+    tip.append(b, sp);
+  });
+  tip.hidden = false;
+  const r = tip.getBoundingClientRect();
+  tip.style.left = `${Math.min(window.innerWidth - r.width - 8, x + 12)}px`;
+  tip.style.top = `${Math.max(8, y - r.height - 12)}px`;
+}
+document.addEventListener('pointermove', (e) => {
+  const el = e.target.closest && e.target.closest('[data-tip]');
+  if (el) showTip(el, e.clientX, e.clientY); else if (!$('#tip').hidden) $('#tip').hidden = true;
+});
+document.addEventListener('focusin', (e) => {
+  const el = e.target.closest && e.target.closest('[data-tip]');
+  if (el) { const b = el.getBoundingClientRect(); showTip(el, b.left + b.width / 2, b.top + 20); }
+});
+document.addEventListener('focusout', () => { const t = $('#tip'); if (t) t.hidden = true; });
+
+// ---------- Admin: stav služby ----------
+const NOTICE_KIND = { maintenance: 'Plánovaná údržba', incident: 'Výpadek nebo potíže', info: 'Informace' };
+const STATE_TXT = { ok: 'Funguje', degraded: 'Potíže', down: 'Nefunguje', off: 'Vypnuto', maintenance: 'Údržba' };
+
+async function viewAdminStatus() {
+  const [st, n] = await Promise.all([fetch('/api/status').then((x) => x.json()), api('GET', '/api/admin/notices')]);
+  const when = (t) => new Date(t).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' });
+  const local = (d) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16); };
+  render(`
+    ${adminTabs('stav')}
+    <div class="head"><div><h1>Stav služby</h1><p class="muted">Veřejně na <a href="/status" target="_blank" rel="noopener">krafto.cz/status</a>. Probíhající údržba a výpadky se zobrazí i v aplikaci.</p></div></div>
+    <section class="section">
+      <h2>Teď</h2>
+      <ul class="list plain">${st.components.map((c) => `<li><span class="state ${c.state}">${esc(c.name)}</span> <span class="muted">${STATE_TXT[c.state]}${c.note ? `, ${esc(c.note)}` : ''}</span></li>`).join('')}</ul>
+    </section>
+    <form class="section" data-form="notice">
+      <h2>Nové oznámení</h2>
+      <div class="grid">
+        <label>Typ<select name="kind">${Object.entries(NOTICE_KIND).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label>Nadpis<input name="title" required placeholder="např. Aktualizace databáze"></label>
+        <label>Začátek<input name="starts" type="datetime-local" value="${local(new Date(Date.now() + 86400000))}"></label>
+        <label>Konec (nepovinné)<input name="ends" type="datetime-local"></label>
+        <label class="wide">Popis pro zákazníky<textarea name="body" placeholder="Co se bude dít a co to pro zákazníky znamená."></textarea></label>
+      </div>
+      <div class="row"><button class="primary" type="submit">Zveřejnit oznámení</button></div>
+    </form>
+    <section class="section">
+      <h2>Oznámení</h2>
+      ${n.notices.length ? `<ul class="list plain">${n.notices.map((x) => `<li>
+        <b>${esc(x.title)}</b> <span class="muted">${NOTICE_KIND[x.kind]}, ${when(x.starts)}${x.ends ? ` až ${when(x.ends)}` : ''}${x.resolved_at ? `, vyřešeno ${when(x.resolved_at)}` : ''}</span>
+        ${x.body ? `<br><span class="small">${esc(x.body)}</span>` : ''}
+        <div class="row">${x.resolved_at ? '' : `<button data-act="noticeResolve" data-id="${esc(x.id)}">Označit jako vyřešené</button>`}<button class="quiet" data-act="noticeDelete" data-id="${esc(x.id)}">Smazat</button></div>
+      </li>`).join('')}</ul>` : '<p class="muted">Zatím žádná oznámení.</p>'}
+    </section>`);
+}
+
 // ---------- Události (delegace, bez inline skriptů kvůli CSP) ----------
 const actions = {
   reload: () => { S.me = null; $('#tabs').hidden = false; router(); },
@@ -851,6 +1298,29 @@ const actions = {
     try { await api('DELETE', `/api/quotes/${S.quote.id}`); S.quote = null; toast('Nabídka smazána.'); location.hash = '#/nabidky'; } catch (e) { toast(e.message); }
   },
   print: async () => { await flushSave(); printQuote(); },
+  pdf: () => openPdf(),
+  sendDialog: () => openSendDialog(),
+  sendSelf: (el) => sendQuote(el.closest('form'), true),
+  closeDlg: (el) => el.closest('dialog').close(),
+  billPeriod: (el) => { S.billing.period = Number(el.dataset.m); renderBilling(); },
+  orderPlan: (el) => orderPlan(el),
+  cancelOrder: async (el) => {
+    if (!confirm('Zrušit objednávku? Pokud jste už zaplatili, napište nám raději na kontakt@krafto.cz.')) return;
+    try { await api('DELETE', `/api/billing/order/${el.dataset.id}`); toast('Objednávka zrušena.'); viewBilling(); } catch (e) { toast(e.message); }
+  },
+  subPaid: async (el) => {
+    if (!confirm('Platba dorazila? Tarif se zapne a prodlouží.')) return;
+    try { const r = await api('POST', `/api/admin/subscriptions/${el.dataset.id}/paid`); toast(`Zaplaceno, tarif platí do ${dateCz(r.to)}.`); viewAdminBilling(); } catch (e) { toast(e.message); }
+  },
+  subCancel: async (el) => {
+    if (!confirm('Zrušit objednávku?')) return;
+    try { await api('POST', `/api/admin/subscriptions/${el.dataset.id}/cancel`); viewAdminBilling(); } catch (e) { toast(e.message); }
+  },
+  noticeResolve: async (el) => { try { await api('POST', `/api/admin/notices/${el.dataset.id}/resolve`); viewAdminStatus(); } catch (e) { toast(e.message); } },
+  noticeDelete: async (el) => {
+    if (!confirm('Smazat oznámení?')) return;
+    try { await api('DELETE', `/api/admin/notices/${el.dataset.id}`); viewAdminStatus(); } catch (e) { toast(e.message); }
+  },
   addItem: (el) => {
     const i = S.items.find((x) => x.id === el.dataset.id);
     if (!i) return;
@@ -873,6 +1343,7 @@ const actions = {
   runImport: (el) => runImport(el),
   saveImport: (el) => saveImport(el),
   clearImport: () => { S.imp.result = null; renderImport(); },
+  clearImportFile: (el, e) => { e.preventDefault(); S.imp.file = null; renderImportKeepText(); },
   delItem: async (el) => {
     const i = S.items.find((x) => x.id === el.dataset.id);
     if (!i || !confirm(`Smazat z ceníku „${i.name}“? Hotové nabídky se nezmění.`)) return;
@@ -890,14 +1361,14 @@ const actions = {
     const on = x.plan !== 'tester';
     if (await adminUpdate(tr, { plan: on ? 'tester' : 'free', status: on ? 'active' : x.status })) {
       toast(on ? 'Účet je testovací, má vše zdarma.' : 'Účet je zpět ve zkušební verzi.');
-      viewAdmin();
+      viewAdminAccounts();
     }
   },
   adminStatus: async (el) => {
     const tr = el.closest('tr');
     const name = $('b', tr).textContent;
     if (el.dataset.status === 'blocked' && !confirm(`Zablokovat účet ${name}? Uživatel se hned odhlásí.`)) return;
-    if (await adminUpdate(tr, { status: el.dataset.status })) { toast('Účet upraven.'); viewAdmin(); }
+    if (await adminUpdate(tr, { status: el.dataset.status })) { toast('Účet upraven.'); viewAdminAccounts(); }
   },
   logout: async () => { await api('POST', '/api/auth/logout'); S.me = null; $('#tabs').hidden = false; location.hash = ''; showAuth('login'); },
 };
@@ -916,6 +1387,21 @@ document.addEventListener('submit', (e) => {
   if (kind === 'login' || kind === 'register') return submitAuth(f, kind);
   if (kind === 'company') return submitCompany(f);
   if (kind === 'settings') return submitSettings(f);
+  if (kind === 'sendQuote') return sendQuote(f, false);
+  if (kind === 'manualSub') {
+    const btn = $('button[type=submit]', f);
+    busy(btn, true, 'Ukládám…');
+    return api('POST', '/api/admin/subscriptions', Object.fromEntries(new FormData(f)))
+      .then((r) => { toast(`Uloženo, tarif platí do ${dateCz(r.to)}.`); viewAdminBilling(); })
+      .catch((err) => { toast(err.message); busy(btn, false); });
+  }
+  if (kind === 'notice') {
+    const d = Object.fromEntries(new FormData(f));
+    const iso = (v) => (v ? new Date(v).toISOString() : '');
+    return api('POST', '/api/admin/notices', { ...d, starts: iso(d.starts), ends: iso(d.ends) })
+      .then(() => { toast('Oznámení zveřejněno.'); viewAdminStatus(); })
+      .catch((err) => toast(err.message));
+  }
   if (kind === 'addItem') {
     const data = Object.fromEntries(new FormData(f));
     api('POST', '/api/items', data).then(() => { toast('Položka přidána.'); S.itemFilter = ''; return viewItems(); }).catch((err) => toast(err.message));
@@ -954,6 +1440,12 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.id === 'intakePhotos') { addIntakePhotos([...el.files]); el.value = ''; }
+  else if (el.id === 'importFile') {
+    const f = el.files[0];
+    if (f && f.size > 15 * 1024 * 1024) { toast('Soubor je větší než 15 MB.'); el.value = ''; return; }
+    S.imp.file = f || null;
+    renderImportKeepText();
+  }
   else if (el.id === 'quotePhotos') { uploadQuotePhotos([...el.files]); el.value = ''; }
   else if (el.dataset.f && el.closest('tr[data-item]')) saveItemRow(el.closest('tr[data-item]'));
   else if ('plan' in el.dataset && el.closest('tr[data-tenant]')) {

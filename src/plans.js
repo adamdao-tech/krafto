@@ -1,4 +1,4 @@
-// Tarify Krafto. Ceny jsou jen informativní (zobrazují se na webu), platby zatím aktivuje admin.
+// Tarify Krafto. Placený tarif platí do tenants.plan_until, pak se účet vrátí do zkušební verze.
 // quotes: max. vytvořených nabídek celkem (null = neomezeně), aiTotal: AI dotazů celkem (zkušební verze),
 // aiMonth: AI dotazů za kalendářní měsíc, companies: max. fakturačních firem.
 import { HttpError, today } from './util.js';
@@ -12,6 +12,24 @@ export const PLANS = {
 };
 
 export const planKey = (p) => (PLANS[p] ? p : 'free');
+
+// Ceny předplatného v Kč za celé období (měsíce → částka). Musí odpovídat public/landing.js.
+export const PRICES = {
+  start: { 1: 249, 3: 709, 6: 1349, 12: 2390 },
+  profi: { 1: 449, 3: 1279, 6: 2419, 12: 4290 },
+  tym: { 1: 849, 3: 2419, 6: 4579, 12: 8149 },
+};
+export const PAID = Object.keys(PRICES);
+
+// Skutečný tarif účtu: zaplacený tarif po datu plan_until propadne do zkušební verze.
+export function effectivePlan(plan, until) {
+  const key = planKey(plan);
+  const expired = PAID.includes(key) && !!until && until < today();
+  return { plan: expired ? 'free' : key, stored: key, until: until || null, expired };
+}
+
+// Odeslání nabídek e-mailem: zkušební verze celkem, ostatní za den.
+export const MAIL_LIMITS = { freeTotal: 3, perDay: 40 };
 
 const UPGRADE = 'Pro pokračování si vyberte tarif, napište nám na kontakt@krafto.cz.';
 

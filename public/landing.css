@@ -178,3 +178,22 @@
 }
 .site-foot img { height: 24px; width: auto; }
 .site-foot p { margin: 6px 0 0; }
+
+/* ---------- Stav služby (krafto.cz/status) ---------- */
+.status-page > * { max-width: 760px; }
+.status-page h1 { font-size: clamp(32px, 5vw, 48px); font-weight: 850; font-variation-settings: "wdth" 112; margin: 24px 0 8px; }
+.status-page h2 { font-size: 22px !important; margin: 0 0 12px !important; }
+.status-page section { padding: 28px 0 !important; border-top: 1px solid var(--line); }
+.status-page .overall { font-size: 22px; margin: 0 0 4px; }
+.status-page .overall .state::before { width: 14px; height: 14px; }
+.components, .notices { list-style: none; margin: 0; padding: 0; }
+.components li { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.components li .state { font-weight: 500; color: var(--muted); }
+.notice { padding: 14px 16px; margin-bottom: 10px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line-strong); border-radius: 0 6px 6px 0; }
+.notice.maintenance { border-left-color: #D98A00; }
+.notice.incident { border-left-color: var(--danger); }
+.notice p { margin: 0; }
+.notice .notice-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.notice .kind { font-size: 13px; font-weight: 700; color: var(--muted); }
+.notice .body { margin-top: 6px; }
+.notices li.muted { padding: 4px 0; }

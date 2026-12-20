@@ -28,11 +28,24 @@
   // Workers AI – jen přepis řeči v prohlížečích, které ho neumí samy
   "ai": { "binding": "AI" },
 
+  // Odesílání e-mailů (Cloudflare Email Service). Doména krafto.cz musí být v dashboardu
+  // přidaná jako odesílací doména: Compute & AI → Email Service → Email Sending → Onboard domain.
+  "send_email": [{ "name": "EMAIL" }],
+
+  // Písmo pro PDF nabídek se do Workeru přibalí jako binární data.
+  "rules": [{ "type": "Data", "globs": ["**/*.ttf"], "fallthrough": true }],
+
   "vars": {
     "CLAUDE_MODEL": "claude-sonnet-5-5",
     "AI_DAILY_LIMIT": "40",
     // open = kdokoli se zaregistruje; approval = nový účet čeká na schválení v adminu
-    "REGISTRATION_MODE": "open"
+    "REGISTRATION_MODE": "open",
+    // Odesílací adresa nabídek; jméno odesílatele je vždy řemeslníkovo
+    "MAIL_FROM": "nabidky@krafto.cz",
+    // Účet pro platby předplatného ve tvaru 123456789/0800 (prázdný = platební údaje pošleme e-mailem)
+    "PAY_ACCOUNT": "",
+    // Kurz pro přepočet nákladů na AI v adminu
+    "USD_CZK": "21"
   },
 
   "observability": { "enabled": true }

@@ -103,3 +103,10 @@ public/                    aplikace (index.html, app.js, style.css, manifest)
 - Zapomenuté heslo a ověření e-mailu (odesílání přes Cloudflare Email Sending).
 - Zaměstnanci v jednom účtu (tabulka `memberships` je na to připravená).
 - Odeslání nabídky zákazníkovi e-mailem s odkazem na online verzi.
+
+## Předplatné, e-maily a stav služby
+
+- **Platby předplatného:** číslo účtu patří do proměnné `PAY_ACCOUNT` v `wrangler.jsonc` (tvar `123456789/0800`). Z něj se dopočítá IBAN pro QR platbu. Bez účtu zákazník uvidí jen variabilní symbol. Zaplacenou objednávku potvrdíte v Adminu na záložce Předplatné.
+- **Odesílání nabídek e-mailem:** Cloudflare Email Service, binding `EMAIL`. V dashboardu je potřeba přidat krafto.cz jako odesílací doménu (Email Service → Email Sending → Onboard domain), Cloudflare doplní DNS záznamy. E-maily odcházejí z `MAIL_FROM` pod jménem řemeslníka, odpovědi jdou jemu (Reply-To). Workers Paid obsahuje 3 000 e-mailů měsíčně.
+- **PDF nabídky** vzniká ve Workeru (pdf-lib, písmo Archivo pod licencí SIL OFL v `src/fonts/`).
+- **Stav služby:** veřejně na `/status`, oznámení o údržbě a výpadcích se zakládají v Adminu na záložce Stav služby.

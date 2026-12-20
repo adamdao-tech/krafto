@@ -5,13 +5,15 @@
 // požadavku se nikdy nepoužije bez této podmínky. Soubory v R2 mají klíč t/<tenant_id>/…
 // a vydávají se jen přes záznam v tabulce files se stejným tenant_id.
 
-import { HttpError, json, uid, now, readJson, str, num, round2, bufToBase64 } from './util.js';
+import { HttpError, json, uid, now, today, readJson, str, num, round2, bufToBase64 } from './util.js';
 import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
   checkLoginThrottle, recordFailedLogin, isAdminEmail,
 } from './auth.js';
 import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
-import { PLANS, planKey, getUsage, aiLimitFor, withAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
+import { quotePdf, kc, dateCz } from './pdf.js';
+import { sendMail, mailReady, layout, escHtml, emailOk } from './mail.js';
+import { PLANS, PRICES, PAID, planKey, effectivePlan, MAIL_LIMITS, getUsage, aiLimitFor, withAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 
 // ---------- Nastavení účtu ----------
 
@@ -26,11 +28,15 @@ const DEFAULT_SETTINGS = {
 };
 
 async function getSettings(env, tenantId) {
-  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, plan FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, plan, plan_until FROM tenants WHERE id = ?1').bind(tenantId).first();
   if (!row) throw new HttpError(401, 'Účet neexistuje.');
   let s = {};
   try { s = JSON.parse(row.settings || '{}'); } catch { /* poškozené nastavení → výchozí */ }
-  return { name: row.name, status: row.status, aiLimit: row.ai_limit, plan: planKey(row.plan), settings: { ...DEFAULT_SETTINGS, ...s } };
+  const ep = effectivePlan(row.plan, row.plan_until);
+  return {
+    name: row.name, status: row.status, aiLimit: row.ai_limit, plan: ep.plan, planInfo: ep,
+    settings: { ...DEFAULT_SETTINGS, ...s },
+  };
 }
 
 function finalPrice(item, settings) {
@@ -50,7 +56,6 @@ function route(method, pattern, handler, { auth = true, allowInactive = false, a
 
 // ---------- Účet: registrace, přihlášení ----------
 
-const emailOk = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 route('POST', '/api/auth/register', async ({ env, request, secure }) => {
   const b = await readJson(request);
@@ -104,14 +109,18 @@ route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
 }, { auth: false });
 
 route('GET', '/api/me', async ({ env, session }) => {
-  const { name, settings, status, plan, aiLimit } = await getSettings(env, session.tenantId);
+  const { name, settings, status, plan, planInfo, aiLimit } = await getSettings(env, session.tenantId);
   const p = PLANS[plan];
   const usage = await getUsage(env, session.tenantId);
   const ai = aiLimitFor(plan, aiLimit);
   return json({
     user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin },
     tenant: { name, settings, status },
-    plan: { id: plan, name: p.name, quotes: p.quotes, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage },
+    plan: {
+      id: plan, name: p.name, quotes: p.quotes, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage,
+      until: planInfo.until, expired: planInfo.expired, expiredPlan: planInfo.expired ? PLANS[planInfo.stored].name : null,
+    },
+    mail: !!env.EMAIL,
   });
 }, { allowInactive: true });
 
@@ -533,7 +542,7 @@ route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
 route('GET', '/api/admin/tenants', async ({ env }) => {
   const day = new Date().toISOString().slice(0, 10);
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.name, t.status, t.ai_limit, t.plan, t.created,
+    `SELECT t.id, t.name, t.status, t.ai_limit, t.plan, t.plan_until, t.created,
             (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email,
             (SELECT COUNT(*) FROM quotes q WHERE q.tenant_id = t.id) AS quotes,
             (SELECT COUNT(*) FROM price_items i WHERE i.tenant_id = t.id) AS items,
@@ -559,7 +568,11 @@ route('PUT', '/api/admin/tenants/:id', async ({ env, request, params }) => {
   const status = ['active', 'pending', 'blocked'].includes(b.status) ? b.status : null;
   const aiLimit = b.ai_limit === null || b.ai_limit === '' || b.ai_limit === undefined ? null : Math.max(0, Math.round(num(b.ai_limit)));
   const plan = PLANS[b.plan] ? b.plan : null;
-  const res = await env.DB.prepare('UPDATE tenants SET status = COALESCE(?2, status), ai_limit = ?3, plan = COALESCE(?4, plan) WHERE id = ?1')
+  // Ručně nastavený tarif bez objednávky nemá konec; zkušební a tester konec nikdy nemají.
+  const res = await env.DB.prepare(
+    `UPDATE tenants SET status = COALESCE(?2, status), ai_limit = ?3, plan = COALESCE(?4, plan),
+            plan_until = CASE WHEN ?4 IS NOT NULL AND ?4 <> plan THEN NULL ELSE plan_until END
+      WHERE id = ?1`)
     .bind(params.id, status, aiLimit, plan).run();
   if (!res.meta.changes) throw new HttpError(404, 'Účet nenalezen.');
   // Zablokovaný účet se hned odhlásí ze všech zařízení.
@@ -567,9 +580,443 @@ route('PUT', '/api/admin/tenants/:id', async ({ env, request, params }) => {
   return json({ ok: true });
 }, { admin: true });
 
+// ---------- PDF a odeslání nabídky e-mailem ----------
+
+async function quoteWithCompany(env, tenantId, id) {
+  const q = await loadQuote(env, tenantId, id);
+  const c = q.company_id
+    ? await env.DB.prepare('SELECT * FROM companies WHERE id = ?1 AND tenant_id = ?2').bind(q.company_id, tenantId).first()
+    : null;
+  return { q, c };
+}
+
+const pdfName = (q) => `Nabidka-${String(q.number).replace(/[^\w-]/g, '')}.pdf`;
+
+route('GET', '/api/quotes/:id/pdf', async ({ env, session, params, url }) => {
+  const { q, c } = await quoteWithCompany(env, session.tenantId, params.id);
+  const bytes = await quotePdf(q, c);
+  const disp = url.searchParams.get('dl') ? 'attachment' : 'inline';
+  return new Response(bytes, {
+    headers: {
+      'content-type': 'application/pdf',
+      'content-disposition': `${disp}; filename="${pdfName(q)}"`,
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+});
+
+async function checkMailAllowed(env, tenantId, plan) {
+  if (plan === 'free') {
+    const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE tenant_id = ?1 AND status = 'sent'").bind(tenantId).first();
+    if (r.n >= MAIL_LIMITS.freeTotal) throw new HttpError(402, `Zkušební verze umožňuje odeslat ${MAIL_LIMITS.freeTotal} e-maily. Další odešlete po předplacení tarifu.`);
+  } else {
+    const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE tenant_id = ?1 AND status = 'sent' AND created >= ?2")
+      .bind(tenantId, now() - 86400000).first();
+    if (r.n >= MAIL_LIMITS.perDay) throw new HttpError(429, `Za den jde odeslat nejvýš ${MAIL_LIMITS.perDay} e-mailů. Zkuste to zítra.`);
+  }
+}
+
+function quoteMail(q, c, message, senderName) {
+  const lines = [];
+  if (message) lines.push(`<p style="margin:0 0 16px;white-space:pre-line;">${escHtml(message)}</p>`);
+  else lines.push(`<p style="margin:0 0 16px;">Dobrý den,<br>v příloze posílám cenovou nabídku${q.title ? ` na ${escHtml(q.title)}` : ''}.</p>`);
+  lines.push(`<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 18px;width:100%;border-top:1px solid #D3D8D4;">
+    <tr><td style="padding:10px 0;color:#5B656B;">Nabídka</td><td style="padding:10px 0;text-align:right;">${escHtml(q.number)}</td></tr>
+    ${q.valid_until ? `<tr><td style="padding:0 0 10px;color:#5B656B;">Platí do</td><td style="padding:0 0 10px;text-align:right;">${escHtml(dateCz(q.valid_until))}</td></tr>` : ''}
+    <tr><td style="padding:10px 0;border-top:1px solid #D3D8D4;font-weight:bold;">${q.vat_payer ? 'Celkem s DPH' : 'Celkem'}</td>
+        <td style="padding:10px 0;border-top:1px solid #D3D8D4;text-align:right;font-weight:bold;font-size:18px;">${escHtml(kc(q.total))}</td></tr></table>`);
+  // Vlastní zpráva už podpis obvykle obsahuje; doplníme ho jen k výchozímu textu.
+  const sign = [senderName, c && c.name !== senderName ? c.name : '', c && c.phone, c && c.email].filter(Boolean).map(escHtml).join('<br>');
+  if (!message) lines.push(`<p style="margin:0;">S pozdravem<br>${sign}</p>`);
+  const text = [
+    message || `Dobrý den,\nv příloze posílám cenovou nabídku${q.title ? ` na ${q.title}` : ''}.`,
+    '', `Nabídka: ${q.number}`, q.valid_until ? `Platí do: ${dateCz(q.valid_until)}` : '',
+    `${q.vat_payer ? 'Celkem s DPH' : 'Celkem'}: ${kc(q.total)}`,
+    ...(message ? [] : ['', 'S pozdravem', senderName, c && c.name !== senderName ? c.name : '', c && c.phone, c && c.email]),
+    '', '--', 'Odesláno přes Krafto (krafto.cz). Odpověď dorazí přímo odesílateli.',
+  ].filter((x) => x !== false && x != null).join('\n');
+  return { html: layout(lines.join(''), 'Odesláno přes <a href="https://krafto.cz" style="color:#5B656B;">Krafto</a>. Na tento e-mail můžete rovnou odpovědět, odpověď dorazí odesílateli.'), text };
+}
+
+route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) => {
+  const b = await readJson(request);
+  const self = !!b.self;
+  const to = str(b.to, 200).toLowerCase();
+  if (!self && !emailOk(to)) throw new HttpError(400, 'Zadejte platný e-mail zákazníka.');
+  const message = str(b.message, 3000);
+  const { name: tenantName, plan } = await getSettings(env, session.tenantId);
+  await checkMailAllowed(env, session.tenantId, plan);
+  const { q, c } = await quoteWithCompany(env, session.tenantId, params.id);
+  if (!q.lines.length) throw new HttpError(400, 'Nabídka nemá žádné položky.');
+
+  const senderName = (c && c.name) || session.name || tenantName;
+  const replyTo = (c && emailOk(c.email || '') && c.email) || session.email;
+  const pdf = await quotePdf(q, c);
+  const { html, text } = quoteMail(q, c, message, senderName);
+  const subject = `Cenová nabídka ${q.number}${q.title ? `: ${q.title}` : ''}`;
+  const recipients = self ? [session.email] : [to];
+  const copy = !self && b.copy ? [session.email] : null;
+  const logId = uid();
+  try {
+    await sendMail(env, {
+      to: recipients, bcc: copy, fromName: senderName, replyTo, subject, html, text,
+      attachments: [{ content: pdf, filename: pdfName(q), type: 'application/pdf', disposition: 'attachment' }],
+    });
+  } catch (e) {
+    await env.DB.prepare('INSERT INTO email_log (id, tenant_id, quote_id, to_addr, kind, status, error, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
+      .bind(logId, session.tenantId, q.id, recipients[0], self ? 'quote_self' : 'quote', 'failed', str(e.message, 200), now()).run();
+    throw e;
+  }
+  const stmts = [env.DB.prepare('INSERT INTO email_log (id, tenant_id, quote_id, to_addr, kind, status, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+    .bind(logId, session.tenantId, q.id, recipients[0], self ? 'quote_self' : 'quote', 'sent', now())];
+  if (!self && q.status === 'koncept') {
+    stmts.push(env.DB.prepare("UPDATE quotes SET status = 'odeslana', updated = ?3 WHERE id = ?1 AND tenant_id = ?2").bind(q.id, session.tenantId, now()));
+  }
+  await env.DB.batch(stmts);
+  return json({ ok: true, to: recipients[0], status: !self && q.status === 'koncept' ? 'odeslana' : q.status });
+});
+
+route('GET', '/api/quotes/:id/emails', async ({ env, session, params }) => {
+  const { results } = await env.DB.prepare(
+    'SELECT to_addr, kind, status, created FROM email_log WHERE tenant_id = ?1 AND quote_id = ?2 ORDER BY created DESC LIMIT 20'
+  ).bind(session.tenantId, params.id).all();
+  return json({ emails: results });
+});
+
+// ---------- Předplatné ----------
+
+const MONTHS = [1, 3, 6, 12];
+const monthsCz = (m) => (m === 1 ? '1 měsíc' : m < 5 ? `${m} měsíce` : `${m} měsíců`);
+
+// Číslo účtu „prefix-číslo/banka“ → IBAN (pro QR platbu).
+function czIban(account) {
+  const m = /^\s*(?:(\d{1,6})-)?(\d{2,10})\s*\/\s*(\d{4})\s*$/.exec(String(account || ''));
+  if (!m) return null;
+  const bban = m[3] + (m[1] || '').padStart(6, '0') + m[2].padStart(10, '0');
+  const digits = bban + '123500'; // C=12, Z=35, 00
+  let r = 0;
+  for (const ch of digits) r = (r * 10 + Number(ch)) % 97;
+  return `CZ${String(98 - r).padStart(2, '0')}${bban}`;
+}
+
+function payment(env, sub) {
+  const account = str(env.PAY_ACCOUNT, 40);
+  const iban = str(env.PAY_IBAN, 40).replace(/\s/g, '') || czIban(account);
+  if (!account && !iban) return { configured: false, vs: sub.vs, amount: sub.amount_czk };
+  const msg = `KRAFTO ${PLANS[sub.plan].name.toUpperCase()} ${sub.months}M`.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return {
+    configured: true, account: account || iban, iban, vs: sub.vs, amount: sub.amount_czk,
+    spayd: iban ? `SPD*1.0*ACC:${iban}*AM:${sub.amount_czk.toFixed(2)}*CC:CZK*X-VS:${sub.vs}*MSG:${msg}` : null,
+  };
+}
+
+const publicSub = (s) => ({
+  id: s.id, plan: s.plan, planName: PLANS[s.plan] ? PLANS[s.plan].name : s.plan, months: s.months, amount: s.amount_czk,
+  vs: s.vs, status: s.status, period_from: s.period_from, period_to: s.period_to, created: s.created, paid_at: s.paid_at,
+});
+
+async function nextVs(env) {
+  const r = await env.DB.prepare('SELECT MAX(CAST(vs AS INTEGER)) AS m FROM subscriptions').first();
+  return String(Math.max(Number(r && r.m) || 0, 26000000) + 1);
+}
+
+route('GET', '/api/billing', async ({ env, session }) => {
+  const { plan, planInfo } = await getSettings(env, session.tenantId);
+  const { results } = await env.DB.prepare('SELECT * FROM subscriptions WHERE tenant_id = ?1 ORDER BY created DESC LIMIT 20')
+    .bind(session.tenantId).all();
+  const pending = results.find((s) => s.status === 'pending');
+  return json({
+    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, prices: PRICES[k] })),
+    current: { id: plan, name: PLANS[plan].name, until: planInfo.until, expired: planInfo.expired, stored: planInfo.stored },
+    orders: results.map(publicSub),
+    pending: pending ? { ...publicSub(pending), payment: payment(env, pending) } : null,
+  });
+});
+
+route('POST', '/api/billing/order', async ({ env, request, session, ctx }) => {
+  const b = await readJson(request);
+  const plan = PAID.includes(b.plan) ? b.plan : null;
+  const months = MONTHS.includes(Number(b.months)) ? Number(b.months) : null;
+  if (!plan || !months) throw new HttpError(400, 'Vyberte tarif a délku předplatného.');
+  // Nezaplacenou objednávku nahradí nová, ať zákazník nemá víc platebních údajů najednou.
+  await env.DB.prepare("UPDATE subscriptions SET status = 'cancelled' WHERE tenant_id = ?1 AND status = 'pending'").bind(session.tenantId).run();
+  const sub = { id: uid(), plan, months, amount_czk: PRICES[plan][months], status: 'pending', created: now() };
+  for (let attempt = 0; ; attempt++) {
+    sub.vs = await nextVs(env);
+    try {
+      await env.DB.prepare("INSERT INTO subscriptions (id, tenant_id, plan, months, amount_czk, vs, status, source, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 'order', ?7)")
+        .bind(sub.id, session.tenantId, plan, months, sub.amount_czk, sub.vs, sub.created).run();
+      break;
+    } catch (e) { if (attempt >= 3) throw e; }
+  }
+  const pay = payment(env, sub);
+  if (mailReady(env)) ctx.waitUntil(orderMails(env, session, sub, pay).catch((e) => console.error('order mail', e)));
+  return json({ order: { ...publicSub(sub), payment: pay } }, 201);
+});
+
+route('DELETE', '/api/billing/order/:id', async ({ env, session, params }) => {
+  const res = await env.DB.prepare("UPDATE subscriptions SET status = 'cancelled' WHERE id = ?1 AND tenant_id = ?2 AND status = 'pending'")
+    .bind(params.id, session.tenantId).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Objednávka nenalezena.');
+  return json({ ok: true });
+});
+
+async function orderMails(env, session, sub, pay) {
+  const name = PLANS[sub.plan].name;
+  const what = `${name} na ${monthsCz(sub.months)}`;
+  const payHtml = pay.configured
+    ? `<p>Zaplaťte prosím <b>${escHtml(kc(sub.amount_czk))}</b> na účet <b>${escHtml(pay.account)}</b>, variabilní symbol <b>${escHtml(sub.vs)}</b>.
+       QR kód pro platbu najdete v aplikaci v části Předplatné. Tarif zapneme hned, jak platba dorazí.</p>`
+    : `<p>Platební údaje vám pošleme v dalším e-mailu. Variabilní symbol objednávky je <b>${escHtml(sub.vs)}</b>.</p>`;
+  await sendMail(env, {
+    to: [session.email], fromName: 'Krafto', replyTo: 'kontakt@krafto.cz',
+    subject: `Objednávka předplatného Krafto ${what}`,
+    html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>děkujeme za objednávku předplatného <b>${escHtml(what)}</b>.</p>${payHtml}<p style="margin:14px 0 0;">Tým Krafto</p>`,
+      'Krafto, cenové nabídky pro řemeslníky. Dotazy na kontakt@krafto.cz.'),
+    text: `Děkujeme za objednávku předplatného ${what}.\nČástka: ${kc(sub.amount_czk)}\n${pay.configured ? `Účet: ${pay.account}\n` : ''}Variabilní symbol: ${sub.vs}\n\nTým Krafto`,
+  });
+  const admin = String(env.ADMIN_EMAILS || '').split(',').map((x) => x.trim()).filter(emailOk)[0];
+  if (admin) {
+    await sendMail(env, {
+      to: [admin], fromName: 'Krafto', subject: `Nová objednávka: ${what} (${session.email})`,
+      html: layout(`<p style="margin:0;">${escHtml(session.email)} objednal ${escHtml(what)} za ${escHtml(kc(sub.amount_czk))}, VS ${escHtml(sub.vs)}.<br>Po přijetí platby ji potvrďte v adminu v části Předplatné.</p>`, 'Krafto admin'),
+      text: `${session.email} objednal ${what} za ${kc(sub.amount_czk)}, VS ${sub.vs}.`,
+    });
+  }
+}
+
+function addMonths(isoDate, months) {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  const day = d.getUTCDate();
+  d.setUTCMonth(d.getUTCMonth() + months);
+  if (d.getUTCDate() < day) d.setUTCDate(0); // 31. 1. + 1 měsíc = 28./29. 2.
+  return d.toISOString().slice(0, 10);
+}
+
+// Zaplacená objednávka prodlouží tarif: od konce stávajícího předplatného, nebo od dneška.
+async function activateSubscription(env, sub) {
+  const t = await env.DB.prepare('SELECT plan, plan_until FROM tenants WHERE id = ?1').bind(sub.tenant_id).first();
+  if (!t) throw new HttpError(404, 'Účet nenalezen.');
+  const day = today();
+  const from = PAID.includes(t.plan) && t.plan_until && t.plan_until >= day ? addMonths(t.plan_until, 0) : day;
+  const to = addMonths(from, sub.months);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE subscriptions SET status = 'paid', paid_at = ?2, period_from = ?3, period_to = ?4 WHERE id = ?1")
+      .bind(sub.id, now(), from, to),
+    env.DB.prepare("UPDATE tenants SET plan = ?2, plan_until = ?3, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = ?1")
+      .bind(sub.tenant_id, sub.plan, to),
+  ]);
+  return { from, to };
+}
+
+// ---------- Admin: předplatné ----------
+
+route('GET', '/api/admin/subscriptions', async ({ env }) => {
+  const { results } = await env.DB.prepare(
+    `SELECT s.*, t.name AS tenant_name,
+            (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = s.tenant_id ORDER BY m.created LIMIT 1) AS email
+       FROM subscriptions s JOIN tenants t ON t.id = s.tenant_id
+      ORDER BY CASE s.status WHEN 'pending' THEN 0 ELSE 1 END, s.created DESC LIMIT 300`
+  ).all();
+  return json({
+    subscriptions: results.map((s) => ({ ...publicSub(s), tenant_id: s.tenant_id, tenant_name: s.tenant_name, email: s.email, source: s.source })),
+    prices: PRICES, plans: Object.fromEntries(PAID.map((k) => [k, PLANS[k].name])),
+  });
+}, { admin: true });
+
+route('POST', '/api/admin/subscriptions/:id/paid', async ({ env, params }) => {
+  const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE id = ?1 AND status = 'pending'").bind(params.id).first();
+  if (!sub) throw new HttpError(404, 'Nezaplacená objednávka nenalezena.');
+  return json(await activateSubscription(env, sub));
+}, { admin: true });
+
+route('POST', '/api/admin/subscriptions/:id/cancel', async ({ env, params }) => {
+  const res = await env.DB.prepare("UPDATE subscriptions SET status = 'cancelled' WHERE id = ?1 AND status = 'pending'").bind(params.id).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Nezaplacená objednávka nenalezena.');
+  return json({ ok: true });
+}, { admin: true });
+
+// Platba mimo objednávku (hotově, převodem po domluvě): rovnou zaplacený záznam.
+route('POST', '/api/admin/subscriptions', async ({ env, request }) => {
+  const b = await readJson(request);
+  const plan = PAID.includes(b.plan) ? b.plan : null;
+  const months = MONTHS.includes(Number(b.months)) ? Number(b.months) : null;
+  if (!plan || !months) throw new HttpError(400, 'Vyberte tarif a délku.');
+  const t = await env.DB.prepare('SELECT id FROM tenants WHERE id = ?1').bind(str(b.tenant_id, 60)).first();
+  if (!t) throw new HttpError(400, 'Účet nenalezen.');
+  const amount = b.amount === '' || b.amount == null ? PRICES[plan][months] : Math.max(0, Math.round(num(b.amount)));
+  const sub = { id: uid(), tenant_id: t.id, plan, months, amount_czk: amount };
+  for (let attempt = 0; ; attempt++) {
+    sub.vs = await nextVs(env);
+    try {
+      await env.DB.prepare("INSERT INTO subscriptions (id, tenant_id, plan, months, amount_czk, vs, status, source, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 'manual', ?7)")
+        .bind(sub.id, t.id, plan, months, amount, sub.vs, now()).run();
+      break;
+    } catch (e) { if (attempt >= 3) throw e; }
+  }
+  return json(await activateSubscription(env, sub), 201);
+}, { admin: true });
+
+// ---------- Admin: přehled a grafy ----------
+
+route('GET', '/api/admin/stats', async ({ env }) => {
+  const t = now();
+  const day = today();
+  const monthStart = day.slice(0, 8) + '01';
+  const monthStartMs = Date.parse(`${monthStart}T00:00:00Z`);
+  const weekMs = 7 * 86400000;
+  // Týdny začínají pondělím (UTC); 12 týdnů zpět včetně aktuálního.
+  const d0 = new Date(`${day}T00:00:00Z`);
+  const mondayMs = d0.getTime() - ((d0.getUTCDay() + 6) % 7) * 86400000;
+  const firstWeek = mondayMs - 11 * weekMs;
+  const sixMonths = addMonths(monthStart, -5);
+
+  const [totals, plans, regs, quotes, revenue, aiMonths, mails, errors, pending] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS accounts,
+              SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
+              SUM(CASE WHEN plan IN ('start','profi','tym') AND (plan_until IS NULL OR plan_until >= ?1) THEN 1 ELSE 0 END) AS paying,
+              SUM(CASE WHEN plan = 'tester' THEN 1 ELSE 0 END) AS testers,
+              SUM(CASE WHEN created >= ?2 THEN 1 ELSE 0 END) AS new_month
+         FROM tenants`).bind(day, monthStartMs).first(),
+    env.DB.prepare(
+      `SELECT CASE WHEN plan IN ('start','profi','tym') AND plan_until IS NOT NULL AND plan_until < ?1 THEN 'free' ELSE COALESCE(plan, 'free') END AS p,
+              COUNT(*) AS n FROM tenants GROUP BY p`).bind(day).all(),
+    env.DB.prepare('SELECT CAST((created - ?1) / ?2 AS INTEGER) AS w, COUNT(*) AS n FROM tenants WHERE created >= ?1 GROUP BY w').bind(firstWeek, weekMs).all(),
+    env.DB.prepare('SELECT CAST((created - ?1) / ?2 AS INTEGER) AS w, COUNT(*) AS n FROM quotes WHERE created >= ?1 GROUP BY w').bind(firstWeek, weekMs).all(),
+    env.DB.prepare(
+      `SELECT strftime('%Y-%m', paid_at / 1000, 'unixepoch') AS m, SUM(amount_czk) AS czk, COUNT(*) AS n
+         FROM subscriptions WHERE status = 'paid' GROUP BY m`).all(),
+    env.DB.prepare("SELECT substr(day, 1, 7) AS m, SUM(cost_uusd) AS uusd, SUM(calls) AS calls FROM ai_usage WHERE day >= ?1 GROUP BY m").bind(sixMonths).all(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE status = 'sent' AND created >= ?1").bind(monthStartMs).first(),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM error_log WHERE created >= ?1').bind(t - 86400000).first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM subscriptions WHERE status = 'pending'").first(),
+  ]);
+
+  const rate = num(env.USD_CZK) || 21;
+  const weeks = Array.from({ length: 12 }, (_, i) => new Date(firstWeek + i * weekMs).toISOString().slice(0, 10));
+  const byWeek = (rows) => weeks.map((_, i) => (rows.results.find((r) => r.w === i) || { n: 0 }).n);
+  const months = Array.from({ length: 6 }, (_, i) => addMonths(sixMonths, i).slice(0, 7));
+  const rev = (m) => (revenue.results.find((r) => r.m === m) || { czk: 0 }).czk || 0;
+  const ai = (m) => (aiMonths.results.find((r) => r.m === m) || { uusd: 0 }).uusd || 0;
+  const thisMonth = day.slice(0, 7);
+  return json({
+    totals: {
+      accounts: totals.accounts || 0, active: totals.active || 0, paying: totals.paying || 0, testers: totals.testers || 0,
+      newMonth: totals.new_month || 0,
+      revenueMonth: rev(thisMonth), revenueTotal: revenue.results.reduce((a, r) => a + (r.czk || 0), 0),
+      aiCostMonthCzk: Math.round((ai(thisMonth) / 1e6) * rate), mailsMonth: mails.n || 0, errorsDay: errors.n || 0,
+      pendingOrders: pending.n || 0,
+    },
+    weeks, registrations: byWeek(regs), quotes: byWeek(quotes),
+    months, revenue: months.map(rev), aiCostCzk: months.map((m) => Math.round((ai(m) / 1e6) * rate)),
+    plans: Object.fromEntries(Object.keys(PLANS).map((k) => [k, (plans.results.find((r) => r.p === k) || { n: 0 }).n])),
+    planNames: Object.fromEntries(Object.entries(PLANS).map(([k, p]) => [k, p.name])),
+    usdCzk: rate,
+  });
+}, { admin: true });
+
+// ---------- Stav služby (veřejný) a oznámení ----------
+
+const NOTICE_KINDS = ['maintenance', 'incident', 'info'];
+
+route('GET', '/api/status', async ({ env }) => {
+  const t = now();
+  const components = [];
+  const add = (id, name, state, note = '') => components.push({ id, name, state, note });
+
+  let dbOk = true;
+  try { await env.DB.prepare('SELECT 1 AS ok').first(); } catch { dbOk = false; }
+  let recentErrors = 0, aiErrors = 0, mailErrors = 0;
+  if (dbOk) {
+    const r = await env.DB.prepare(
+      `SELECT COUNT(*) AS all_n,
+              SUM(CASE WHEN path LIKE '/api/ai/%' THEN 1 ELSE 0 END) AS ai_n
+         FROM error_log WHERE created >= ?1`).bind(t - 30 * 60000).first();
+    recentErrors = r.all_n || 0; aiErrors = r.ai_n || 0;
+    const m = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE status = 'failed' AND created >= ?1").bind(t - 30 * 60000).first();
+    mailErrors = m.n || 0;
+  }
+  add('app', 'Aplikace a web', !dbOk ? 'down' : recentErrors - aiErrors >= 5 ? 'degraded' : 'ok');
+  add('db', 'Databáze', dbOk ? 'ok' : 'down');
+  let filesOk = !!env.FILES;
+  if (filesOk) { try { await env.FILES.head('health-check'); } catch { filesOk = false; } }
+  add('files', 'Fotky a soubory', filesOk ? 'ok' : 'down');
+  add('ai', 'AI (fotky, diktování, import ceníku)', !env.ANTHROPIC_API_KEY ? 'down' : aiErrors >= 3 ? 'degraded' : 'ok');
+  add('mail', 'Odesílání e-mailů', !mailReady(env) ? 'off' : mailErrors >= 3 ? 'degraded' : 'ok', !mailReady(env) ? 'Připravujeme' : '');
+
+  let notices = [];
+  if (dbOk) {
+    const { results } = await env.DB.prepare(
+      `SELECT id, kind, title, body, starts, ends, resolved_at, created FROM status_notices
+        WHERE (resolved_at IS NULL AND (ends IS NULL OR ends >= ?1)) OR starts >= ?2 OR COALESCE(resolved_at, ends, starts) >= ?2
+        ORDER BY starts DESC LIMIT 30`).bind(t, t - 30 * 86400000).all();
+    notices = results.map((n) => ({
+      ...n,
+      phase: n.resolved_at || (n.ends && n.ends < t) ? 'past' : n.starts > t ? 'upcoming' : 'active',
+    }));
+  }
+  // Probíhající údržba nebo výpadek ovlivní celkový stav.
+  const activeIncident = notices.some((n) => n.phase === 'active' && n.kind === 'incident');
+  const activeMaint = notices.some((n) => n.phase === 'active' && n.kind === 'maintenance');
+  // Výpadek aplikace nebo databáze = služba nefunguje; potíže jedné části (AI, e-maily) = částečné potíže.
+  const core = components.filter((c) => c.id === 'app' || c.id === 'db');
+  const rest = components.filter((c) => c.id !== 'app' && c.id !== 'db');
+  const overall = core.some((c) => c.state === 'down') || activeIncident ? 'down'
+    : activeMaint ? 'maintenance'
+      : core.some((c) => c.state === 'degraded') || rest.some((c) => c.state === 'down' || c.state === 'degraded') ? 'degraded' : 'ok';
+  return json({ overall, components, notices, checked: t }, 200, { 'cache-control': 'public, max-age=30' });
+}, { auth: false });
+
+route('GET', '/api/admin/notices', async ({ env }) => {
+  const { results } = await env.DB.prepare('SELECT * FROM status_notices ORDER BY starts DESC LIMIT 100').all();
+  return json({ notices: results });
+}, { admin: true });
+
+function noticeFromBody(b) {
+  const kind = NOTICE_KINDS.includes(b.kind) ? b.kind : null;
+  const title = str(b.title, 160);
+  const starts = Date.parse(b.starts);
+  const ends = b.ends ? Date.parse(b.ends) : null;
+  if (!kind || !title) throw new HttpError(400, 'Vyplňte typ a nadpis oznámení.');
+  if (!Number.isFinite(starts)) throw new HttpError(400, 'Zadejte začátek.');
+  if (ends != null && (!Number.isFinite(ends) || ends < starts)) throw new HttpError(400, 'Konec musí být po začátku.');
+  return { kind, title, body: str(b.body, 2000), starts, ends };
+}
+
+route('POST', '/api/admin/notices', async ({ env, request }) => {
+  const n = noticeFromBody(await readJson(request));
+  const id = uid();
+  await env.DB.prepare('INSERT INTO status_notices (id, kind, title, body, starts, ends, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+    .bind(id, n.kind, n.title, n.body, n.starts, n.ends, now()).run();
+  return json({ id }, 201);
+}, { admin: true });
+
+route('POST', '/api/admin/notices/:id/resolve', async ({ env, params }) => {
+  const res = await env.DB.prepare('UPDATE status_notices SET resolved_at = ?2 WHERE id = ?1 AND resolved_at IS NULL').bind(params.id, now()).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Oznámení nenalezeno.');
+  return json({ ok: true });
+}, { admin: true });
+
+route('DELETE', '/api/admin/notices/:id', async ({ env, params }) => {
+  const res = await env.DB.prepare('DELETE FROM status_notices WHERE id = ?1').bind(params.id).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Oznámení nenalezeno.');
+  return json({ ok: true });
+}, { admin: true });
+
+// Záznam chyby serveru: jen cesta (ID nahrazená), stav a krátký popis, žádná data z požadavku.
+async function logError(env, path, status, message) {
+  if (!env.DB) return;
+  const p = path.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':id').slice(0, 120);
+  await env.DB.prepare('INSERT INTO error_log (created, path, status, message) VALUES (?1, ?2, ?3, ?4)')
+    .bind(now(), p, status, String(message || '').slice(0, 200)).run();
+  if (Math.random() < 0.02) await env.DB.prepare('DELETE FROM error_log WHERE created < ?1').bind(now() - 30 * 86400000).run();
+}
+
 // ---------- Vstupní bod ----------
 
-async function handleApi(request, env, url) {
+async function handleApi(request, env, url, ctx) {
   const secure = url.protocol === 'https:';
   if (!env.DB) throw new HttpError(500, 'Chybí databáze D1 (binding DB).');
 
@@ -587,13 +1034,13 @@ async function handleApi(request, env, url) {
     r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
     const session = r.auth ? await requireSession(env, request, { allowInactive: r.allowInactive }) : null;
     if (r.admin && !session.isAdmin) throw new HttpError(404, 'Nenalezeno.');
-    return r.handler({ request, env, url, params, session, secure });
+    return r.handler({ request, env, url, params, session, secure, ctx });
   }
   throw new HttpError(404, 'Nenalezeno.');
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // Jediná oficiální adresa je krafto.cz (cookie přihlášení platí jen pro ni).
     if (url.hostname === 'www.krafto.cz') {
@@ -602,11 +1049,16 @@ export default {
     }
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await handleApi(request, env, url);
+        return await handleApi(request, env, url, ctx);
       } catch (e) {
-        if (e instanceof HttpError) return json({ error: e.message }, e.status);
+        if (e instanceof HttpError) {
+          // Chyby AI a e-mailů (502) se počítají do stavu služby.
+          if (e.status === 502) ctx.waitUntil(logError(env, url.pathname, e.status, e.message).catch(() => {}));
+          return json({ error: e.message }, e.status);
+        }
         console.error(e);
-        return json({ error: 'Na serveru nastala chyba. Zkuste to znovu.' }, 500);
+        ctx.waitUntil(logError(env, url.pathname, 500, e && e.message).catch(() => {}));
+        return json({ error: 'Na serveru nastala chyba. Zkuste to znovu. Stav služby najdete na krafto.cz/status.' }, 500);
       }
     }
     return env.ASSETS.fetch(request);
