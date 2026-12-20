@@ -54,7 +54,9 @@ V Cloudflare dashboardu:
 3. **Worker:** Workers & Pages → Create → Import a repository → `adamdao-tech/krafto`.
    - Deploy command: `npx wrangler d1 migrations apply krafto-db --remote && npx wrangler deploy`
    - Migrace databáze se tak provedou automaticky při každém nasazení.
-4. **Klíč Claude API:** Worker → Settings → Variables and secrets → Add → typ *Secret*, název `ANTHROPIC_API_KEY`.
+4. **Tajné hodnoty:** Worker → Settings → Variables and secrets → Add → typ *Secret*:
+   - `ANTHROPIC_API_KEY` – klíč Claude API
+   - `ADMIN_EMAILS` – tvůj e-mail (víc adres odděl čárkou). Admin uvidí záložku Admin.
 5. **Doména:** Worker → Settings → Domains & Routes → Add → Custom domain → `krafto.cz`.
 
 Nebo z příkazové řádky:
@@ -67,6 +69,12 @@ npx wrangler secret put ANTHROPIC_API_KEY
 npm run db:migrate
 npm run deploy
 ```
+
+## Správa platformy (admin)
+
+Admin je ten, jehož e-mail je v tajné hodnotě `ADMIN_EMAILS`. Přidělit se nedá přes aplikaci ani databázi. V záložce Admin vidí všechny účty: stav, počet nabídek a položek ceníku, velikost fotek, využití AI a poslední přihlášení. Účet může schválit, zablokovat (uživatel se hned odhlásí) a nastavit mu vlastní denní limit AI. Obsah nabídek a ceníků ostatních účtů admin nevidí.
+
+`REGISTRATION_MODE` ve `wrangler.jsonc`: `open` (kdokoli se zaregistruje) nebo `approval` (nový účet čeká na schválení).
 
 ## Lokální vývoj
 

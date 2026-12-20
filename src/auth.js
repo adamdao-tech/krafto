@@ -65,10 +65,11 @@ export async function getSession(env, request) {
   const token = readCookie(request);
   if (!token || token.length > 100) return null;
   const row = await env.DB.prepare(
-    `SELECT s.user_id, s.tenant_id, s.expires, u.email, u.name, m.role
+    `SELECT s.user_id, s.tenant_id, s.expires, u.email, u.name, m.role, t.status
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        JOIN memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id
+       JOIN tenants t ON t.id = s.tenant_id
       WHERE s.id = ?1`
   ).bind(await sha256(token)).first();
   if (!row) return null;
@@ -76,12 +77,25 @@ export async function getSession(env, request) {
     await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(await sha256(token)).run();
     return null;
   }
-  return { userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name };
+  return {
+    userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name,
+    status: row.status || 'active', isAdmin: isAdminEmail(env, row.email),
+  };
 }
 
-export async function requireSession(env, request) {
+// Admin = e-mail uvedený v tajné proměnné ADMIN_EMAILS (čárkami oddělený seznam).
+export function isAdminEmail(env, email) {
+  const list = String(env.ADMIN_EMAILS || '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
+  return list.includes(String(email || '').toLowerCase());
+}
+
+// allowInactive: i účet čekající na schválení nebo zablokovaný (jen /api/me a odhlášení).
+export async function requireSession(env, request, { allowInactive = false } = {}) {
   const s = await getSession(env, request);
   if (!s) throw new HttpError(401, 'Nejste přihlášeni.');
+  if (!allowInactive && s.status !== 'active' && !s.isAdmin) {
+    throw new HttpError(403, s.status === 'pending' ? 'Účet čeká na schválení.' : 'Účet je zablokovaný.');
+  }
   return s;
 }
 

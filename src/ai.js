@@ -5,8 +5,8 @@ import { HttpError, today } from './util.js';
 const API_URL = 'https://api.anthropic.com/v1/messages';
 
 // Počítadlo volání na účet a den. Limit nastavíš proměnnou AI_DAILY_LIMIT (výchozí 40).
-export async function checkAiQuota(env, tenantId) {
-  const limit = Number(env.AI_DAILY_LIMIT) || 40;
+export async function checkAiQuota(env, tenantId, customLimit) {
+  const limit = customLimit != null ? Number(customLimit) : Number(env.AI_DAILY_LIMIT) || 40;
   const row = await env.DB.prepare(
     `INSERT INTO ai_usage (tenant_id, day, calls) VALUES (?1, ?2, 1)
      ON CONFLICT(tenant_id, day) DO UPDATE SET calls = calls + 1

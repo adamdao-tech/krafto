@@ -19,10 +19,14 @@
 
   "vars": {
     "CLAUDE_MODEL": "claude-sonnet-5-5",
-    "AI_DAILY_LIMIT": "40"
+    "AI_DAILY_LIMIT": "40",
+    // open = kdokoli se zaregistruje; approval = nový účet čeká na schválení v adminu
+    "REGISTRATION_MODE": "open"
   },
 
   "observability": { "enabled": true }
 
-  // Tajný klíč Claude API: npx wrangler secret put ANTHROPIC_API_KEY
+  // Tajné hodnoty (Settings → Variables and secrets → typ Secret):
+  //   ANTHROPIC_API_KEY – klíč Claude API
+  //   ADMIN_EMAILS      – e-mail(y) správce platformy, oddělené čárkou
 }

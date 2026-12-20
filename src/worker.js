@@ -8,7 +8,7 @@
 import { HttpError, json, uid, now, readJson, str, num, round2, bufToBase64 } from './util.js';
 import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
-  checkLoginThrottle, recordFailedLogin,
+  checkLoginThrottle, recordFailedLogin, isAdminEmail,
 } from './auth.js';
 import { checkAiQuota, extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
 
@@ -25,11 +25,11 @@ const DEFAULT_SETTINGS = {
 };
 
 async function getSettings(env, tenantId) {
-  const row = await env.DB.prepare('SELECT name, settings FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit FROM tenants WHERE id = ?1').bind(tenantId).first();
   if (!row) throw new HttpError(401, 'Účet neexistuje.');
   let s = {};
   try { s = JSON.parse(row.settings || '{}'); } catch { /* poškozené nastavení → výchozí */ }
-  return { name: row.name, settings: { ...DEFAULT_SETTINGS, ...s } };
+  return { name: row.name, status: row.status, aiLimit: row.ai_limit, settings: { ...DEFAULT_SETTINGS, ...s } };
 }
 
 function finalPrice(item, settings) {
@@ -40,10 +40,11 @@ function finalPrice(item, settings) {
 // ---------- Router ----------
 
 const routes = [];
-function route(method, pattern, handler, { auth = true } = {}) {
+// auth: vyžaduje přihlášení; allowInactive: i neschválený/zablokovaný účet; admin: jen správce platformy.
+function route(method, pattern, handler, { auth = true, allowInactive = false, admin = false } = {}) {
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-  routes.push({ method, re, keys, handler, auth });
+  routes.push({ method, re, keys, handler, auth, allowInactive, admin });
 }
 
 // ---------- Účet: registrace, přihlášení ----------
@@ -63,11 +64,13 @@ route('POST', '/api/auth/register', async ({ env, request, secure }) => {
   }
   const { hash, salt } = await hashPassword(password);
   const userId = uid(), tenantId = uid(), t = now();
+  // REGISTRATION_MODE = 'approval' → nové účty čekají na schválení adminem.
+  const status = env.REGISTRATION_MODE === 'approval' && !isAdminEmail(env, email) ? 'pending' : 'active';
   await env.DB.batch([
     env.DB.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
       .bind(userId, email, name, hash, salt, t),
-    env.DB.prepare('INSERT INTO tenants (id, name, settings, created) VALUES (?1, ?2, ?3, ?4)')
-      .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) }), t),
+    env.DB.prepare('INSERT INTO tenants (id, name, settings, status, created) VALUES (?1, ?2, ?3, ?4, ?5)')
+      .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) }), status, t),
     env.DB.prepare('INSERT INTO memberships (user_id, tenant_id, role, created) VALUES (?1, ?2, ?3, ?4)')
       .bind(userId, tenantId, 'owner', t),
   ]);
@@ -99,12 +102,12 @@ route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
 }, { auth: false });
 
 route('GET', '/api/me', async ({ env, session }) => {
-  const { name, settings } = await getSettings(env, session.tenantId);
+  const { name, settings, status } = await getSettings(env, session.tenantId);
   return json({
-    user: { email: session.email, name: session.name, role: session.role },
-    tenant: { name, settings },
+    user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin },
+    tenant: { name, settings, status },
   });
-});
+}, { allowInactive: true });
 
 route('PUT', '/api/settings', async ({ env, request, session }) => {
   const b = await readJson(request);
@@ -461,7 +464,7 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session }) => {
     else throw new HttpError(400, 'Tento typ souboru neumím přečíst. Nahrajte PDF, fotku nebo CSV (z Excelu: Uložit jako → CSV).');
   }
   if (!blocks.length && !fileText && !text) throw new HttpError(400, 'Nahrajte ceník nebo vložte text.');
-  await checkAiQuota(env, session.tenantId);
+  await checkAiQuota(env, session.tenantId, (await getSettings(env, session.tenantId)).aiLimit);
   const out = await extractPricelist(env, { blocks, text: [fileText, text].filter(Boolean).join('\n\n'), vatRate: settings.vatRate });
   const items = out.items.slice(0, 2000).map((i) => ({
     category: str(i.category, 120), name: str(i.name, 300), unit: str(i.unit, 20) || 'ks',
@@ -482,11 +485,11 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     images.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
   }
   if (!text && !images.length) throw new HttpError(400, 'Popište zakázku nebo přidejte fotku.');
-  const { settings } = await getSettings(env, session.tenantId);
+  const { settings, aiLimit } = await getSettings(env, session.tenantId);
   const { results: catalog } = await env.DB.prepare(
     'SELECT id, category, name, unit, price, kind, markup FROM price_items WHERE tenant_id = ?1 ORDER BY category, name LIMIT 800'
   ).bind(session.tenantId).all();
-  await checkAiQuota(env, session.tenantId);
+  await checkAiQuota(env, session.tenantId, aiLimit);
   const out = await proposeLines(env, { text, images, catalog, trade: settings.trade });
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
@@ -509,10 +512,41 @@ route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
   const audio = form.get('audio');
   if (!audio || typeof audio === 'string') throw new HttpError(400, 'Chybí nahrávka.');
   if (audio.size > 10 * 1024 * 1024) throw new HttpError(400, 'Nahrávka je moc dlouhá.');
-  await checkAiQuota(env, session.tenantId);
+  await checkAiQuota(env, session.tenantId, (await getSettings(env, session.tenantId)).aiLimit);
   const text = await transcribe(env, bufToBase64(await audio.arrayBuffer()));
   return json({ text });
 });
+
+// ---------- Správa platformy (jen ADMIN_EMAILS) ----------
+// Admin vidí přehled účtů a počty záznamů, ne obsah nabídek a ceníků jednotlivých řemeslníků.
+
+route('GET', '/api/admin/tenants', async ({ env }) => {
+  const day = new Date().toISOString().slice(0, 10);
+  const { results } = await env.DB.prepare(
+    `SELECT t.id, t.name, t.status, t.ai_limit, t.created,
+            (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email,
+            (SELECT COUNT(*) FROM quotes q WHERE q.tenant_id = t.id) AS quotes,
+            (SELECT COUNT(*) FROM price_items i WHERE i.tenant_id = t.id) AS items,
+            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.tenant_id = t.id) AS file_bytes,
+            (SELECT COALESCE(calls, 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day = ?1) AS ai_today,
+            (SELECT COALESCE(SUM(calls), 0) FROM ai_usage a WHERE a.tenant_id = t.id) AS ai_total,
+            (SELECT MAX(s.created) FROM sessions s WHERE s.tenant_id = t.id) AS last_login
+       FROM tenants t ORDER BY t.created DESC LIMIT 1000`
+  ).bind(day).all();
+  return json({ tenants: results, defaultAiLimit: Number(env.AI_DAILY_LIMIT) || 40, registrationMode: env.REGISTRATION_MODE || 'open' });
+}, { admin: true });
+
+route('PUT', '/api/admin/tenants/:id', async ({ env, request, params }) => {
+  const b = await readJson(request);
+  const status = ['active', 'pending', 'blocked'].includes(b.status) ? b.status : null;
+  const aiLimit = b.ai_limit === null || b.ai_limit === '' || b.ai_limit === undefined ? null : Math.max(0, Math.round(num(b.ai_limit)));
+  const res = await env.DB.prepare('UPDATE tenants SET status = COALESCE(?2, status), ai_limit = ?3 WHERE id = ?1')
+    .bind(params.id, status, aiLimit).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Účet nenalezen.');
+  // Zablokovaný účet se hned odhlásí ze všech zařízení.
+  if (status === 'blocked') await env.DB.prepare('DELETE FROM sessions WHERE tenant_id = ?1').bind(params.id).run();
+  return json({ ok: true });
+}, { admin: true });
 
 // ---------- Vstupní bod ----------
 
@@ -532,7 +566,8 @@ async function handleApi(request, env, url) {
     if (!m) continue;
     const params = {};
     r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
-    const session = r.auth ? await requireSession(env, request) : null;
+    const session = r.auth ? await requireSession(env, request, { allowInactive: r.allowInactive }) : null;
+    if (r.admin && !session.isAdmin) throw new HttpError(404, 'Nenalezeno.');
     return r.handler({ request, env, url, params, session, secure });
   }
   throw new HttpError(404, 'Nenalezeno.');

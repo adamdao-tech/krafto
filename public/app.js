@@ -77,6 +77,9 @@ async function router() {
   }
   document.body.classList.add('authed');
   $('#bar').hidden = false;
+  const isAdmin = !!S.me.user.isAdmin;
+  $('#adminTab').hidden = !isAdmin;
+  if (S.me.tenant.status !== 'active' && !isAdmin) return viewInactive();
   const [, view, id] = (location.hash.slice(1) || '/nabidky').split('/');
   setTab(view);
   window.scrollTo(0, 0);
@@ -85,6 +88,7 @@ async function router() {
     if (view === 'cenik') return await viewItems();
     if (view === 'firmy') return await viewCompanies(id);
     if (view === 'nastaveni') return viewSettings();
+    if (view === 'admin' && isAdmin) return await viewAdmin();
     return await viewQuotes();
   } catch (e) {
     if (e.status !== 401) renderError(e);
@@ -758,9 +762,60 @@ async function submitSettings(form) {
   busy(btn, false);
 }
 
+// ---------- Neaktivní účet ----------
+function viewInactive() {
+  const pending = S.me.tenant.status === 'pending';
+  $('#tabs').hidden = true;
+  render(`<div class="section empty">
+    <h1>${pending ? 'Účet čeká na schválení' : 'Účet je zablokovaný'}</h1>
+    <p>${pending
+      ? 'Děkujeme za registraci. Jakmile účet schválíme, můžete začít tvořit nabídky. Stačí se pak znovu přihlásit nebo obnovit stránku.'
+      : 'Pokud jde o omyl, napište na kontakt@krafto.cz.'}</p>
+    <div class="row"><button data-act="reload">Zkontrolovat znovu</button><button class="quiet" data-act="logout">Odhlásit se</button></div>
+  </div>`);
+}
+
+// ---------- Správa platformy (admin) ----------
+const TENANT_STATUS = { active: 'Aktivní', pending: 'Čeká na schválení', blocked: 'Zablokovaný' };
+
+async function viewAdmin() {
+  const r = await api('GET', '/api/admin/tenants');
+  S.admin = r;
+  const t = r.tenants;
+  const mb = (b) => nf.format(Math.round((b || 0) / 104857.6) / 10);
+  const pending = t.filter((x) => x.status === 'pending').length;
+  render(`
+    <div class="head"><div><h1>Správa účtů</h1>
+      <p class="muted">${t.length} účtů${pending ? `, ${pending} čeká na schválení` : ''}. Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. Výchozí AI limit ${r.defaultAiLimit} denně.</p></div></div>
+    <section class="section"><div class="table-wrap"><table>
+      <thead><tr><th>Účet</th><th>Stav</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">Fotky MB</th><th class="right">AI dnes / celkem</th><th class="right">AI limit</th><th>Přihlášení</th><th></th></tr></thead>
+      <tbody>${t.map((x) => `<tr data-tenant="${esc(x.id)}">
+        <td><b>${esc(x.name)}</b><br><span class="muted small">${esc(x.email || '')}, od ${dateCz(x.created)}</span></td>
+        <td><span class="status ${x.status === 'active' ? 'prijata' : x.status === 'blocked' ? 'zamitnuta' : ''}">${TENANT_STATUS[x.status] || x.status}</span></td>
+        <td class="right num">${x.quotes}</td><td class="right num">${x.items}</td><td class="right num">${mb(x.file_bytes)}</td>
+        <td class="right num">${x.ai_today || 0} / ${x.ai_total || 0}</td>
+        <td class="qty"><input data-ailimit value="${x.ai_limit == null ? '' : esc(x.ai_limit)}" placeholder="${r.defaultAiLimit}" inputmode="numeric" aria-label="Denní AI limit"></td>
+        <td class="small">${x.last_login ? dateCz(x.last_login) : '–'}</td>
+        <td><div class="row">
+          ${x.status !== 'active' ? `<button data-act="adminStatus" data-status="active">${x.status === 'pending' ? 'Schválit' : 'Odblokovat'}</button>` : ''}
+          ${x.status !== 'blocked' && x.email !== S.me.user.email ? '<button class="quiet" data-act="adminStatus" data-status="blocked">Zablokovat</button>' : ''}
+        </div></td>
+      </tr>`).join('')}</tbody></table></div></section>`);
+}
+
+async function adminUpdate(tr, patch) {
+  const x = S.admin.tenants.find((t) => t.id === tr.dataset.tenant);
+  const body = { status: x.status, ai_limit: x.ai_limit, ...patch };
+  try {
+    await api('PUT', `/api/admin/tenants/${x.id}`, body);
+    Object.assign(x, body);
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+
 // ---------- Události (delegace, bez inline skriptů kvůli CSP) ----------
 const actions = {
-  reload: () => router(),
+  reload: () => { S.me = null; $('#tabs').hidden = false; router(); },
   authMode: (el, e) => { e.preventDefault(); showAuth(el.dataset.mode); },
   newQuote: (el) => newQuote(el),
   delQuote: async () => {
@@ -802,7 +857,13 @@ const actions = {
     if (!confirm('Smazat firmu? Na hotových nabídkách zůstane prázdný dodavatel.')) return;
     try { await api('DELETE', `/api/companies/${id}`); location.hash = '#/firmy'; } catch (e) { toast(e.message); }
   },
-  logout: async () => { await api('POST', '/api/auth/logout'); S.me = null; location.hash = ''; showAuth('login'); },
+  adminStatus: async (el) => {
+    const tr = el.closest('tr');
+    const name = $('b', tr).textContent;
+    if (el.dataset.status === 'blocked' && !confirm(`Zablokovat účet ${name}? Uživatel se hned odhlásí.`)) return;
+    if (await adminUpdate(tr, { status: el.dataset.status })) { toast('Účet upraven.'); viewAdmin(); }
+  },
+  logout: async () => { await api('POST', '/api/auth/logout'); S.me = null; $('#tabs').hidden = false; location.hash = ''; showAuth('login'); },
 };
 
 document.addEventListener('click', (e) => {
@@ -859,6 +920,10 @@ document.addEventListener('change', (e) => {
   if (el.id === 'intakePhotos') { addIntakePhotos([...el.files]); el.value = ''; }
   else if (el.id === 'quotePhotos') { uploadQuotePhotos([...el.files]); el.value = ''; }
   else if (el.dataset.f && el.closest('tr[data-item]')) saveItemRow(el.closest('tr[data-item]'));
+  else if ('ailimit' in el.dataset) {
+    const v = el.value.trim();
+    adminUpdate(el.closest('tr'), { ai_limit: v === '' ? null : toNum(v) }).then((ok) => ok && toast('AI limit uložen.'));
+  }
 });
 
 window.addEventListener('beforeunload', (e) => { if (S.save.timer || S.save.running) { e.preventDefault(); e.returnValue = ''; } });
