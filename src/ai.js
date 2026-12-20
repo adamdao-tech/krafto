@@ -43,9 +43,18 @@ function apiError(status, msg, retryAfter) {
   return e;
 }
 
-async function callClaudeOnce(env, { system, content, tool, maxTokens = 8000, tenantId }) {
-  const model = env.CLAUDE_MODEL || 'claude-sonnet-5-5';
-  if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'AI zatím není zapnutá: na serveru chybí ANTHROPIC_API_KEY.');
+// Strukturovaná odpověď: JSON podle schématu (output_config.format). Novější modely nepodporují
+// vynucené volání nástroje (tool_choice „tool“), proto JSON výstup; nástroj zůstává jen jako záloha.
+function strictSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(strictSchema);
+  if (!schema || typeof schema !== 'object') return schema;
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) out[k] = typeof v === 'object' ? strictSchema(v) : v;
+  if (out.type === 'object' && out.additionalProperties === undefined) out.additionalProperties = false;
+  return out;
+}
+
+async function postClaude(env, body) {
   const res = await fetch(env.ANTHROPIC_API_URL || API_URL, {
     method: 'POST',
     headers: {
@@ -53,14 +62,7 @@ async function callClaudeOnce(env, { system, content, tool, maxTokens = 8000, te
       'anthropic-version': '2023-06-01',
       'content-type': 'application/json',
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      system,
-      tools: [tool],
-      tool_choice: { type: 'tool', name: tool.name },
-      messages: [{ role: 'user', content }],
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
@@ -69,11 +71,43 @@ async function callClaudeOnce(env, { system, content, tool, maxTokens = 8000, te
     console.error('Claude API error', res.status, detail.slice(0, 500));
     throw apiError(res.status, msg, res.headers.get('retry-after'));
   }
-  const data = await res.json();
+  return res.json();
+}
+
+async function callClaudeOnce(env, { system, content, tool, maxTokens = 8000, tenantId }) {
+  const model = env.CLAUDE_MODEL || 'claude-sonnet-5-5';
+  if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'AI zatím není zapnutá: na serveru chybí ANTHROPIC_API_KEY.');
+  const base = { model, max_tokens: maxTokens, system, messages: [{ role: 'user', content }] };
+  let data, viaTool = false;
+  try {
+    data = await postClaude(env, { ...base, output_config: { format: { type: 'json_schema', schema: strictSchema(tool.input_schema) } } });
+  } catch (e) {
+    // Model bez JSON výstupu: záloha přes nástroj, který si model zavolá sám.
+    if (e.apiStatus !== 400 || !/output_config|json_schema|structured|format/i.test(e.message)) throw e;
+    viaTool = true;
+    data = await postClaude(env, {
+      ...base,
+      system: `${system} Výsledek vrať výhradně zavoláním nástroje ${tool.name}.`,
+      tools: [tool],
+      tool_choice: { type: 'auto' },
+    });
+  }
   await recordUsage(env, tenantId, model, data.usage);
-  const block = (data.content || []).find((b) => b.type === 'tool_use');
-  if (!block) throw new HttpError(502, 'AI nevrátila data v očekávaném tvaru.');
-  return block.input;
+  if (data.stop_reason === 'max_tokens') {
+    throw new HttpError(502, 'Odpověď AI se nevešla do limitu délky. Vyberte menší rozsah stran.');
+  }
+  if (data.stop_reason === 'refusal') throw new HttpError(502, 'AI tento dokument odmítla zpracovat.');
+  if (viaTool) {
+    const block = (data.content || []).find((b) => b.type === 'tool_use');
+    if (!block) throw new HttpError(502, 'AI nevrátila data v očekávaném tvaru.');
+    return block.input;
+  }
+  const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(502, 'AI nevrátila data v očekávaném tvaru.');
+  }
 }
 
 // Při přetížení nebo limitu rychlosti to zkusíme ještě dvakrát.
@@ -157,7 +191,7 @@ const INTAKE_TOOL = {
         items: {
           type: 'object',
           properties: {
-            item_no: { type: ['integer', 'null'], description: 'Číslo položky z ceníku, nebo null, pokud v ceníku nic nesedí.' },
+            item_no: { type: 'integer', description: 'Číslo položky z ceníku, nebo 0, pokud v ceníku nic nesedí.' },
             name: { type: 'string', description: 'Název položky (u ceníkové položky přesně podle ceníku).' },
             unit: { type: 'string' },
             qty: { type: 'number', description: 'Množství v jednotce položky.' },
@@ -193,7 +227,7 @@ export async function proposeLines(env, { text, images, catalog, trade, tenantId
       type: 'text',
       text:
         `Popis zakázky od řemeslníka:\n${text || '(bez textu, jen fotky)'}\n\n` +
-        'Navrhni položky nabídky. Používej položky z ceníku a jejich čísla; když nic nesedí, dej item_no null. ' +
+        'Navrhni položky nabídky. Používej položky z ceníku a jejich čísla; když nic nesedí, dej item_no 0. ' +
         'Množství spočítej z rozměrů v popisu. Rozměry z fotek jen odhaduj a v questions požádej o ověření. ' +
         'Když chybí údaj potřebný k množství, nedoplňuj ho odhadem, ale zeptej se v questions.',
     },
