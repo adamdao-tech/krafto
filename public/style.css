@@ -68,10 +68,8 @@ h3 { font-size: 16px; font-weight: 700; }
   padding: 0 16px; height: 56px;
   background: var(--bar); color: var(--bar-ink); border-bottom: 1px solid var(--line);
 }
-.wordmark {
-  font-weight: 900; font-size: 24px; text-decoration: none; color: var(--bar-ink);
-  font-variation-settings: "wdth" 125; letter-spacing: -0.02em;
-}
+.wordmark { display: flex; align-items: center; height: 40px; }
+.wordmark img { height: 28px; width: auto; display: block; }
 .tabs { display: flex; gap: 4px; }
 .tabs a {
   display: inline-flex; align-items: center; height: 40px; padding: 0 14px;
@@ -135,11 +133,8 @@ button.rec { border-color: var(--danger); color: var(--danger); }
 
 /* ---------- Přihlášení ---------- */
 .auth { max-width: 440px; margin: 6vh auto 0; }
-.auth .brand {
-  font-weight: 900; font-size: 56px; letter-spacing: -0.03em;
-  font-variation-settings: "wdth" 125; line-height: 1;
-}
-.auth .tape { margin: 14px 0 24px; }
+.auth .brand { margin: 0 0 24px; line-height: 0; }
+.auth .brand img { width: min(320px, 80vw); height: auto; }
 .auth .lead { font-size: 18px; margin: 0 0 24px; }
 .auth form { display: grid; gap: 14px; }
 .auth .switch { margin-top: 18px; }

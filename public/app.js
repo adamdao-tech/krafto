@@ -108,8 +108,10 @@ function showAuth(mode) {
   const reg = mode === 'register';
   render(`
   <section class="auth">
-    <div class="brand">krafto</div>
-    <div class="tape" aria-hidden="true"></div>
+    <h1 class="brand"><picture>
+      <source srcset="/img/logo-light.svg" media="(prefers-color-scheme: dark)">
+      <img src="/img/logo.svg" alt="Krafto" width="320" height="68">
+    </picture></h1>
     <p class="lead">Cenové nabídky za pár minut. Popíšete, nadiktujete nebo vyfotíte zakázku a Krafto ji nacení podle vašeho ceníku.</p>
     <form data-form="${reg ? 'register' : 'login'}" novalidate>
       ${reg ? `
