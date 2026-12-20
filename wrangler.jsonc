@@ -2,7 +2,7 @@
   "name": "krafto",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
 
   // Aplikace běží jen na vlastních doménách níže. Adresa *.workers.dev a náhledové adresy jsou vypnuté,
   // www.krafto.cz Worker přesměruje na krafto.cz.
