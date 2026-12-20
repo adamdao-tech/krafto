@@ -16,3 +16,7 @@ Concrete grey  #EEF0EC
 White          #FFFFFF (monochrome background)
 
 Wordmark: optically spaced, horizontally extended Open Sans ExtraBold outlines.
+
+Aktuální logo (od 20. 12. 2026)
+- krafto-logo(.svg/.png), krafto-logo-light, krafto-logo-monochrome: symbol K s metrem slouží jako první písmeno, za ním „rafto“.
+- Původní varianty krafto-horizontal a krafto-monochrome (symbol + celé slovo „krafto“) se už nepoužívají.

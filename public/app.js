@@ -110,7 +110,7 @@ function showAuth(mode) {
   <section class="auth">
     <h1 class="brand"><picture>
       <source srcset="/img/logo-light.svg" media="(prefers-color-scheme: dark)">
-      <img src="/img/logo.svg" alt="Krafto" width="320" height="68">
+      <img src="/img/logo.svg" alt="Krafto" width="320" height="84">
     </picture></h1>
     <p class="lead">Cenové nabídky za pár minut. Popíšete, nadiktujete nebo vyfotíte zakázku a Krafto ji nacení podle vašeho ceníku.</p>
     <form data-form="${reg ? 'register' : 'login'}" novalidate>
