@@ -4,9 +4,9 @@
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
 
-  // Databáze: npx wrangler d1 create krafto-db → vlož database_id sem
+  // Databáze krafto-db (vytvořená v Cloudflare dashboardu)
   "d1_databases": [
-    { "binding": "DB", "database_name": "krafto-db", "database_id": "DOPLNIT-PO-VYTVORENI", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "krafto-db", "database_id": "a61a56b9-d439-4dcd-8c04-51e2b9ec9f1c", "migrations_dir": "migrations" }
   ],
 
   // Fotky k nabídkám: npx wrangler r2 bucket create krafto-files

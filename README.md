@@ -49,7 +49,7 @@ Text (ceníky, nabídky) zabírá málo místa: i tisíce nabídek mají jednotk
 
 V Cloudflare dashboardu:
 
-1. **D1:** Storage & databases → D1 → Create → `krafto-db`. ID databáze vlož do `wrangler.jsonc` místo `DOPLNIT-PO-VYTVORENI`.
+1. **D1:** Storage & databases → D1 → Create → `krafto-db`. ID je už v `wrangler.jsonc`.
 2. **R2:** R2 → Create bucket → `krafto-files`.
 3. **Worker:** Workers & Pages → Create → Import a repository → `adamdao-tech/krafto`.
    - Deploy command: `npx wrangler d1 migrations apply krafto-db --remote && npx wrangler deploy`
