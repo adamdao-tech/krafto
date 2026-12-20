@@ -37,6 +37,8 @@
 
   "vars": {
     "CLAUDE_MODEL": "claude-sonnet-5-5",
+    // Čtení ceníků (přepis tabulek) běží na levnějším modelu, zhruba 20× levnějším než Sonnet
+    "CLAUDE_MODEL_IMPORT": "claude-haiku-5-5",
     "AI_DAILY_LIMIT": "40",
     // open = kdokoli se zaregistruje; approval = nový účet čeká na schválení v adminu
     "REGISTRATION_MODE": "open",

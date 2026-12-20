@@ -9,11 +9,11 @@
     "db:migrate": "wrangler d1 migrations apply krafto-db --remote"
   },
   "devDependencies": {
-    "qrcode-generator": "^2.0.4",
     "wrangler": "^4"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
-    "pdf-lib": "^1.17.1"
+    "pdf-lib": "^1.17.1",
+    "qrcode-generator": "^2.0.4"
   }
 }

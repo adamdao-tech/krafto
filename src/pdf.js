@@ -4,6 +4,8 @@ import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import regularTtf from './fonts/Archivo-Regular.ttf';
 import boldTtf from './fonts/Archivo-Bold.ttf';
+import qrcode from 'qrcode-generator';
+import { ibanOf, vsOf, depositOf, spayd } from './docs.js';
 
 const A4 = [595.28, 841.89];
 const M = 48;                      // okraje
@@ -53,82 +55,102 @@ function wrap(text, font, size, width) {
   return out;
 }
 
+const PANEL = rgb(0.953, 0.957, 0.945);
+
 /**
- * @param {object} q nabídka (řádek z tabulky quotes + lines)
+ * PDF dokumentu: cenová nabídka (s QR platbou zálohy) nebo faktura (s QR platbou celé částky).
+ * @param {'quote'|'invoice'} kind
+ * @param {object} q nabídka (řádek quotes + lines; payment_terms/extra_work už doplněné z Nastavení)
  * @param {object|null} c firma dodavatele
- * @returns {Promise<Uint8Array>}
  */
-export async function quotePdf(q, c) {
+export async function docPdf(kind, q, c) {
+  const isInv = kind === 'invoice';
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   const reg = await doc.embedFont(regularTtf, { subset: true });
   const bold = await doc.embedFont(boldTtf, { subset: true });
-  doc.setTitle(`Cenová nabídka ${q.number}`);
+  const number = isInv ? q.invoice_no : q.number;
+  const vatPayer = !!q.vat_payer;
+  const title = isInv ? (vatPayer ? 'Faktura – daňový doklad' : 'Faktura') : 'Cenová nabídka';
+  doc.setTitle(`${title} ${number}`);
   doc.setCreator('Krafto');
   doc.setProducer('Krafto');
-  if (c && c.name) doc.setAuthor(c.name);
+  c = c || {};
+  if (c.name) doc.setAuthor(c.name);
 
   const W = A4[0] - 2 * M;
+  const right = A4[0] - M;
   const pages = [];
   let page, y;
   const newPage = () => { page = doc.addPage(A4); pages.push(page); y = A4[1] - M; };
-  const text = (t, x, yy, { font = reg, size = 9.5, color = INK, align = 'left', maxW } = {}) => {
-    const s = clean(t);
-    const w = font.widthOfTextAtSize(s, size);
-    const xx = align === 'right' ? x - w : x;
-    page.drawText(s, { x: xx, y: yy, size, font, color, maxWidth: maxW });
+  const text = (t, x, yy, { font = reg, size = 9.5, color = INK, align = 'left' } = {}) => {
+    const s2 = clean(t);
+    const xx = align === 'right' ? x - font.widthOfTextAtSize(s2, size) : x;
+    page.drawText(s2, { x: xx, y: yy, size, font, color });
   };
-  const hr = (yy, color = LINE, thickness = 0.75, x1 = M, x2 = A4[0] - M) =>
+  const hr = (yy, color = LINE, thickness = 0.75, x1 = M, x2 = right) =>
     page.drawLine({ start: { x: x1, y: yy }, end: { x: x2, y: yy }, thickness, color });
-  const FOOT = M + 18;              // pod touto výškou je patička
+  const FOOT = M + 18;
   const ensure = (h, onBreak) => { if (y - h < FOOT + 6) { newPage(); if (onBreak) onBreak(); } };
+  const label = (t, x, yy) => text(t, x, yy, { size: 7.5, color: MUTED });
 
   // ---------- Hlavička ----------
   newPage();
-  text('Cenová nabídka', M, y - 20, { font: bold, size: 22 });
-  const right = A4[0] - M;
-  text(`č. ${q.number}`, right, y - 6, { size: 9.5, align: 'right' });
-  text(`Vystaveno ${dateCz(Date.now())}`, right, y - 19, { size: 9.5, align: 'right', color: MUTED });
-  if (q.valid_until) text(`Platí do ${dateCz(q.valid_until)}`, right, y - 32, { size: 9.5, align: 'right', color: MUTED });
-  y -= 38;
-  if (q.title) {
-    for (const l of wrap(q.title, reg, 10.5, W - 160)) { text(l, M, y, { size: 10.5 }); y -= 14; }
-  }
-  y -= 6;
+  text(title, M, y - 20, { font: bold, size: 21 });
+  text(`č. ${number}`, right, y - 18, { font: bold, size: 11, align: 'right' });
+  y -= 32;
   page.drawRectangle({ x: M, y, width: W, height: 2.5, color: SIGNAL });
-  y -= 26;
+  y -= 24;
 
   // ---------- Dodavatel a odběratel ----------
   const colW = W / 2 - 12;
-  const party = (x, label, name, rows) => {
+  const party = (x, lbl, name, rows) => {
     let yy = y;
-    text(label, x, yy, { size: 8, color: MUTED });
+    label(lbl, x, yy);
     yy -= 14;
     for (const l of wrap(name || '–', bold, 10.5, colW)) { text(l, x, yy, { font: bold, size: 10.5 }); yy -= 14; }
-    for (const r of rows.filter(Boolean)) {
-      for (const l of wrap(r, reg, 9.5, colW)) { text(l, x, yy, { size: 9.5 }); yy -= 13; }
-    }
+    for (const r of rows.filter(Boolean)) for (const l of wrap(r, reg, 9.5, colW)) { text(l, x, yy); yy -= 13; }
     return yy;
   };
-  c = c || {};
   const y1 = party(M, 'Dodavatel', c.name, [
-    c.street, [c.zip, c.city].filter(Boolean).join(' '), c.ico && `IČO ${c.ico}`, c.dic && `DIČ ${c.dic}`,
-    c.name ? (c.vat_payer ? 'Plátce DPH' : 'Neplátce DPH') : '', c.phone, c.email,
+    c.street, [c.zip, c.city].filter(Boolean).join(' '), c.ico && `IČO: ${c.ico}`, c.dic && `DIČ: ${c.dic}`,
+    c.phone && `Tel.: ${c.phone}`, c.email,
   ]);
   const y2 = party(M + W / 2 + 12, 'Odběratel', q.customer_name, [
-    q.customer_address, q.customer_ico && `IČO ${q.customer_ico}`, q.customer_phone, q.customer_email,
+    q.customer_address, q.customer_ico && `IČO: ${q.customer_ico}`, q.customer_phone && `Tel.: ${q.customer_phone}`, q.customer_email,
   ]);
-  y = Math.min(y1, y2) - 18;
+  y = Math.min(y1, y2) - 12;
+
+  // ---------- Údaje dokumentu (šedý pruh) ----------
+  const iban = ibanOf(c);
+  const vs = vsOf(number);
+  const meta = isInv
+    ? [['Datum vystavení', dateCz(q.invoice_issued)], ['DUZP', dateCz(q.invoice_duzp)], ['Datum splatnosti', dateCz(q.invoice_due)],
+      ['Způsob úhrady', 'Bankovní převod'], c.bank_account && ['Číslo účtu', c.bank_account], iban && ['IBAN', iban], ['Variabilní symbol', vs]]
+    : [['Datum', dateCz(q.updated || Date.now())], q.valid_until && ['Platnost nabídky do', dateCz(q.valid_until)],
+      q.title && ['Zakázka', q.title]];
+  const metaRows = meta.filter(Boolean);
+  const half = Math.ceil(metaRows.length / 2);
+  const metaH = half * 14 + 12;
+  page.drawRectangle({ x: M, y: y - metaH + 4, width: W, height: metaH, color: PANEL });
+  metaRows.forEach(([k, v], i) => {
+    const x = i < half ? M + 10 : M + W / 2 + 10;
+    const yy = y - 8 - (i % half) * 14;
+    text(`${k}:`, x, yy, { color: MUTED });
+    const kx = x + reg.widthOfTextAtSize(`${k}: `, 9.5);
+    for (const [n, l] of wrap(v, bold, 9.5, W / 2 - 20 - (kx - x)).entries()) if (n === 0) text(l, kx, yy, { font: bold });
+  });
+  y -= metaH + 14;
 
   // ---------- Položky ----------
-  const vatPayer = !!q.vat_payer;
-  const cols = { qtyR: M + W - 210, priceR: M + W - 95, totalR: M + W };
+  const cols = { qtyR: M + W - 205, priceR: M + W - 90, totalR: right };
   const nameW = cols.qtyR - 70 - M;
   const tableHead = () => {
-    text('Položka', M, y, { size: 8, color: MUTED });
-    text('Množství', cols.qtyR, y, { size: 8, color: MUTED, align: 'right' });
-    text(vatPayer ? 'Cena/jedn. bez DPH' : 'Cena/jedn.', cols.priceR, y, { size: 8, color: MUTED, align: 'right' });
-    text('Celkem', cols.totalR, y, { size: 8, color: MUTED, align: 'right' });
+    label('Popis', M, y);
+    label('Množství', cols.qtyR - reg.widthOfTextAtSize('Množství', 7.5), y);
+    const ph = vatPayer ? 'Cena/j. bez DPH' : 'Cena/j.';
+    label(ph, cols.priceR - reg.widthOfTextAtSize(ph, 7.5), y);
+    label('Celkem', cols.totalR - reg.widthOfTextAtSize('Celkem', 7.5), y);
     y -= 6;
     hr(y, INK, 1);
     y -= 15;
@@ -137,8 +159,7 @@ export async function quotePdf(q, c) {
   tableHead();
   for (const l of q.lines || []) {
     const nameLines = wrap(l.name, reg, 9.5, nameW);
-    const h = nameLines.length * 13 + 9;
-    ensure(h, tableHead);
+    ensure(nameLines.length * 13 + 9, tableHead);
     nameLines.forEach((nl, i) => text(nl, M, y - i * 13));
     const qty = Number(l.qty) || 0, price = Number(l.unit_price) || 0;
     text(`${clean(nf.format(qty))} ${l.unit || ''}`.trim(), cols.qtyR, y, { align: 'right' });
@@ -149,42 +170,91 @@ export async function quotePdf(q, c) {
     y -= 15;
   }
 
-  // ---------- Součet ----------
-  const sumRows = vatPayer
-    ? [['Základ', kc(q.subtotal)], [`DPH ${clean(nf.format(q.vat_rate))} %`, kc(q.vat)]]
-    : [];
-  ensure(sumRows.length * 16 + 40);
+  // ---------- QR platba a součty ----------
+  const dep = isInv ? null : depositOf(q.payment_terms, q.total);
+  const payAmount = isInv ? q.total : dep ? dep.amount : 0;
+  const qrText = iban ? spayd(iban, payAmount, vs, isInv ? `FAKTURA ${number}` : `ZALOHA NABIDKA ${number}`) : '';
+  const blockH = qrText ? 128 : 70;
+  ensure(blockH + 10);
   y -= 4;
-  const sx = M + W - 200;
-  for (const [k, v] of sumRows) {
-    text(k, sx, y, { color: MUTED });
-    text(v, cols.totalR, y, { align: 'right' });
-    y -= 16;
+  const top = y;
+  if (qrText) {
+    const qr = qrcode(0, 'M');
+    qr.addData(qrText);
+    qr.make();
+    const n = qr.getModuleCount();
+    const size = 100, cell = size / n;
+    for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) {
+      if (qr.isDark(r, k)) page.drawRectangle({ x: M + k * cell, y: top - (r + 1) * cell, width: cell + 0.05, height: cell + 0.05, color: rgb(0, 0, 0) });
+    }
+    const cap = isInv ? 'QR platba' : 'QR platba zálohy';
+    text(cap, M + size / 2 - reg.widthOfTextAtSize(cap, 7.5) / 2, top - size - 11, { size: 7.5, color: MUTED });
+    if (!isInv && dep) {
+      const ix = M + size + 16;
+      let yy = top - 22;
+      label(`Záloha ${clean(nf.format(dep.pct))} % k úhradě`, ix, yy); yy -= 15;
+      const info = [['Částka', kc(dep.amount)], c.bank_account && ['Číslo účtu', c.bank_account], ['IBAN', iban], ['Variabilní symbol', vs]].filter(Boolean);
+      for (const [k, v] of info) {
+        text(`${k}: `, ix, yy);
+        text(v, ix + reg.widthOfTextAtSize(`${k}: `, 9.5), yy, { font: bold });
+        yy -= 14;
+      }
+    }
   }
-  hr(y + 8, INK, 1.5, sx, M + W);
-  y -= 10;
-  text(vatPayer ? 'Celkem s DPH' : 'Celkem', sx, y, { font: bold, size: 12 });
-  text(kc(q.total), cols.totalR, y, { font: bold, size: 14, align: 'right' });
-  y -= 30;
+  // Součty vpravo
+  let ty = top - 14;
+  if (vatPayer) {
+    for (const [k, v] of [['Základ daně', kc(q.subtotal)], [`DPH ${clean(nf.format(q.vat_rate))} %`, kc(q.vat)]]) {
+      text(`${k}: `, right - bold.widthOfTextAtSize(v, 9.5) - reg.widthOfTextAtSize(`${k}: `, 9.5), ty, { color: MUTED });
+      text(v, right, ty, { font: bold, align: 'right' });
+      ty -= 15;
+    }
+  }
+  const bigLabel = isInv ? 'K úhradě: ' : 'Cena celkem: ';
+  const bigVal = kc(q.total);
+  text(bigVal, right, ty - 4, { font: bold, size: 16, align: 'right' });
+  text(bigLabel, right - bold.widthOfTextAtSize(bigVal, 16) - reg.widthOfTextAtSize(bigLabel, 13), ty - 4, { size: 13 });
+  ty -= 24;
+  if (dep) {
+    for (const [k, v, col] of [[`Záloha ${clean(nf.format(dep.pct))} %: `, kc(dep.amount), INK], ['Doplatek: ', kc(q.total - dep.amount), MUTED]]) {
+      text(v, right, ty, { font: bold, align: 'right', color: col });
+      text(k, right - bold.widthOfTextAtSize(v, 9.5) - reg.widthOfTextAtSize(k, 9.5), ty, { color: col });
+      ty -= 14;
+    }
+  }
+  y = Math.min(top - blockH, ty) - 10;
 
-  // ---------- Poznámka a platba ----------
+  // ---------- Platební podmínky, vícepráce, poznámka ----------
+  const box = (lbl, body) => {
+    const lines = wrap(body, reg, 9.5, W - 28);
+    const h = 22 + lines.length * 13;
+    ensure(h + 8);
+    page.drawRectangle({ x: M, y: y - h, width: W, height: h, color: PANEL, borderColor: LINE, borderWidth: 0.75 });
+    page.drawRectangle({ x: M, y: y - h, width: 3, height: h, color: INK });
+    label(lbl, M + 14, y - 13);
+    lines.forEach((l, i) => text(l, M + 14, y - 27 - i * 13));
+    y -= h + 8;
+  };
+  if (!isInv && q.payment_terms) box('Platební podmínky', q.payment_terms);
+  if (!isInv && q.extra_work) box('Vícepráce', q.extra_work);
   if (q.note) {
+    y -= 4;
     for (const l of wrap(q.note, reg, 9.5, W)) { ensure(14); text(l, M, y); y -= 13; }
-    y -= 8;
   }
-  const acc = c.bank_account || c.iban;
-  if (acc) { ensure(14); text(`Platba na účet ${acc}.`, M, y); y -= 14; }
+  if (!vatPayer) { y -= 8; ensure(14); text('Dodavatel není plátcem DPH.', M, y, { color: MUTED }); y -= 14; }
 
   // ---------- Patička na každé straně ----------
   pages.forEach((p, i) => {
     page = p;
     hr(M + 8, LINE, 0.5);
-    text('Nabídka vytvořena v aplikaci Krafto.', M, M - 4, { size: 7.5, color: MUTED });
-    if (pages.length > 1) text(`Strana ${i + 1} z ${pages.length}`, A4[0] - M, M - 4, { size: 7.5, color: MUTED, align: 'right' });
+    text(`${title} ${number}, vytvořeno v aplikaci Krafto.`, M, M - 4, { size: 7.5, color: MUTED });
+    if (pages.length > 1) text(`Strana ${i + 1} z ${pages.length}`, right, M - 4, { size: 7.5, color: MUTED, align: 'right' });
   });
-
   return doc.save();
 }
+
+// Zpětná kompatibilita: dřívější volání quotePdf(q, c).
+export const quotePdf = (q, c) => docPdf('quote', q, c);
 
 // Rozdělí PDF ceníku na kousky po `size` stranách (AI čte delší dokumenty po částech).
 // from/to jsou čísla stran od 1; bez nich se bere celý dokument.
