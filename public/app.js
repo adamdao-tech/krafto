@@ -786,16 +786,20 @@ async function viewAdmin() {
   const t = r.tenants;
   const mb = (b) => nf.format(Math.round((b || 0) / 104857.6) / 10);
   const pending = t.filter((x) => x.status === 'pending').length;
+  const usd = (u) => (u || 0) / 1e6;
+  const costTxt = (u) => `${usd(u).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
+  const monthTotal = t.reduce((sum, x) => sum + (x.ai_cost_month_uusd || 0), 0);
   render(`
     <div class="head"><div><h1>Správa účtů</h1>
-      <p class="muted">${t.length} účtů${pending ? `, ${pending} čeká na schválení` : ''}. Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. Výchozí AI limit ${r.defaultAiLimit} denně.</p></div></div>
+      <p class="muted">${t.length} účtů${pending ? `, ${pending} čeká na schválení` : ''}. Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. Výchozí AI limit ${r.defaultAiLimit} denně. Náklady na AI tento měsíc: <b>${costTxt(monthTotal)}</b> (odhad podle ceníku Claude API).</p></div></div>
     <section class="section"><div class="table-wrap"><table>
-      <thead><tr><th>Účet</th><th>Stav</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">Fotky MB</th><th class="right">AI dnes / celkem</th><th class="right">AI limit</th><th>Přihlášení</th><th></th></tr></thead>
+      <thead><tr><th>Účet</th><th>Stav</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">Fotky MB</th><th class="right">AI dnes / měsíc</th><th class="right">AI náklad měsíc</th><th class="right">AI limit</th><th>Přihlášení</th><th></th></tr></thead>
       <tbody>${t.map((x) => `<tr data-tenant="${esc(x.id)}">
         <td><b>${esc(x.name)}</b><br><span class="muted small">${esc(x.email || '')}, od ${dateCz(x.created)}</span></td>
         <td><span class="status ${x.status === 'active' ? 'prijata' : x.status === 'blocked' ? 'zamitnuta' : ''}">${TENANT_STATUS[x.status] || x.status}</span></td>
         <td class="right num">${x.quotes}</td><td class="right num">${x.items}</td><td class="right num">${mb(x.file_bytes)}</td>
-        <td class="right num">${x.ai_today || 0} / ${x.ai_total || 0}</td>
+        <td class="right num">${x.ai_today || 0} / ${x.ai_month || 0}</td>
+        <td class="right num">${costTxt(x.ai_cost_month_uusd)}</td>
         <td class="qty"><input data-ailimit value="${x.ai_limit == null ? '' : esc(x.ai_limit)}" placeholder="${r.defaultAiLimit}" inputmode="numeric" aria-label="Denní AI limit"></td>
         <td class="small">${x.last_login ? dateCz(x.last_login) : '–'}</td>
         <td><div class="row">

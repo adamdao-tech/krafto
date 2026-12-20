@@ -466,7 +466,7 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session }) => {
   }
   if (!blocks.length && !fileText && !text) throw new HttpError(400, 'Nahrajte ceník nebo vložte text.');
   await checkAiQuota(env, session.tenantId, (await getSettings(env, session.tenantId)).aiLimit);
-  const out = await extractPricelist(env, { blocks, text: [fileText, text].filter(Boolean).join('\n\n'), vatRate: settings.vatRate });
+  const out = await extractPricelist(env, { blocks, text: [fileText, text].filter(Boolean).join('\n\n'), vatRate: settings.vatRate, tenantId: session.tenantId });
   const items = out.items.slice(0, 2000).map((i) => ({
     category: str(i.category, 120), name: str(i.name, 300), unit: str(i.unit, 20) || 'ks',
     price: Math.max(0, round2(num(i.price))), kind: KINDS.includes(i.kind) ? i.kind : 'prace',
@@ -491,7 +491,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     'SELECT id, category, name, unit, price, kind, markup FROM price_items WHERE tenant_id = ?1 ORDER BY category, name LIMIT 800'
   ).bind(session.tenantId).all();
   await checkAiQuota(env, session.tenantId, aiLimit);
-  const out = await proposeLines(env, { text, images, catalog, trade: settings.trade });
+  const out = await proposeLines(env, { text, images, catalog, trade: settings.trade, tenantId: session.tenantId });
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
     const item = l.item_id ? byId.get(String(l.item_id)) : null;
@@ -531,10 +531,12 @@ route('GET', '/api/admin/tenants', async ({ env }) => {
             (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.tenant_id = t.id) AS file_bytes,
             (SELECT COALESCE(calls, 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day = ?1) AS ai_today,
             (SELECT COALESCE(SUM(calls), 0) FROM ai_usage a WHERE a.tenant_id = t.id) AS ai_total,
+            (SELECT COALESCE(SUM(cost_uusd), 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day >= ?2) AS ai_cost_month_uusd,
+            (SELECT COALESCE(SUM(calls), 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day >= ?2) AS ai_month,
             (SELECT MAX(COALESCE(u.last_login, (SELECT MAX(s.created) FROM sessions s WHERE s.user_id = u.id)))
                FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id) AS last_login
        FROM tenants t ORDER BY t.created DESC LIMIT 1000`
-  ).bind(day).all();
+  ).bind(day, day.slice(0, 8) + '01').all();
   return json({ tenants: results, defaultAiLimit: Number(env.AI_DAILY_LIMIT) || 40, registrationMode: env.REGISTRATION_MODE || 'open' });
 }, { admin: true });
 
