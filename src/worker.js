@@ -67,7 +67,7 @@ route('POST', '/api/auth/register', async ({ env, request, secure }) => {
   // REGISTRATION_MODE = 'approval' → nové účty čekají na schválení adminem.
   const status = env.REGISTRATION_MODE === 'approval' && !isAdminEmail(env, email) ? 'pending' : 'active';
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
+    env.DB.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created, last_login) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)')
       .bind(userId, email, name, hash, salt, t),
     env.DB.prepare('INSERT INTO tenants (id, name, settings, status, created) VALUES (?1, ?2, ?3, ?4, ?5)')
       .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) }), status, t),
@@ -92,6 +92,7 @@ route('POST', '/api/auth/login', async ({ env, request, secure }) => {
   }
   const m = await env.DB.prepare('SELECT tenant_id FROM memberships WHERE user_id = ?1 ORDER BY created LIMIT 1').bind(user.id).first();
   if (!m) throw new HttpError(403, 'Účet nemá přiřazenou firmu.');
+  await env.DB.prepare('UPDATE users SET last_login = ?1 WHERE id = ?2').bind(now(), user.id).run();
   const cookie = await createSession(env, user.id, m.tenant_id, secure);
   return json({ ok: true }, 200, { 'set-cookie': cookie });
 }, { auth: false });
@@ -530,7 +531,8 @@ route('GET', '/api/admin/tenants', async ({ env }) => {
             (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.tenant_id = t.id) AS file_bytes,
             (SELECT COALESCE(calls, 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day = ?1) AS ai_today,
             (SELECT COALESCE(SUM(calls), 0) FROM ai_usage a WHERE a.tenant_id = t.id) AS ai_total,
-            (SELECT MAX(s.created) FROM sessions s WHERE s.tenant_id = t.id) AS last_login
+            (SELECT MAX(COALESCE(u.last_login, (SELECT MAX(s.created) FROM sessions s WHERE s.user_id = u.id)))
+               FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id) AS last_login
        FROM tenants t ORDER BY t.created DESC LIMIT 1000`
   ).bind(day).all();
   return json({ tenants: results, defaultAiLimit: Number(env.AI_DAILY_LIMIT) || 40, registrationMode: env.REGISTRATION_MODE || 'open' });
@@ -576,6 +578,11 @@ async function handleApi(request, env, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Jediná oficiální adresa je krafto.cz (cookie přihlášení platí jen pro ni).
+    if (url.hostname === 'www.krafto.cz') {
+      url.hostname = 'krafto.cz';
+      return Response.redirect(url.toString(), 301);
+    }
     if (url.pathname.startsWith('/api/')) {
       try {
         return await handleApi(request, env, url);

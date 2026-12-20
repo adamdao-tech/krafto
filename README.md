@@ -57,7 +57,7 @@ V Cloudflare dashboardu:
 4. **Tajné hodnoty:** Worker → Settings → Variables and secrets → Add → typ *Secret*:
    - `ANTHROPIC_API_KEY` – klíč Claude API
    - `ADMIN_EMAILS` – tvůj e-mail (víc adres odděl čárkou). Admin uvidí záložku Admin.
-5. **Doména:** Worker → Settings → Domains & Routes → Add → Custom domain → `krafto.cz`.
+5. **Doména:** `krafto.cz` a `www.krafto.cz` jsou ve `wrangler.jsonc` jako custom domain a připojí se při nasazení (zóna krafto.cz musí být v Cloudflaru aktivní). Adresa `*.workers.dev` je vypnutá a www se přesměruje na krafto.cz.
 
 Nebo z příkazové řádky:
 

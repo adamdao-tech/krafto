@@ -4,6 +4,15 @@
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
 
+  // Aplikace běží jen na vlastní doméně. Adresa *.workers.dev a náhledové adresy jsou vypnuté,
+  // www.krafto.cz Worker přesměruje na krafto.cz.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "krafto.cz", "custom_domain": true },
+    { "pattern": "www.krafto.cz", "custom_domain": true }
+  ],
+
   // Databáze krafto-db (vytvořená v Cloudflare dashboardu)
   "d1_databases": [
     { "binding": "DB", "database_name": "krafto-db", "database_id": "a61a56b9-d439-4dcd-8c04-51e2b9ec9f1c", "migrations_dir": "migrations" }
