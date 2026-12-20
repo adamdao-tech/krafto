@@ -25,19 +25,6 @@ async function recordUsage(env, tenantId, model, u) {
   ).bind(tenantId, today(), inT, outT, cr, cw, uusd).run().catch((e) => console.error('usage', e));
 }
 
-// Počítadlo volání na účet a den. Limit nastavíš proměnnou AI_DAILY_LIMIT (výchozí 40).
-export async function checkAiQuota(env, tenantId, customLimit) {
-  const limit = customLimit != null ? Number(customLimit) : Number(env.AI_DAILY_LIMIT) || 40;
-  const row = await env.DB.prepare(
-    `INSERT INTO ai_usage (tenant_id, day, calls) VALUES (?1, ?2, 1)
-     ON CONFLICT(tenant_id, day) DO UPDATE SET calls = calls + 1
-     RETURNING calls`
-  ).bind(tenantId, today()).first();
-  if (row && row.calls > limit) {
-    throw new HttpError(429, `Dnešní limit AI (${limit} použití) je vyčerpaný. Zítra se obnoví.`);
-  }
-}
-
 async function callClaude(env, { system, content, tool, maxTokens = 8000, tenantId }) {
   const model = env.CLAUDE_MODEL || 'claude-sonnet-5-5';
   if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'AI zatím není zapnutá: na serveru chybí ANTHROPIC_API_KEY.');

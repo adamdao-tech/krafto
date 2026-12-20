@@ -10,7 +10,8 @@ import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
   checkLoginThrottle, recordFailedLogin, isAdminEmail,
 } from './auth.js';
-import { checkAiQuota, extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
+import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
+import { PLANS, planKey, getUsage, aiLimitFor, withAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 
 // ---------- Nastavení účtu ----------
 
@@ -25,11 +26,11 @@ const DEFAULT_SETTINGS = {
 };
 
 async function getSettings(env, tenantId) {
-  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, plan FROM tenants WHERE id = ?1').bind(tenantId).first();
   if (!row) throw new HttpError(401, 'Účet neexistuje.');
   let s = {};
   try { s = JSON.parse(row.settings || '{}'); } catch { /* poškozené nastavení → výchozí */ }
-  return { name: row.name, status: row.status, aiLimit: row.ai_limit, settings: { ...DEFAULT_SETTINGS, ...s } };
+  return { name: row.name, status: row.status, aiLimit: row.ai_limit, plan: planKey(row.plan), settings: { ...DEFAULT_SETTINGS, ...s } };
 }
 
 function finalPrice(item, settings) {
@@ -103,10 +104,14 @@ route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
 }, { auth: false });
 
 route('GET', '/api/me', async ({ env, session }) => {
-  const { name, settings, status } = await getSettings(env, session.tenantId);
+  const { name, settings, status, plan, aiLimit } = await getSettings(env, session.tenantId);
+  const p = PLANS[plan];
+  const usage = await getUsage(env, session.tenantId);
+  const ai = aiLimitFor(plan, aiLimit);
   return json({
     user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin },
     tenant: { name, settings, status },
+    plan: { id: plan, name: p.name, quotes: p.quotes, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage },
   });
 }, { allowInactive: true });
 
@@ -152,8 +157,9 @@ route('GET', '/api/companies', async ({ env, session }) => {
 route('POST', '/api/companies', async ({ env, request, session }) => {
   const c = companyFromBody(await readJson(request));
   const id = uid(), t = now();
+  const ten = await getSettings(env, session.tenantId);
+  await checkCompanyAllowed(env, { id: session.tenantId, plan: ten.plan });
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM companies WHERE tenant_id = ?1').bind(session.tenantId).first();
-  if (count.n >= 20) throw new HttpError(400, 'Maximum je 20 firem na účet.');
   if (count.n === 0) c.is_default = 1;
   const stmts = [];
   if (c.is_default) stmts.push(env.DB.prepare('UPDATE companies SET is_default = 0 WHERE tenant_id = ?1').bind(session.tenantId));
@@ -310,7 +316,8 @@ route('GET', '/api/quotes', async ({ env, session }) => {
 });
 
 route('POST', '/api/quotes', async ({ env, session }) => {
-  const { settings } = await getSettings(env, session.tenantId);
+  const { settings, plan } = await getSettings(env, session.tenantId);
+  await checkQuoteAllowed(env, { id: session.tenantId, plan });
   // Číslo nabídky: atomické zvýšení počítadla v nastavení účtu.
   const counter = await env.DB.prepare(
     `UPDATE tenants SET settings = json_set(settings, '$.nextQuoteNo', COALESCE(json_extract(settings, '$.nextQuoteNo'), 1) + 1)
@@ -453,7 +460,8 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session }) => {
   const form = await request.formData();
   const file = form.get('file');
   const text = str(form.get('text'), 200000);
-  const { settings } = await getSettings(env, session.tenantId);
+  const settings = await getSettings(env, session.tenantId);
+  settings.vatRate = settings.settings.vatRate;
   const blocks = [];
   let fileText = '';
   if (file && typeof file !== 'string') {
@@ -465,8 +473,8 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session }) => {
     else throw new HttpError(400, 'Tento typ souboru neumím přečíst. Nahrajte PDF, fotku nebo CSV (z Excelu: Uložit jako → CSV).');
   }
   if (!blocks.length && !fileText && !text) throw new HttpError(400, 'Nahrajte ceník nebo vložte text.');
-  await checkAiQuota(env, session.tenantId, (await getSettings(env, session.tenantId)).aiLimit);
-  const out = await extractPricelist(env, { blocks, text: [fileText, text].filter(Boolean).join('\n\n'), vatRate: settings.vatRate, tenantId: session.tenantId });
+  const out = await withAi(env, { id: session.tenantId, plan: settings.plan, aiLimit: settings.aiLimit },
+    () => extractPricelist(env, { blocks, text: [fileText, text].filter(Boolean).join('\n\n'), vatRate: settings.vatRate, tenantId: session.tenantId }));
   const items = out.items.slice(0, 2000).map((i) => ({
     category: str(i.category, 120), name: str(i.name, 300), unit: str(i.unit, 20) || 'ks',
     price: Math.max(0, round2(num(i.price))), kind: KINDS.includes(i.kind) ? i.kind : 'prace',
@@ -486,12 +494,12 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     images.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
   }
   if (!text && !images.length) throw new HttpError(400, 'Popište zakázku nebo přidejte fotku.');
-  const { settings, aiLimit } = await getSettings(env, session.tenantId);
+  const { settings, aiLimit, plan } = await getSettings(env, session.tenantId);
   const { results: catalog } = await env.DB.prepare(
     'SELECT id, category, name, unit, price, kind, markup FROM price_items WHERE tenant_id = ?1 ORDER BY category, name LIMIT 800'
   ).bind(session.tenantId).all();
-  await checkAiQuota(env, session.tenantId, aiLimit);
-  const out = await proposeLines(env, { text, images, catalog, trade: settings.trade, tenantId: session.tenantId });
+  const out = await withAi(env, { id: session.tenantId, plan, aiLimit },
+    () => proposeLines(env, { text, images, catalog, trade: settings.trade, tenantId: session.tenantId }));
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
     const item = l.item_id ? byId.get(String(l.item_id)) : null;
@@ -513,8 +521,9 @@ route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
   const audio = form.get('audio');
   if (!audio || typeof audio === 'string') throw new HttpError(400, 'Chybí nahrávka.');
   if (audio.size > 10 * 1024 * 1024) throw new HttpError(400, 'Nahrávka je moc dlouhá.');
-  await checkAiQuota(env, session.tenantId, (await getSettings(env, session.tenantId)).aiLimit);
-  const text = await transcribe(env, bufToBase64(await audio.arrayBuffer()));
+  const t = await getSettings(env, session.tenantId);
+  const buf = await audio.arrayBuffer();
+  const text = await withAi(env, { id: session.tenantId, plan: t.plan, aiLimit: t.aiLimit }, () => transcribe(env, bufToBase64(buf)));
   return json({ text });
 });
 
@@ -524,7 +533,7 @@ route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
 route('GET', '/api/admin/tenants', async ({ env }) => {
   const day = new Date().toISOString().slice(0, 10);
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.name, t.status, t.ai_limit, t.created,
+    `SELECT t.id, t.name, t.status, t.ai_limit, t.plan, t.created,
             (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email,
             (SELECT COUNT(*) FROM quotes q WHERE q.tenant_id = t.id) AS quotes,
             (SELECT COUNT(*) FROM price_items i WHERE i.tenant_id = t.id) AS items,
@@ -537,15 +546,21 @@ route('GET', '/api/admin/tenants', async ({ env }) => {
                FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id) AS last_login
        FROM tenants t ORDER BY t.created DESC LIMIT 1000`
   ).bind(day, day.slice(0, 8) + '01').all();
-  return json({ tenants: results, defaultAiLimit: Number(env.AI_DAILY_LIMIT) || 40, registrationMode: env.REGISTRATION_MODE || 'open' });
+  return json({
+    tenants: results,
+    plans: Object.fromEntries(Object.entries(PLANS).map(([k, p]) => [k, { name: p.name, ai: p.aiTotal ?? p.aiMonth, aiPeriod: p.aiTotal != null ? 'total' : 'month' }])),
+    dailyAiLimit: Number(env.AI_DAILY_LIMIT) || 40,
+    registrationMode: env.REGISTRATION_MODE || 'open',
+  });
 }, { admin: true });
 
 route('PUT', '/api/admin/tenants/:id', async ({ env, request, params }) => {
   const b = await readJson(request);
   const status = ['active', 'pending', 'blocked'].includes(b.status) ? b.status : null;
   const aiLimit = b.ai_limit === null || b.ai_limit === '' || b.ai_limit === undefined ? null : Math.max(0, Math.round(num(b.ai_limit)));
-  const res = await env.DB.prepare('UPDATE tenants SET status = COALESCE(?2, status), ai_limit = ?3 WHERE id = ?1')
-    .bind(params.id, status, aiLimit).run();
+  const plan = PLANS[b.plan] ? b.plan : null;
+  const res = await env.DB.prepare('UPDATE tenants SET status = COALESCE(?2, status), ai_limit = ?3, plan = COALESCE(?4, plan) WHERE id = ?1')
+    .bind(params.id, status, aiLimit, plan).run();
   if (!res.meta.changes) throw new HttpError(404, 'Účet nenalezen.');
   // Zablokovaný účet se hned odhlásí ze všech zařízení.
   if (status === 'blocked') await env.DB.prepare('DELETE FROM sessions WHERE tenant_id = ?1').bind(params.id).run();

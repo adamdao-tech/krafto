@@ -36,7 +36,7 @@ async function api(method, path, body) {
   let res;
   try { res = await fetch(path, opt); } catch { throw new ApiError(0, 'Nejste připojeni k internetu.'); }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith('/api/auth/')) { S.me = null; showAuth('login'); throw new ApiError(401, data.error || 'Přihlaste se.'); }
+  if (res.status === 401 && !path.startsWith('/api/auth/')) { S.me = null; showAuth(); throw new ApiError(401, data.error || 'Přihlaste se.'); }
   if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`);
   return data;
 }
@@ -87,7 +87,7 @@ async function router() {
     if (view === 'nabidka' && id) return await viewQuote(id);
     if (view === 'cenik') return await viewItems();
     if (view === 'firmy') return await viewCompanies(id);
-    if (view === 'nastaveni') return viewSettings();
+    if (view === 'nastaveni') { S.me = await api('GET', '/api/me'); return viewSettings(); }
     if (view === 'admin' && isAdmin) return await viewAdmin();
     return await viewQuotes();
   } catch (e) {
@@ -103,15 +103,14 @@ window.addEventListener('hashchange', async () => { await flushSave(); stopDicta
 
 // ---------- Přihlášení ----------
 function showAuth(mode) {
+  mode = mode || (location.hash.startsWith('#/registrace') ? 'register' : 'login');
   document.body.classList.remove('authed');
   $('#bar').hidden = true;
   const reg = mode === 'register';
   render(`
   <section class="auth">
-    <h1 class="brand"><picture>
-      <source srcset="/img/logo-light.svg" media="(prefers-color-scheme: dark)">
-      <img src="/img/logo.svg" alt="Krafto" width="320" height="84">
-    </picture></h1>
+    <a class="back small" href="/">← Zpět na krafto.cz</a>
+    <h1 class="brand"><img class="logo-on-light" src="/img/logo.svg" alt="Krafto" width="320" height="84"><img class="logo-on-dark" src="/img/logo-light.svg" alt="Krafto" width="320" height="84"></h1>
     <p class="lead">Cenové nabídky za pár minut. Popíšete, nadiktujete nebo vyfotíte zakázku a Krafto ji nacení podle vašeho ceníku.</p>
     <form data-form="${reg ? 'register' : 'login'}" novalidate>
       ${reg ? `
@@ -120,7 +119,7 @@ function showAuth(mode) {
         <label>Obor<input name="trade" placeholder="např. ploty a brány, obklady, elektro"></label>` : ''}
       <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
       <label>Heslo<input name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="${reg ? 10 : 1}" required></label>
-      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků.</p>' : ''}
+      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma: jedna nabídka a 5 dotazů na AI, bez platební karty.</p>' : ''}
       <p class="err" id="authErr" role="alert"></p>
       <button class="primary" type="submit">${reg ? 'Založit účet' : 'Přihlásit se'}</button>
     </form>
@@ -578,14 +577,14 @@ function renderItemsTable() {
     return head + `<tr data-item="${esc(i.id)}">
       <td class="name"><input data-f="name" value="${esc(i.name)}" aria-label="Název"></td>
       <td class="unit"><input data-f="unit" value="${esc(i.unit)}" aria-label="Jednotka"></td>
-      <td><select data-f="kind" aria-label="Druh">${Object.entries(KIND).map(([k, v]) => `<option value="${k}" ${i.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+      <td class="kind"><select data-f="kind" aria-label="Druh">${Object.entries(KIND).map(([k, v]) => `<option value="${k}" ${i.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td class="price"><input data-f="price" value="${esc(nf.format(i.price))}" inputmode="decimal" aria-label="Cena bez přirážky"></td>
-      <td class="qty"><input data-f="markup" value="${i.markup == null ? '' : esc(nf.format(i.markup))}" inputmode="decimal" placeholder="výchozí" aria-label="Vlastní přirážka v %"></td>
+      <td class="qty mk"><input data-f="markup" value="${i.markup == null ? '' : esc(nf.format(i.markup))}" inputmode="decimal" placeholder="přirážka výchozí" aria-label="Vlastní přirážka v %"></td>
       <td class="total" data-sell>${kc(i.final_price)}</td>
-      <td><button class="quiet icon" data-act="delItem" data-id="${esc(i.id)}" aria-label="Smazat položku">×</button></td>
+      <td class="del"><button class="quiet icon" data-act="delItem" data-id="${esc(i.id)}" aria-label="Smazat položku">×</button></td>
     </tr>`;
   }).join('');
-  $('#itemsTable').innerHTML = `<div class="table-wrap"><table>
+  $('#itemsTable').innerHTML = `<div class="table-wrap"><table class="items">
     <thead><tr><th>Název</th><th>Jedn.</th><th>Druh</th><th class="right">Cena</th><th class="right">Přirážka %</th><th class="right">Prodejní</th><th></th></tr></thead>
     <tbody>${rows || '<tr><td colspan="7" class="muted">Nic nenalezeno.</td></tr>'}</tbody></table></div>`;
 }
@@ -618,14 +617,14 @@ function renderImport() {
       <div class="proposal">
         ${res.warnings.length ? `<p>Zkontrolujte:</p><ul>${res.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
         ${res.items.length ? `<p><b>Nalezeno ${res.items.length} položek.</b> Odškrtněte, co nechcete, a upravte případné chyby.</p>
-          <div class="table-wrap"><table><thead><tr><th></th><th>Kategorie</th><th>Název</th><th>Jedn.</th><th>Druh</th><th class="right">Cena bez DPH</th></tr></thead><tbody>
+          <div class="table-wrap"><table class="imp"><thead><tr><th></th><th>Kategorie</th><th>Název</th><th>Jedn.</th><th>Druh</th><th class="right">Cena bez DPH</th></tr></thead><tbody>
           ${res.items.map((i, k) => `<tr data-imp="${k}">
-            <td><input type="checkbox" data-impf="checked" ${i.checked ? 'checked' : ''} aria-label="Uložit položku"></td>
-            <td><input data-impf="category" value="${esc(i.category)}" aria-label="Kategorie"></td>
-            <td class="name"><input data-impf="name" value="${esc(i.name)}" aria-label="Název"></td>
-            <td class="unit"><input data-impf="unit" value="${esc(i.unit)}" aria-label="Jednotka"></td>
-            <td><select data-impf="kind" aria-label="Druh">${Object.entries(KIND).map(([kk, v]) => `<option value="${kk}" ${i.kind === kk ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
-            <td class="price"><input data-impf="price" value="${esc(nf.format(i.price))}" inputmode="decimal" aria-label="Cena"></td>
+            <td class="chk"><input type="checkbox" data-impf="checked" ${i.checked ? 'checked' : ''} aria-label="Uložit položku"></td>
+            <td class="cat"><input data-impf="category" value="${esc(i.category)}" placeholder="Kategorie" aria-label="Kategorie"></td>
+            <td class="name"><input data-impf="name" value="${esc(i.name)}" placeholder="Název" aria-label="Název"></td>
+            <td class="unit"><input data-impf="unit" value="${esc(i.unit)}" placeholder="Jedn." aria-label="Jednotka"></td>
+            <td class="kind"><select data-impf="kind" aria-label="Druh">${Object.entries(KIND).map(([kk, v]) => `<option value="${kk}" ${i.kind === kk ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+            <td class="price"><input data-impf="price" value="${esc(nf.format(i.price))}" inputmode="decimal" placeholder="Cena" aria-label="Cena bez DPH"></td>
           </tr>`).join('')}</tbody></table></div>
           <div class="row" style="margin-top:12px"><button class="primary" data-act="saveImport">Uložit vybrané do ceníku</button><button class="quiet" data-act="clearImport">Zahodit</button></div>`
           : '<p class="muted">V dokumentu jsem nenašel žádné položky s cenou.</p>'}
@@ -745,11 +744,31 @@ function viewSettings() {
       <p class="muted small">Obor pomáhá AI lépe pochopit vaše zakázky. Změna přirážky se projeví u nově přidaných položek, hotové nabídky zůstanou beze změny.</p>
       <div class="row"><button class="primary" type="submit">Uložit nastavení</button></div>
     </form>
+    ${planSection()}
     <section class="section">
       <h2>Přihlášení</h2>
       <p>${esc(S.me.user.email)}</p>
       <button data-act="logout">Odhlásit se</button>
     </section>`);
+}
+
+function planSection() {
+  const p = S.me.plan;
+  if (!p) return '';
+  const u = p.usage;
+  const ai = p.aiPeriod === 'total' ? u.aiTotal : u.aiMonth;
+  const pct = (a, b) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0);
+  const box = (label, used, limit, note) => `<div><span class="muted small">${label}</span><b>${used}${limit != null ? ` / ${limit}` : ''}</b>
+    ${limit != null ? `<div class="meter"><i style="width:${pct(used, limit)}%"></i></div>` : `<span class="muted small">${note || 'bez omezení'}</span>`}</div>`;
+  return `<section class="section">
+    <h2>Tarif: ${esc(p.name)}</h2>
+    <div class="usage">
+      ${box(p.aiPeriod === 'total' ? 'AI dotazy celkem' : 'AI dotazy tento měsíc', ai, p.aiLimit)}
+      ${box('Vytvořené nabídky', u.quotesCreated, p.quotes)}
+      ${box('Firmy', u.companies, p.companies)}
+    </div>
+    ${p.id === 'free' ? '<p>Zkušební verze obsahuje jednu nabídku a 5 dotazů na AI. Pro další práci si vyberte tarif. Ceny najdete na <a href="/#cenik">krafto.cz</a>, tarif vám zatím aktivujeme po domluvě na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>' : ''}
+  </section>`;
 }
 
 async function submitSettings(form) {
@@ -791,16 +810,18 @@ async function viewAdmin() {
   const monthTotal = t.reduce((sum, x) => sum + (x.ai_cost_month_uusd || 0), 0);
   render(`
     <div class="head"><div><h1>Správa účtů</h1>
-      <p class="muted">${t.length} účtů${pending ? `, ${pending} čeká na schválení` : ''}. Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. Výchozí AI limit ${r.defaultAiLimit} denně. Náklady na AI tento měsíc: <b>${costTxt(monthTotal)}</b> (odhad podle ceníku Claude API).</p></div></div>
-    <section class="section"><div class="table-wrap"><table>
-      <thead><tr><th>Účet</th><th>Stav</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">Fotky MB</th><th class="right">AI dnes / měsíc</th><th class="right">AI náklad měsíc</th><th class="right">AI limit</th><th>Přihlášení</th><th></th></tr></thead>
+      <p class="muted">${t.length} účtů${pending ? `, ${pending} čeká na schválení` : ''}. Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. AI limit podle tarifu (zkušební celkem, ostatní za měsíc), bezpečnostní strop ${r.dailyAiLimit} dotazů denně. Tarif „Tester“ je zdarma pro řemeslníky, kteří aplikaci testují. Náklady na AI tento měsíc: <b>${costTxt(monthTotal)}</b> (odhad podle ceníku Claude API).</p></div></div>
+    <section class="section"><div class="table-wrap"><table class="admin-table">
+      <thead><tr><th>Účet</th><th>Stav</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">Fotky MB</th><th class="right">AI dnes/měsíc</th><th class="right">Náklad AI</th><th>Tarif</th><th class="right">Vlastní limit</th><th>Přihlášení</th><th></th></tr></thead>
       <tbody>${t.map((x) => `<tr data-tenant="${esc(x.id)}">
-        <td><b>${esc(x.name)}</b><br><span class="muted small">${esc(x.email || '')}, od ${dateCz(x.created)}</span></td>
+        <td><b>${esc(x.name)}</b><br><span class="muted small">${esc(x.email || '')}, od ${dateCz(x.created)}</span>
+          <br><button type="button" class="tester-toggle ${x.plan === 'tester' ? 'on' : ''}" data-act="adminTester" aria-pressed="${x.plan === 'tester'}">${x.plan === 'tester' ? 'Testovací účet, vše zdarma' : 'Označit jako testovací'}</button></td>
         <td><span class="status ${x.status === 'active' ? 'prijata' : x.status === 'blocked' ? 'zamitnuta' : ''}">${TENANT_STATUS[x.status] || x.status}</span></td>
         <td class="right num">${x.quotes}</td><td class="right num">${x.items}</td><td class="right num">${mb(x.file_bytes)}</td>
         <td class="right num">${x.ai_today || 0} / ${x.ai_month || 0}</td>
         <td class="right num">${costTxt(x.ai_cost_month_uusd)}</td>
-        <td class="qty"><input data-ailimit value="${x.ai_limit == null ? '' : esc(x.ai_limit)}" placeholder="${r.defaultAiLimit}" inputmode="numeric" aria-label="Denní AI limit"></td>
+        <td><select data-plan aria-label="Tarif účtu">${Object.entries(r.plans).map(([k, p]) => `<option value="${k}" ${x.plan === k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></td>
+        <td class="qty"><input data-ailimit value="${x.ai_limit == null ? '' : esc(x.ai_limit)}" placeholder="${(r.plans[x.plan] || r.plans.free).ai}" inputmode="numeric" aria-label="Vlastní limit AI dotazů"></td>
         <td class="small">${x.last_login ? dateCz(x.last_login) : '–'}</td>
         <td><div class="row">
           ${x.status !== 'active' ? `<button data-act="adminStatus" data-status="active">${x.status === 'pending' ? 'Schválit' : 'Odblokovat'}</button>` : ''}
@@ -811,7 +832,7 @@ async function viewAdmin() {
 
 async function adminUpdate(tr, patch) {
   const x = S.admin.tenants.find((t) => t.id === tr.dataset.tenant);
-  const body = { status: x.status, ai_limit: x.ai_limit, ...patch };
+  const body = { status: x.status, ai_limit: x.ai_limit, plan: x.plan, ...patch };
   try {
     await api('PUT', `/api/admin/tenants/${x.id}`, body);
     Object.assign(x, body);
@@ -862,6 +883,15 @@ const actions = {
     const id = $('form[data-form=company]').dataset.id;
     if (!confirm('Smazat firmu? Na hotových nabídkách zůstane prázdný dodavatel.')) return;
     try { await api('DELETE', `/api/companies/${id}`); location.hash = '#/firmy'; } catch (e) { toast(e.message); }
+  },
+  adminTester: async (el) => {
+    const tr = el.closest('tr');
+    const x = S.admin.tenants.find((t) => t.id === tr.dataset.tenant);
+    const on = x.plan !== 'tester';
+    if (await adminUpdate(tr, { plan: on ? 'tester' : 'free', status: on ? 'active' : x.status })) {
+      toast(on ? 'Účet je testovací, má vše zdarma.' : 'Účet je zpět ve zkušební verzi.');
+      viewAdmin();
+    }
   },
   adminStatus: async (el) => {
     const tr = el.closest('tr');
@@ -926,6 +956,9 @@ document.addEventListener('change', (e) => {
   if (el.id === 'intakePhotos') { addIntakePhotos([...el.files]); el.value = ''; }
   else if (el.id === 'quotePhotos') { uploadQuotePhotos([...el.files]); el.value = ''; }
   else if (el.dataset.f && el.closest('tr[data-item]')) saveItemRow(el.closest('tr[data-item]'));
+  else if ('plan' in el.dataset && el.closest('tr[data-tenant]')) {
+    adminUpdate(el.closest('tr'), { plan: el.value }).then((ok) => ok && toast('Tarif změněn.'));
+  }
   else if ('ailimit' in el.dataset) {
     const v = el.value.trim();
     adminUpdate(el.closest('tr'), { ai_limit: v === '' ? null : toNum(v) }).then((ok) => ok && toast('AI limit uložen.'));

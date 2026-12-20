@@ -3,9 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Krafto – nabídky pro řemeslníky</title>
-  <meta name="description" content="Cenové nabídky pro řemeslníky za pár minut: z ceníku, z fotky nebo nadiktované.">
+  <title>Krafto – cenové nabídky pro řemeslníky</title>
+  <meta name="description" content="Vyfoťte místo, nadiktujte rozměry a Krafto sestaví cenovou nabídku podle vašeho ceníku. Pro plotaře, obkladače, elektrikáře a další řemeslníky.">
   <meta name="theme-color" content="#1C2226">
+  <meta property="og:title" content="Krafto – cenové nabídky pro řemeslníky">
+  <meta property="og:description" content="Nabídka hotová, než odjedete od zákazníka. Z vašeho ceníku, z fotky nebo nadiktovaná.">
+  <meta property="og:image" content="https://krafto.cz/img/web/pdf.webp">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
@@ -13,21 +16,174 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&display=swap">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/landing.css">
+  <script src="/theme.js"></script>
+  <script src="/landing.js" defer></script>
 </head>
-<body>
-  <header class="bar" id="bar" hidden>
-    <a class="wordmark" href="#/nabidky"><img src="/img/logo-light.svg" alt="Krafto" width="106" height="28"></a>
-    <nav class="tabs" id="tabs" aria-label="Hlavní menu">
-      <a href="#/nabidky" data-tab="nabidky">Nabídky</a>
-      <a href="#/cenik" data-tab="cenik">Ceník</a>
-      <a href="#/firmy" data-tab="firmy">Firmy</a>
-      <a href="#/nastaveni" data-tab="nastaveni">Nastavení</a>
-      <a href="#/admin" data-tab="admin" id="adminTab" hidden>Admin</a>
-    </nav>
-  </header>
-  <main id="app" tabindex="-1"><p class="muted pad">Načítám…</p></main>
-  <div id="toast" role="status" aria-live="polite"></div>
-  <div id="print" aria-hidden="true"></div>
-  <script src="/app.js" defer></script>
+<body class="site">
+
+<header class="site-head">
+  <a class="site-logo" href="/" aria-label="Krafto, úvodní stránka">
+    <img class="logo-on-light" src="/img/logo.svg" alt="Krafto" width="122" height="32">
+    <img class="logo-on-dark" src="/img/logo-light.svg" alt="Krafto" width="122" height="32">
+  </a>
+  <nav class="site-nav" aria-label="Obsah stránky">
+    <a href="#jak-to-funguje">Jak to funguje</a>
+    <a href="#proc">Proč Krafto</a>
+    <a href="#cenik">Ceník</a>
+    <a href="#otazky">Otázky</a>
+  </nav>
+  <div class="site-actions">
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Přepnout vzhled"></button>
+    <a class="btn quiet" href="/app" id="loginLink">Přihlásit se</a>
+    <a class="btn primary" href="/app#/registrace" id="tryLink">Vyzkoušet zdarma</a>
+  </div>
+</header>
+
+<main class="site-main" id="obsah">
+
+  <section class="hero">
+    <div class="hero-text">
+      <h1>Nabídka hotová, než odjedete od zákazníka.</h1>
+      <p class="lead">Vyfoťte místo, nadiktujte rozměry a Krafto z toho sestaví cenovou nabídku podle vašeho ceníku. S vašimi cenami a přirážkami, připravenou k tisku nebo do PDF.</p>
+      <div class="row">
+        <a class="btn primary big" href="/app#/registrace">Vyzkoušet zdarma</a>
+        <a class="btn big" href="#jak-to-funguje">Jak to funguje</a>
+      </div>
+      <p class="muted small">První nabídka a 5 dotazů na AI zdarma. Bez platební karty.</p>
+    </div>
+    <figure class="hero-phone phone">
+      <img class="only-light" src="/img/web/hero-light.webp" width="300" height="645" alt="Nabídka v telefonu: položky plotu z ceníku a součet 47 112 Kč">
+      <img class="only-dark" src="/img/web/hero-dark.webp" width="300" height="645" alt="Nabídka v telefonu v tmavém vzhledu: položky plotu z ceníku a součet 47 112 Kč">
+    </figure>
+  </section>
+
+  <div class="measure" aria-hidden="true"><span>0</span><span>10</span><span>20</span><span>30</span><span>40</span><span>50</span><span>60</span><span>70</span><span>80</span><span>90</span></div>
+
+  <section class="steps" id="jak-to-funguje">
+    <h2>Jak to funguje</h2>
+    <ol>
+      <li class="step">
+        <div class="step-text">
+          <h3>Nahrajete svůj ceník</h3>
+          <p>Stačí PDF od dodavatele, fotka papírového ceníku nebo tabulka z Excelu. Krafto položky přečte, vy je zkontrolujete a uložíte. Přirážku na práci a na materiál nastavíte jednou a dál se počítá sama.</p>
+        </div>
+        <figure class="shot"><img src="/img/web/import.webp" width="1400" height="887" loading="lazy" alt="Kontrola položek načtených z ceníku dodavatele: kategorie, název, jednotka a cena"></figure>
+      </li>
+      <li class="step">
+        <div class="step-text">
+          <h3>Popíšete zakázku</h3>
+          <p>Napíšete, nadiktujete z auta nebo vyfotíte: „plot z 3D panelů, 32 metrů, výška 153, jedna branka“. Krafto vybere položky z vašeho ceníku a dopočítá množství. Když chybí rozměr nebo barva, zeptá se, místo aby hádalo.</p>
+        </div>
+        <figure class="shot phone small-phone"><img src="/img/web/intake.webp" width="300" height="645" loading="lazy" alt="Návrh položek z popisu zakázky s dotazem na barvu panelů"></figure>
+      </li>
+      <li class="step">
+        <div class="step-text">
+          <h3>Pošlete nabídku</h3>
+          <p>Nabídka má vaše údaje načtené z ARES podle IČO, DPH podle toho, jestli jste plátce, a vlastní číslování. Vytisknete ji nebo uložíte jako PDF a pošlete zákazníkovi. Ceny v ní jsou vždycky ty vaše.</p>
+        </div>
+        <figure class="shot"><img src="/img/web/pdf.webp" width="1200" height="1013" loading="lazy" alt="Hotová cenová nabídka na plot připravená k tisku"></figure>
+      </li>
+    </ol>
+  </section>
+
+  <section class="why" id="proc">
+    <h2>Proč to děláme</h2>
+    <div class="why-text">
+      <p>Krafto vzniklo doma. Táta montuje ploty a brány a nabídky psal večer po práci: přeměřit, najít ceny v ceníku dodavatele, přičíst práci, beton a dopravu. Pořád dokola, u každé zakázky znovu.</p>
+      <p>Napsali jsme mu aplikaci, která tohle počítá za něj. Osvědčila se, tak ji otevíráme dalším řemeslníkům: plotařům, obkladačům, elektrikářům, instalatérům, každému, kdo nabídky skládá z ceníku a metrů.</p>
+      <p>Umělá inteligence v Krafto jen čte ceníky a rozumí zadání. O cenách nerozhoduje. Každá částka v nabídce pochází z vašeho ceníku a vaší přirážky, takže víte, z čeho vznikla.</p>
+    </div>
+    <ul class="facts">
+      <li><b>Vaše data vidíte jen vy.</b> Každý účet je oddělený, ceníky ani zákazníky nikdo jiný neuvidí.</li>
+      <li><b>Nic neinstalujete.</b> Krafto běží v prohlížeči v mobilu i v počítači. Na telefonu si ho přidáte na plochu jako aplikaci.</li>
+      <li><b>Funguje i bez AI.</b> Položky přidáte z ceníku ručně a součet se počítá stejně.</li>
+    </ul>
+  </section>
+
+  <section class="pricing" id="cenik">
+    <h2>Ceník</h2>
+    <p class="lead">Začněte zdarma. Zkušební verze obsahuje jednu nabídku a 5 dotazů na AI, bez platební karty. Pak si vyberete tarif.</p>
+
+    <div class="period" role="radiogroup" aria-label="Délka předplatného">
+      <button type="button" role="radio" aria-checked="true" data-period="1">Měsíčně</button>
+      <button type="button" role="radio" aria-checked="false" data-period="3">3 měsíce <span>−5 %</span></button>
+      <button type="button" role="radio" aria-checked="false" data-period="6">6 měsíců <span>−10 %</span></button>
+      <button type="button" role="radio" aria-checked="false" data-period="12">Ročně <span>−20 %</span></button>
+    </div>
+
+    <div class="table-wrap">
+      <table class="plans">
+        <thead>
+          <tr>
+            <th scope="col"><span class="visually-hidden">Tarif</span></th>
+            <th scope="col"><span class="plan-name">Start</span><span class="plan-for">jen pár zakázek měsíčně</span></th>
+            <th scope="col" class="featured"><span class="plan-name">Profi</span><span class="plan-for">řemeslník na plný úvazek</span></th>
+            <th scope="col"><span class="plan-name">Tým</span><span class="plan-for">parta nebo menší firma</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="price-row">
+            <th scope="row">Cena</th>
+            <td data-plan="start"><b class="price">249 Kč</b><span class="per">měsíčně</span><span class="total"></span></td>
+            <td data-plan="profi" class="featured"><b class="price">449 Kč</b><span class="per">měsíčně</span><span class="total"></span></td>
+            <td data-plan="tym"><b class="price">849 Kč</b><span class="per">měsíčně</span><span class="total"></span></td>
+          </tr>
+          <tr><th scope="row">Cenové nabídky</th><td>neomezeně</td><td class="featured">neomezeně</td><td>neomezeně</td></tr>
+          <tr><th scope="row">Dotazy na AI (fotka, hlas, text, import ceníku)</th><td>30 měsíčně</td><td class="featured">150 měsíčně</td><td>500 měsíčně</td></tr>
+          <tr><th scope="row">Firmy (IČO) na nabídkách</th><td>1</td><td class="featured">3</td><td>10</td></tr>
+          <tr><th scope="row">Vlastní ceník a přirážky</th><td>ano</td><td class="featured">ano</td><td>ano</td></tr>
+          <tr><th scope="row">Fotky k nabídkám</th><td>ano</td><td class="featured">ano</td><td>ano</td></tr>
+          <tr class="cta-row">
+            <th scope="row"><span class="visually-hidden">Začít</span></th>
+            <td><a class="btn" href="/app#/registrace">Vyzkoušet zdarma</a></td>
+            <td class="featured"><a class="btn primary" href="/app#/registrace">Vyzkoušet zdarma</a></td>
+            <td><a class="btn" href="/app#/registrace">Vyzkoušet zdarma</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted small">Platbu kartou připravujeme. Do té doby vám tarif aktivujeme po domluvě na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a> a pošleme fakturu.</p>
+  </section>
+
+  <section class="faq" id="otazky">
+    <h2>Časté otázky</h2>
+    <details>
+      <summary>Hodí se Krafto i pro můj obor?</summary>
+      <p>Pokud nabídky skládáte z ceníku, tedy z práce a materiálu po kusech, metrech nebo hodinách, tak ano. Začínali jsme u plotů a bran, ale ceník si nahraje kdokoli.</p>
+    </details>
+    <details>
+      <summary>Co když AI navrhne nesmysl?</summary>
+      <p>Návrh vždycky vidíte, než se přidá do nabídky. Můžete položky odškrtnout, změnit množství nebo přidat vlastní. Ceny se berou jen z vašeho ceníku.</p>
+    </details>
+    <details>
+      <summary>Co se stane, když mi dojdou dotazy na AI?</summary>
+      <p>Nabídky můžete dál skládat ručně z ceníku a nic se neztratí. Dotazy se obnoví na začátku dalšího měsíce, nebo přejdete na vyšší tarif.</p>
+    </details>
+    <details>
+      <summary>Kdo uvidí moje ceny a zákazníky?</summary>
+      <p>Jen vy. Každý účet má svá data oddělená od ostatních a my do vašich nabídek ani ceníků nenahlížíme.</p>
+    </details>
+    <details>
+      <summary>Jak za Krafto zaplatím?</summary>
+      <p>Platbu kartou připravujeme. Teď nám napište na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>, tarif vám aktivujeme a pošleme fakturu.</p>
+    </details>
+  </section>
+
+  <section class="closing">
+    <h2>Zkuste to na příští zakázce.</h2>
+    <a class="btn primary big" href="/app#/registrace">Vyzkoušet zdarma</a>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div>
+    <img class="logo-on-light" src="/img/logo.svg" alt="Krafto" width="92" height="24">
+    <img class="logo-on-dark" src="/img/logo-light.svg" alt="Krafto" width="92" height="24">
+    <p class="muted small">Cenové nabídky pro řemeslníky.</p>
+  </div>
+  <p class="small"><a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a><br><span class="muted">© 2026 Krafto</span></p>
+</footer>
+
 </body>
 </html>

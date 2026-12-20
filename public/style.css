@@ -23,8 +23,7 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
     --paper: #171C1F;
     --surface: #20272B;
     --ink: #E9ECE8;
@@ -36,7 +35,32 @@
     --danger: #F2867E;
     color-scheme: dark;
   }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #171C1F;
+    --surface: #20272B;
+    --ink: #E9ECE8;
+    --muted: #9AA4A9;
+    --line: #333D42;
+    --line-strong: #4C575D;
+    --field: #1A2023;
+    --ok: #5CB880;
+    --danger: #F2867E;
+    color-scheme: dark;
+    }
 }
+/* Logo podle motivu: tmavé na světlém podkladu, světlé na tmavém. */
+.logo-on-dark, .only-dark { display: none; }
+:root[data-theme="dark"] .logo-on-light, :root[data-theme="dark"] .only-light { display: none; }
+:root[data-theme="dark"] .logo-on-dark, :root[data-theme="dark"] .only-dark { display: inline; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .logo-on-light, :root:not([data-theme="light"]) .only-light { display: none; }
+  :root:not([data-theme="light"]) .logo-on-dark, :root:not([data-theme="light"]) .only-dark { display: inline; }
+}
+
+/* Přepínač světlý/tmavý */
+.theme-toggle { min-height: 40px; min-width: 40px; padding: 0; border-color: transparent; color: inherit; }
+.theme-toggle svg { width: 20px; height: 20px; }
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -71,6 +95,7 @@ h3 { font-size: 16px; font-weight: 700; }
 .wordmark { display: flex; align-items: center; height: 40px; }
 .wordmark img { height: 28px; width: auto; display: block; }
 .tabs { display: flex; gap: 4px; }
+.bar .theme-toggle { margin-left: auto; color: var(--bar-ink); }
 .tabs a {
   display: inline-flex; align-items: center; height: 40px; padding: 0 14px;
   text-decoration: none; color: var(--bar-ink); opacity: .75; border-radius: var(--radius); font-weight: 600;
@@ -80,6 +105,7 @@ h3 { font-size: 16px; font-weight: 700; }
 
 @media (max-width: 720px) {
   .bar { justify-content: center; }
+  .bar .theme-toggle { position: absolute; right: 8px; }
   .tabs {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
     background: var(--bar); border-top: 1px solid var(--line); padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
@@ -135,6 +161,7 @@ button.rec { border-color: var(--danger); color: var(--danger); }
 .auth { max-width: 440px; margin: 6vh auto 0; }
 .auth .brand { margin: 0 0 24px; line-height: 0; }
 .auth .brand img { width: min(320px, 80vw); height: auto; }
+.auth .back { display: inline-block; margin-bottom: 20px; color: var(--muted); }
 .auth .lead { font-size: 18px; margin: 0 0 24px; }
 .auth form { display: grid; gap: 14px; }
 .auth .switch { margin-top: 18px; }
@@ -196,6 +223,22 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
   table.lines td.price { grid-area: price; }
   table.lines td.total { grid-area: total; align-self: center; }
   table.lines td.qty input, table.lines td.unit input, table.lines td.price input { width: 100%; }
+}
+@media (max-width: 720px) {
+  table.imp thead, table.items thead { display: none; }
+  table.imp tr, table.items tr:not(.cat) { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  table.imp td, table.items td { border: 0; padding: 0; }
+  table.imp tr { grid-template-columns: auto 1fr 1fr; grid-template-areas: "chk name name" ". cat cat" ". unit price" ". kind kind"; }
+  table.imp td.chk { grid-area: chk; align-self: center; }
+  table.imp td.cat { grid-area: cat; } table.imp td.name { grid-area: name; }
+  table.imp td.unit { grid-area: unit; } table.imp td.price { grid-area: price; } table.imp td.kind { grid-area: kind; }
+  table.imp input[type=checkbox] { width: 24px; height: 24px; min-height: 0; accent-color: var(--signal); }
+  table.items tr:not(.cat) { grid-template-columns: 1fr 1fr auto; grid-template-areas: "name name del" "price mk sell" "unit kind kind"; }
+  table.items tr.cat { display: block; } table.items tr.cat td { display: block; }
+  table.items td.name { grid-area: name; } table.items td.del { grid-area: del; }
+  table.items td.price { grid-area: price; } table.items td.mk { grid-area: mk; } table.items td.total { grid-area: sell; align-self: center; }
+  table.items td.unit { grid-area: unit; } table.items td.kind { grid-area: kind; }
+  table.imp input, table.imp select, table.items input, table.items select { width: 100% !important; }
 }
 
 /* ---------- Vyhledávání v ceníku ---------- */
@@ -267,3 +310,18 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
   #print .note { margin-top: 8mm; white-space: pre-wrap; }
   #print .foot { margin-top: 10mm; font-size: 8pt; color: #777; }
 }
+
+/* Tarif v nastavení */
+.usage { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin: 8px 0 16px; }
+.usage div { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+.usage b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.meter { height: 6px; background: var(--line); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--signal); }
+
+/* Admin: přepínač testovacího účtu u e-mailu */
+.tester-toggle { min-height: 30px; margin-top: 6px; padding: 0 10px; font-size: 13px; font-weight: 600; border-radius: 999px; border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); }
+.tester-toggle:hover { color: var(--ink); border-color: var(--ink); }
+.tester-toggle.on { border-style: solid; border-color: var(--ok, #2f7a4f); color: var(--ok, #2f7a4f); }
+select[data-plan] { min-width: 150px; }
+main:has(.admin-table) { max-width: 1240px; }
+.admin-table th { white-space: nowrap; }

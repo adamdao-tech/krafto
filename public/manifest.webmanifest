@@ -2,7 +2,7 @@
   "name": "Krafto – nabídky pro řemeslníky",
   "short_name": "Krafto",
   "lang": "cs",
-  "start_url": "/",
+  "start_url": "/app",
   "display": "standalone",
   "background_color": "#EEF0EC",
   "theme_color": "#1C2226",
@@ -31,5 +31,6 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "scope": "/"
 }

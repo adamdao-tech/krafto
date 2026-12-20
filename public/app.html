@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Krafto – nabídky pro řemeslníky</title>
+  <meta name="description" content="Cenové nabídky pro řemeslníky za pár minut: z ceníku, z fotky nebo nadiktované.">
+  <meta name="theme-color" content="#1C2226">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&display=swap">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <header class="bar" id="bar" hidden>
+    <a class="wordmark" href="#/nabidky"><img src="/img/logo-light.svg" alt="Krafto" width="106" height="28"></a>
+    <nav class="tabs" id="tabs" aria-label="Hlavní menu">
+      <a href="#/nabidky" data-tab="nabidky">Nabídky</a>
+      <a href="#/cenik" data-tab="cenik">Ceník</a>
+      <a href="#/firmy" data-tab="firmy">Firmy</a>
+      <a href="#/nastaveni" data-tab="nastaveni">Nastavení</a>
+      <a href="#/admin" data-tab="admin" id="adminTab" hidden>Admin</a>
+    </nav>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Přepnout vzhled"></button>
+  </header>
+  <main id="app" tabindex="-1"><p class="muted pad">Načítám…</p></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="print" aria-hidden="true"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
