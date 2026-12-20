@@ -446,3 +446,7 @@ dialog.dlg .row { justify-content: flex-end; }
 span.danger { color: var(--danger); }
 
 .tabs .short { display: none; }
+
+.pages-range { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pages-range input { width: 80px; }
+.pages-range .small { flex-basis: 100%; }

@@ -25,10 +25,28 @@ async function recordUsage(env, tenantId, model, u) {
   ).bind(tenantId, today(), inT, outT, cr, cw, uusd).run().catch((e) => console.error('usage', e));
 }
 
-async function callClaude(env, { system, content, tool, maxTokens = 8000, tenantId }) {
+// Chyba Claude API → srozumitelná česká hláška. Původní text API se přidá na konec (kvůli dohledání v adminu).
+function apiError(status, msg, retryAfter) {
+  const m = String(msg || '');
+  let text;
+  if (/credit balance|credit/i.test(m)) text = 'Na účtu Claude API došly kredity.';
+  else if (/pdf pages|maximum of \d+ (pdf )?pages/i.test(m)) text = 'PDF má na jedno přečtení moc stran. Vyberte menší rozsah stran.';
+  else if (/password|encrypt/i.test(m)) text = 'PDF je chráněné heslem nebo zakázané pro čtení. Uložte ho bez ochrany, nebo nahrajte fotky stránek.';
+  else if (/pdf/i.test(m) && /valid|parse|process|corrupt/i.test(m)) text = 'PDF se nepodařilo přečíst. Zkuste ho uložit znovu (Tisk → Uložit jako PDF), nebo nahrajte fotky stránek.';
+  else if (/prompt is too long|too long|too large|exceed/i.test(m)) text = 'Dokument je na jedno přečtení moc velký. Vyberte menší rozsah stran.';
+  else if (status === 429) text = 'AI je teď vytížená. Zkuste to za minutu znovu.';
+  else if (status === 529 || status >= 500) text = 'AI je teď přetížená. Zkuste to za chvíli znovu.';
+  else text = 'AI požadavek odmítla.';
+  const e = new HttpError(502, m ? `${text} (${status}: ${m.slice(0, 160)})` : `${text} (${status})`);
+  e.apiStatus = status;
+  e.retryAfter = Number(retryAfter) || 0;
+  return e;
+}
+
+async function callClaudeOnce(env, { system, content, tool, maxTokens = 8000, tenantId }) {
   const model = env.CLAUDE_MODEL || 'claude-sonnet-5-5';
   if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'AI zatím není zapnutá: na serveru chybí ANTHROPIC_API_KEY.');
-  const res = await fetch(API_URL, {
+  const res = await fetch(env.ANTHROPIC_API_URL || API_URL, {
     method: 'POST',
     headers: {
       'x-api-key': env.ANTHROPIC_API_KEY,
@@ -46,15 +64,30 @@ async function callClaude(env, { system, content, tool, maxTokens = 8000, tenant
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
+    let msg = '';
+    try { msg = JSON.parse(detail).error.message || ''; } catch { msg = detail; }
     console.error('Claude API error', res.status, detail.slice(0, 500));
-    if (res.status === 400 && /credit/i.test(detail)) throw new HttpError(502, 'Na účtu Claude API došly kredity.');
-    throw new HttpError(502, `AI odpověděla chybou (${res.status}). Zkuste to za chvíli znovu.`);
+    throw apiError(res.status, msg, res.headers.get('retry-after'));
   }
   const data = await res.json();
   await recordUsage(env, tenantId, model, data.usage);
   const block = (data.content || []).find((b) => b.type === 'tool_use');
   if (!block) throw new HttpError(502, 'AI nevrátila data v očekávaném tvaru.');
   return block.input;
+}
+
+// Při přetížení nebo limitu rychlosti to zkusíme ještě dvakrát.
+async function callClaude(env, opts) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await callClaudeOnce(env, opts);
+    } catch (e) {
+      const retriable = e.apiStatus === 429 || e.apiStatus === 529 || e.apiStatus === 500 || e.apiStatus === 503;
+      if (!retriable || attempt >= 2) throw e;
+      const wait = Math.min(30, e.retryAfter || 5 * (attempt + 1));
+      await new Promise((r) => setTimeout(r, wait * 1000));
+    }
+  }
 }
 
 // Blok pro Claude podle typu souboru.
@@ -92,8 +125,9 @@ const PRICELIST_TOOL = {
   },
 };
 
-export async function extractPricelist(env, { blocks, text, vatRate, tenantId }) {
+export async function extractPricelist(env, { blocks, text, vatRate, tenantId, pages }) {
   const content = [...blocks];
+  if (pages) content.push({ type: 'text', text: `Dokument obsahuje strany ${pages} původního ceníku. Ve warnings uváděj čísla stran podle původního ceníku.` });
   if (text) content.push({ type: 'text', text: `Obsah ceníku:\n${text}` });
   content.push({
     type: 'text',

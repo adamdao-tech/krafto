@@ -11,9 +11,9 @@ import {
   checkLoginThrottle, recordFailedLogin, isAdminEmail,
 } from './auth.js';
 import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
-import { quotePdf, kc, dateCz } from './pdf.js';
+import { quotePdf, splitPdf, kc, dateCz } from './pdf.js';
 import { sendMail, mailReady, layout, escHtml, emailOk } from './mail.js';
-import { PLANS, PRICES, PAID, planKey, effectivePlan, MAIL_LIMITS, getUsage, aiLimitFor, withAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
+import { PLANS, PRICES, PAID, planKey, effectivePlan, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 
 // ---------- Nastavení účtu ----------
 
@@ -267,7 +267,7 @@ route('POST', '/api/items/bulk', async ({ env, request, session }) => {
   const b = await readJson(request);
   const list = Array.isArray(b.items) ? b.items : [];
   if (!list.length) throw new HttpError(400, 'Žádné položky k uložení.');
-  if (list.length > 2000) throw new HttpError(400, 'Najednou jde uložit max. 2000 položek.');
+  if (list.length > 3000) throw new HttpError(400, 'Najednou jde uložit max. 3000 položek.');
   const existing = await env.DB.prepare('SELECT COUNT(*) AS n FROM price_items WHERE tenant_id = ?1').bind(session.tenantId).first();
   if (existing.n + list.length > 10000) throw new HttpError(400, 'Ceník může mít max. 10 000 položek.');
   const t = now();
@@ -465,30 +465,96 @@ route('DELETE', '/api/files/:id', async ({ env, session, params }) => {
 
 const MAX_DOC = 15 * 1024 * 1024;
 
+// Dlouhé PDF čte AI po částech: 10 stran na jedno volání, každých 20 stran = 1 dotaz z limitu.
+const PDF_CHUNK = 10, PAGES_PER_QUERY = 20, MAX_PAGES = 60;
+
 route('POST', '/api/ai/import-pricelist', async ({ env, request, session }) => {
   const form = await request.formData();
   const file = form.get('file');
   const text = str(form.get('text'), 200000);
   const settings = await getSettings(env, session.tenantId);
-  settings.vatRate = settings.settings.vatRate;
+  const vatRate = settings.settings.vatRate;
+  const tenant = { id: session.tenantId, plan: settings.plan, aiLimit: settings.aiLimit };
   const blocks = [];
   let fileText = '';
+  let parts = null; // části PDF
   if (file && typeof file !== 'string') {
     if (file.size > MAX_DOC) throw new HttpError(400, 'Soubor je větší než 15 MB.');
     const buf = await file.arrayBuffer();
-    const block = fileBlock(file.type, bufToBase64(buf));
-    if (block) blocks.push(block);
-    else if (/^text\/|csv|json/.test(file.type) || /\.(csv|txt|tsv)$/i.test(file.name)) fileText = new TextDecoder().decode(buf).slice(0, 200000);
-    else throw new HttpError(400, 'Tento typ souboru neumím přečíst. Nahrajte PDF, fotku nebo CSV (z Excelu: Uložit jako → CSV).');
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (isPdf) {
+      const from = Math.round(num(form.get('from'))) || null;
+      const to = Math.round(num(form.get('to'))) || null;
+      const sp = await splitPdf(new Uint8Array(buf), { from, to, size: PDF_CHUNK });
+      if (sp.error) throw new HttpError(400, 'PDF se nepodařilo otevřít. Zkuste ho uložit znovu (Tisk → Uložit jako PDF), nebo nahrajte fotky stránek.');
+      const count = sp.to - sp.from + 1;
+      if (count > MAX_PAGES) {
+        throw new HttpError(400, from || to
+          ? `Najednou jde přečíst nejvýš ${MAX_PAGES} stran, vybrali jste ${count}. Zmenšete rozsah.`
+          : `Ceník má ${sp.total} stran. Vyberte rozsah stran (nejvýš ${MAX_PAGES} najednou), třeba jen oddíly, které opravdu prodáváte.`);
+      }
+      if (sp.encrypted) {
+        // Zabezpečené PDF neumíme rozdělit; krátké pošleme celé a necháme AI zkusit štěstí.
+        if (sp.total > PDF_CHUNK || from || to) throw new HttpError(400, 'PDF je zabezpečené, takže ho nejde rozdělit na části. Uložte ho bez ochrany (Tisk → Uložit jako PDF), nebo nahrajte fotky stránek.');
+        parts = [{ from: 1, to: sp.total, block: fileBlock('application/pdf', bufToBase64(buf)) }];
+      } else {
+        parts = sp.chunks.map((c) => ({ from: c.from, to: c.to, block: fileBlock('application/pdf', bufToBase64(c.bytes)) }));
+      }
+      parts.total = sp.total;
+    } else {
+      const block = fileBlock(file.type, bufToBase64(buf));
+      if (block) blocks.push(block);
+      else if (/^text\/|csv|json/.test(file.type) || /\.(csv|txt|tsv)$/i.test(file.name)) fileText = new TextDecoder().decode(buf).slice(0, 200000);
+      else throw new HttpError(400, 'Tento typ souboru neumím přečíst. Nahrajte PDF, fotku nebo CSV (z Excelu: Uložit jako → CSV).');
+    }
   }
-  if (!blocks.length && !fileText && !text) throw new HttpError(400, 'Nahrajte ceník nebo vložte text.');
-  const out = await withAi(env, { id: session.tenantId, plan: settings.plan, aiLimit: settings.aiLimit },
-    () => extractPricelist(env, { blocks, text: [fileText, text].filter(Boolean).join('\n\n'), vatRate: settings.vatRate, tenantId: session.tenantId }));
-  const items = out.items.slice(0, 2000).map((i) => ({
+  if (!parts && !blocks.length && !fileText && !text) throw new HttpError(400, 'Nahrajte ceník nebo vložte text.');
+
+  const extra = [fileText, text].filter(Boolean).join('\n\n');
+  let out;
+  if (!parts) {
+    out = await withAi(env, tenant, () => extractPricelist(env, { blocks, text: extra, vatRate, tenantId: session.tenantId }));
+  } else {
+    const pages = parts[parts.length - 1].to - parts[0].from + 1;
+    const queries = Math.max(1, Math.ceil(pages / PAGES_PER_QUERY));
+    await useAi(env, tenant, queries);
+    // Dvě části souběžně, aby to bylo rychlé a zároveň nenarazilo na limit rychlosti Claude API.
+    const results = new Array(parts.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < parts.length) {
+        const i = next++;
+        const p = parts[i];
+        try {
+          results[i] = { ok: true, ...(await extractPricelist(env, {
+            blocks: [p.block], text: i === 0 ? extra : '', vatRate, tenantId: session.tenantId,
+            pages: parts.length > 1 || parts.total > p.to ? `${p.from}–${p.to}` : null,
+          })) };
+        } catch (e) { results[i] = { ok: false, error: e }; }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    const failed = results.filter((r) => !r.ok);
+    if (failed.length === results.length) {
+      await refundAi(env, session.tenantId, queries);
+      throw failed[0].error;
+    }
+    // Dotazy za části, které se nepovedly, vrátíme.
+    const failedPages = results.reduce((a, r, i) => a + (r.ok ? 0 : parts[i].to - parts[i].from + 1), 0);
+    const refund = Math.floor(failedPages / PAGES_PER_QUERY);
+    if (refund) await refundAi(env, session.tenantId, refund);
+    out = { items: [], warnings: [] };
+    results.forEach((r, i) => {
+      if (r.ok) { out.items.push(...r.items); out.warnings.push(...r.warnings); }
+      else out.warnings.unshift(`Strany ${parts[i].from}–${parts[i].to}: ${r.error.message} Zkuste je načíst znovu zvlášť.`);
+    });
+    out.pages = { from: parts[0].from, to: parts[parts.length - 1].to, total: parts.total, queries: queries - refund };
+  }
+  const items = out.items.slice(0, 3000).map((i) => ({
     category: str(i.category, 120), name: str(i.name, 300), unit: str(i.unit, 20) || 'ks',
     price: Math.max(0, round2(num(i.price))), kind: KINDS.includes(i.kind) ? i.kind : 'prace',
   })).filter((i) => i.name);
-  return json({ items, warnings: out.warnings.slice(0, 20).map((w) => str(w, 300)) });
+  return json({ items, warnings: out.warnings.slice(0, 30).map((w) => str(w, 400)), pages: out.pages || null });
 });
 
 route('POST', '/api/ai/intake', async ({ env, request, session }) => {
@@ -968,6 +1034,11 @@ route('GET', '/api/status', async ({ env }) => {
       : core.some((c) => c.state === 'degraded') || rest.some((c) => c.state === 'down' || c.state === 'degraded') ? 'degraded' : 'ok';
   return json({ overall, components, notices, checked: t }, 200, { 'cache-control': 'public, max-age=30' });
 }, { auth: false });
+
+route('GET', '/api/admin/errors', async ({ env }) => {
+  const { results } = await env.DB.prepare('SELECT created, path, status, message FROM error_log ORDER BY created DESC LIMIT 50').all();
+  return json({ errors: results });
+}, { admin: true });
 
 route('GET', '/api/admin/notices', async ({ env }) => {
   const { results } = await env.DB.prepare('SELECT * FROM status_notices ORDER BY starts DESC LIMIT 100').all();

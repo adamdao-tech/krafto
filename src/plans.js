@@ -56,22 +56,36 @@ export function aiLimitFor(plan, aiLimit) {
   return { limit: aiLimit != null ? Number(aiLimit) : base, period: p.aiTotal != null ? 'total' : 'month' };
 }
 
-// Ověří limity a započítá jedno volání AI. Volat těsně před dotazem na AI.
-export async function useAi(env, tenant) {
+// Ověří limity a započítá n dotazů na AI (dlouhý ceník = víc dotazů). Volat těsně před dotazem na AI.
+export async function useAi(env, tenant, n = 1) {
   const u = await getUsage(env, tenant.id);
   const daily = Number(env.AI_DAILY_LIMIT) || 40;
-  if (u.aiToday >= daily) throw new HttpError(429, `Dnešní bezpečnostní limit AI (${daily} dotazů) je vyčerpaný. Zítra se obnoví.`);
+  if (u.aiToday + n > daily) {
+    throw new HttpError(429, u.aiToday >= daily
+      ? `Dnešní bezpečnostní limit AI (${daily} dotazů) je vyčerpaný. Zítra se obnoví.`
+      : `Na tohle je potřeba ${n} dotazů na AI, dnes zbývá ${daily - u.aiToday}. Vyberte menší rozsah stran, nebo to zkuste zítra.`);
+  }
   const { limit, period } = aiLimitFor(tenant.plan, tenant.aiLimit);
   const used = period === 'total' ? u.aiTotal : u.aiMonth;
-  if (used >= limit) {
+  if (used + n > limit) {
+    if (used < limit) {
+      throw new HttpError(402, `Na tohle je potřeba ${n} dotazů na AI, zbývá vám ${limit - used}. Vyberte menší rozsah stran.`);
+    }
     throw new HttpError(402, period === 'total'
       ? `Zkušební verze obsahuje ${limit} AI dotazů a ty jsou vyčerpané. ${UPGRADE}`
       : `Tento měsíc jste využili všech ${limit} AI dotazů z tarifu. Další měsíc se obnoví, nebo přejděte na vyšší tarif.`);
   }
   await env.DB.prepare(
-    `INSERT INTO ai_usage (tenant_id, day, calls) VALUES (?1, ?2, 1)
-     ON CONFLICT(tenant_id, day) DO UPDATE SET calls = calls + 1`
-  ).bind(tenant.id, today()).run();
+    `INSERT INTO ai_usage (tenant_id, day, calls) VALUES (?1, ?2, ?3)
+     ON CONFLICT(tenant_id, day) DO UPDATE SET calls = calls + ?3`
+  ).bind(tenant.id, today(), n).run();
+}
+
+// Vrátí dotazy, které kvůli chybě AI neproběhly.
+export async function refundAi(env, tenantId, n = 1) {
+  if (n <= 0) return;
+  await env.DB.prepare('UPDATE ai_usage SET calls = MAX(calls - ?3, 0) WHERE tenant_id = ?1 AND day = ?2')
+    .bind(tenantId, today(), n).run();
 }
 
 // Spustí dotaz na AI se započtením do limitu. Když AI selže, dotaz se uživateli vrátí,
@@ -81,9 +95,7 @@ export async function withAi(env, tenant, fn) {
   try {
     return await fn();
   } catch (e) {
-    await env.DB.prepare(
-      'UPDATE ai_usage SET calls = MAX(calls - 1, 0) WHERE tenant_id = ?1 AND day = ?2'
-    ).bind(tenant.id, today()).run();
+    await refundAi(env, tenant.id, 1);
     throw e;
   }
 }

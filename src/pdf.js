@@ -185,3 +185,28 @@ export async function quotePdf(q, c) {
 
   return doc.save();
 }
+
+// Rozdělí PDF ceníku na kousky po `size` stranách (AI čte delší dokumenty po částech).
+// from/to jsou čísla stran od 1; bez nich se bere celý dokument.
+export async function splitPdf(bytes, { from, to, size = 10 } = {}) {
+  let src;
+  try {
+    src = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  } catch {
+    return { error: 'invalid' };
+  }
+  const total = src.getPageCount();
+  const a = Math.max(1, Math.min(total, from || 1));
+  const b = Math.max(a, Math.min(total, to || total));
+  if (src.isEncrypted) return { total, from: a, to: b, encrypted: true, chunks: [] };
+  const chunks = [];
+  for (let start = a; start <= b; start += size) {
+    const end = Math.min(b, start + size - 1);
+    const doc = await PDFDocument.create();
+    const idx = Array.from({ length: end - start + 1 }, (_, i) => start - 1 + i);
+    const copied = await doc.copyPages(src, idx);
+    copied.forEach((p) => doc.addPage(p));
+    chunks.push({ from: start, to: end, bytes: await doc.save() });
+  }
+  return { total, from: a, to: b, chunks };
+}

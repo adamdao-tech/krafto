@@ -646,11 +646,19 @@ function renderImport() {
           : `<span><b>Vybrat soubor</b> nebo ho sem přetáhněte</span>
              <span class="muted">PDF, fotka nebo CSV, nejvýš 15 MB</span>`}
       </label>
+      ${S.imp.file && /\.pdf$/i.test(S.imp.file.name) ? `<div class="pages-range">
+        <span>Číst jen strany</span>
+        <input id="impFrom" inputmode="numeric" placeholder="od" aria-label="Od strany" value="${esc(S.imp.from || '')}">
+        <span>až</span>
+        <input id="impTo" inputmode="numeric" placeholder="do" aria-label="Do strany" value="${esc(S.imp.to || '')}">
+        <span class="muted small">Nepovinné. Najednou jde přečíst 60 stran, každých 20 stran je jeden dotaz na AI.</span>
+      </div>` : ''}
       <label>…nebo vložte text ceníku<textarea id="importText" placeholder="Název – jednotka – cena"></textarea></label>
       <div class="row"><button class="primary" data-act="runImport">Přečíst ceník</button></div>
     </div>
     ${res ? `
       <div class="proposal">
+        ${res.pages ? `<p class="muted">Přečteny strany ${res.pages.from}–${res.pages.to} z ${res.pages.total}${res.pages.to < res.pages.total ? '. Další strany načtete stejně, jen zadejte jiný rozsah.' : '.'}</p>` : ''}
         ${res.warnings.length ? `<p>Zkontrolujte:</p><ul>${res.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
         ${res.items.length ? `<p><b>Nalezeno ${res.items.length} položek.</b> Odškrtněte, co nechcete, a upravte případné chyby.</p>
           <div class="table-wrap"><table class="imp"><thead><tr><th></th><th>Kategorie</th><th>Název</th><th>Jedn.</th><th>Druh</th><th class="right">Cena bez DPH</th></tr></thead><tbody>
@@ -693,7 +701,12 @@ async function runImport(btn) {
   const fd = new FormData();
   if (file) fd.append('file', file);
   if (text.trim()) fd.append('text', text);
-  busy(btn, true, 'Čtu ceník… (může to trvat i minutu)');
+  const from = $('#impFrom') ? $('#impFrom').value.trim() : '';
+  const to = $('#impTo') ? $('#impTo').value.trim() : '';
+  S.imp.from = from; S.imp.to = to;
+  if (from) fd.append('from', from);
+  if (to) fd.append('to', to);
+  busy(btn, true, file && file.size > 500000 ? 'Čtu ceník… (delší PDF může trvat několik minut)' : 'Čtu ceník… (může to trvat i minutu)');
   try {
     const r = await api('POST', '/api/ai/import-pricelist', fd);
     r.items.forEach((i) => { i.checked = true; });
@@ -1256,7 +1269,7 @@ const NOTICE_KIND = { maintenance: 'Plánovaná údržba', incident: 'Výpadek n
 const STATE_TXT = { ok: 'Funguje', degraded: 'Potíže', down: 'Nefunguje', off: 'Vypnuto', maintenance: 'Údržba' };
 
 async function viewAdminStatus() {
-  const [st, n] = await Promise.all([fetch('/api/status').then((x) => x.json()), api('GET', '/api/admin/notices')]);
+  const [st, n, er] = await Promise.all([fetch('/api/status').then((x) => x.json()), api('GET', '/api/admin/notices'), api('GET', '/api/admin/errors')]);
   const when = (t) => new Date(t).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' });
   const local = (d) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16); };
   render(`
@@ -1265,6 +1278,12 @@ async function viewAdminStatus() {
     <section class="section">
       <h2>Teď</h2>
       <ul class="list plain">${st.components.map((c) => `<li><span class="state ${c.state}">${esc(c.name)}</span> <span class="muted">${STATE_TXT[c.state]}${c.note ? `, ${esc(c.note)}` : ''}</span></li>`).join('')}</ul>
+    </section>
+    <section class="section">
+      <h2>Poslední chyby serveru</h2>
+      ${er.errors.length ? `<div class="table-wrap"><table><thead><tr><th>Kdy</th><th>Kde</th><th>Kód</th><th>Popis</th></tr></thead><tbody>
+        ${er.errors.map((x) => `<tr><td class="small">${when(x.created)}</td><td class="small">${esc(x.path)}</td><td class="num">${x.status}</td><td class="small">${esc(x.message)}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">Žádné chyby.</p>'}
     </section>
     <form class="section" data-form="notice">
       <h2>Nové oznámení</h2>
@@ -1444,6 +1463,7 @@ document.addEventListener('change', (e) => {
     const f = el.files[0];
     if (f && f.size > 15 * 1024 * 1024) { toast('Soubor je větší než 15 MB.'); el.value = ''; return; }
     S.imp.file = f || null;
+    S.imp.from = ''; S.imp.to = '';
     renderImportKeepText();
   }
   else if (el.id === 'quotePhotos') { uploadQuotePhotos([...el.files]); el.value = ''; }
