@@ -1,0 +1,97 @@
+# Krafto
+
+Cenové nabídky pro řemeslníky. Řemeslník si nahraje ceník, zakázku popíše, nadiktuje nebo vyfotí a Krafto z toho poskládá nabídku podle jeho cen. Vychází z tátovy aplikace na ploty ([adamdao-tech/tata](https://github.com/adamdao-tech/tata)), ale je pro víc řemeslníků a oborů najednou.
+
+## Co umí (verze 0.1)
+
+- **Účty.** Registrace e-mailem a heslem, každý účet vidí jen svá data.
+- **Firmy.** Jeden účet může mít víc fakturačních subjektů (třeba s. r. o. a živnost). Údaje se načtou z ARES podle IČO.
+- **Ceník.** Vlastní položky s cenou bez DPH a bez přirážky. Přirážka zvlášť pro práci a pro materiál, případně vlastní u každé položky. Import ceníku z PDF, fotky nebo CSV přes AI s kontrolou před uložením.
+- **Nabídky.** Číslování N{rok}{pořadí}, stavy, položky z ceníku nebo vlastní, DPH podle firmy, automatické ukládání a tisk do PDF.
+- **Rychlé zadání.** Popis zakázky (psaný nebo diktovaný) a fotky. AI navrhne položky z ceníku a množství, ceny dopočítá aplikace. Když něco chybí, AI se zeptá místo hádání.
+- **Fotky k nabídce.** Uložené v R2, přístupné jen přihlášenému majiteli.
+
+## Architektura
+
+```
+prohlížeč / telefon (public/, PWA bez build kroku)
+   │  cookie session (HttpOnly)
+   ▼
+Cloudflare Worker (src/worker.js)
+   ├─ D1 krafto-db     – účty, firmy, ceníky, nabídky
+   ├─ R2 krafto-files  – fotky (klíč t/<tenant_id>/…)
+   ├─ Claude API       – čtení ceníků, fotek a popisů zakázek
+   └─ Workers AI       – přepis řeči (jen záloha pro prohlížeče bez diktování)
+```
+
+### Izolace účtů
+
+- Každá tabulka s daty má `tenant_id`. Každý dotaz ve Workeru filtruje `tenant_id` z ověřené session, nikdy z dat poslaných prohlížečem.
+- Odkazy mezi daty (firma na nabídce, položka ceníku na řádku nabídky) se ověřují proti stejnému účtu. Cizí ID se odmítne nebo zahodí.
+- Soubory v R2 mají klíč `t/<tenant_id>/q/<nabídka>/<soubor>` a vydávají se jen přes záznam v tabulce `files` se stejným `tenant_id`.
+- Hesla: PBKDF2-SHA256 (100 000 iterací). Session token je jen v HttpOnly cookie, v databázi je jeho hash. Max. 8 špatných pokusů o přihlášení za 15 minut.
+- Změnové požadavky z cizí domény se odmítají (kontrola Origin).
+
+Ověřeno testy: druhý účet nevidí, nemění ani nemaže cizí nabídky, ceník, firmy ani fotky a nemůže na nabídce použít cizí firmu nebo položku ceníku.
+
+### AI a náklady
+
+- Ceny nikdy nepočítá AI. AI jen převádí neuspořádaný vstup na položky a množství, cenu bere aplikace z ceníku.
+- Každý účet má denní limit volání AI (`AI_DAILY_LIMIT`, výchozí 40), aby jeden uživatel nevyčerpal kredity.
+- Diktování běží primárně v prohlížeči (Chrome, Safari), takže nic nestojí. Server přepisuje řeč jen tam, kde to prohlížeč neumí.
+- Fotky se v telefonu zmenší (AI na 1568 px, uložení na 2000 px), takže odesílání je rychlé a levné.
+
+### Úložiště
+
+Text (ceníky, nabídky) zabírá málo místa: i tisíce nabídek mají jednotky MB. D1 má v placeném plánu Workers 5 GB v ceně. Místo zabírají jen fotky: R2 má 10 GB měsíčně zdarma a výdej dat je bez poplatků. Při zhruba 400 kB na fotku je to asi 25 000 fotek, než začneš platit.
+
+## Nasazení (jednou)
+
+V Cloudflare dashboardu:
+
+1. **D1:** Storage & databases → D1 → Create → `krafto-db`. ID databáze vlož do `wrangler.jsonc` místo `DOPLNIT-PO-VYTVORENI`.
+2. **R2:** R2 → Create bucket → `krafto-files`.
+3. **Worker:** Workers & Pages → Create → Import a repository → `adamdao-tech/krafto`.
+   - Deploy command: `npx wrangler d1 migrations apply krafto-db --remote && npx wrangler deploy`
+   - Migrace databáze se tak provedou automaticky při každém nasazení.
+4. **Klíč Claude API:** Worker → Settings → Variables and secrets → Add → typ *Secret*, název `ANTHROPIC_API_KEY`.
+5. **Doména:** Worker → Settings → Domains & Routes → Add → Custom domain → `krafto.cz`.
+
+Nebo z příkazové řádky:
+
+```bash
+npm install
+npx wrangler d1 create krafto-db          # ID → wrangler.jsonc
+npx wrangler r2 bucket create krafto-files
+npx wrangler secret put ANTHROPIC_API_KEY
+npm run db:migrate
+npm run deploy
+```
+
+## Lokální vývoj
+
+```bash
+npm install
+npm run db:migrate:local
+echo "ANTHROPIC_API_KEY=sk-ant-..." > .dev.vars   # nepovinné, bez klíče AI hlásí, že není zapnutá
+npm run dev
+```
+
+## Struktura
+
+```
+migrations/0001_init.sql   schéma databáze
+src/worker.js              API a router
+src/auth.js                hesla, session, ochrana přihlášení
+src/ai.js                  Claude API, přepis řeči, denní limit
+src/util.js                pomocné funkce
+public/                    aplikace (index.html, app.js, style.css, manifest)
+```
+
+## Další kroky
+
+- Faktury z přijaté nabídky s QR platbou (převzít z tátovy aplikace).
+- Šablony ceníků podle oborů (ploty z tátova ceníku jako první).
+- Zapomenuté heslo a ověření e-mailu (odesílání přes Cloudflare Email Sending).
+- Zaměstnanci v jednom účtu (tabulka `memberships` je na to připravená).
+- Odeslání nabídky zákazníkovi e-mailem s odkazem na online verzi.

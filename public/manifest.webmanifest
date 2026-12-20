@@ -1,0 +1,12 @@
+{
+  "name": "Krafto – nabídky pro řemeslníky",
+  "short_name": "Krafto",
+  "lang": "cs",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EEF0EC",
+  "theme_color": "#1C2226",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
