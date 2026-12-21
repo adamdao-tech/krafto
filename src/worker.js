@@ -177,6 +177,30 @@ route('POST', '/api/auth/login', async ({ env, request, secure }) => {
   return json({ ok: true }, 200, { 'set-cookie': cookie });
 }, { auth: false });
 
+// Přihlášení telefonu QR kódem: přihlášený uživatel si nechá vytvořit jednorázový kód (platí 5 minut),
+// telefon ho načte a přihlásí se do stejného účtu. Kód je jen ve fragmentu adresy (#/qr/…), na server
+// se dostane až v těle požadavku a po použití neplatí. Starší nepoužitý kód nový kód zneplatní.
+const DEVICE_TTL = 5 * 60000;
+route('POST', '/api/auth/device-link', async ({ env, session }) => {
+  await hitLimit(env, `devlink:${session.userId}`, 20, 3600000, 'Kódů pro telefon bylo vytvořeno moc. Zkuste to za hodinu.');
+  const token = await createAuthToken(env, session.userId, 'device', DEVICE_TTL);
+  return json({ token, expiresIn: DEVICE_TTL / 1000 });
+}, { allowInactive: true });
+
+route('POST', '/api/auth/device', async ({ env, request, secure }) => {
+  const b = await readJson(request);
+  await hitLimit(env, `device:${clientIp(request)}`, 20, 3600000, 'Příliš mnoho pokusů. Zkuste to za hodinu.');
+  const userId = await consumeAuthToken(env, str(b.token, 100), 'device');
+  if (!userId) throw new HttpError(400, 'Kód už neplatí. Na počítači vytvořte nový a naskenujte ho do 5 minut.');
+  const m = await env.DB.prepare('SELECT tenant_id FROM memberships WHERE user_id = ?1 ORDER BY created LIMIT 1').bind(userId).first();
+  if (!m) throw new HttpError(403, 'Účet nemá přiřazenou firmu.');
+  // Telefon mohl být přihlášený do jiného účtu: to přihlášení ukončíme a nahradíme novým.
+  await destroySession(env, request);
+  await env.DB.prepare('UPDATE users SET last_login = ?1 WHERE id = ?2').bind(now(), userId).run();
+  const cookie = await createSession(env, userId, m.tenant_id, secure);
+  return json({ ok: true }, 200, { 'set-cookie': cookie });
+}, { auth: false });
+
 // Ověří kód z aplikace (6 číslic) nebo záložní kód; použitý kód se znovu použít nedá.
 async function checkSecondFactor(env, user, code) {
   const step = await verifyTotp(user.totp_secret, code, user.totp_last || 0);
