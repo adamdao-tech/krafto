@@ -106,6 +106,8 @@
       "triggers": { "crons": ["17 1 * * *"] },
       "vars": {
         "ENVIRONMENT": "dev",
+        // DOČASNĚ: povolí registraci e-mailu správce na nové dev databázi. Po registraci smazat.
+        "ALLOW_ADMIN_SIGNUP": "1",
         "CLAUDE_MODEL": "claude-sonnet-5-5",
         "CLAUDE_MODEL_IMPORT": "claude-haiku-5-5",
         "AI_DAILY_LIMIT": "40",
