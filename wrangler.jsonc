@@ -91,7 +91,7 @@
       ],
       "d1_databases": [
         // ID databáze krafto-db-dev z Cloudflare dashboardu (Storage & Databases → D1)
-        { "binding": "DB", "database_name": "krafto-db-dev", "database_id": "DOPLNIT-ID-DATABAZE-KRAFTO-DB-DEV", "migrations_dir": "migrations" }
+        { "binding": "DB", "database_name": "krafto-db-dev", "database_id": "9406d662-6f72-4531-bc91-6da53b309ea9", "migrations_dir": "migrations" }
       ],
       "r2_buckets": [
         { "binding": "FILES", "bucket_name": "krafto-files-dev" }
