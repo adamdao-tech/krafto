@@ -90,6 +90,12 @@ async function router() {
   S.authShown = false;
   document.body.classList.add('authed');
   $('#bar').hidden = false;
+  // Vývojové prostředí dev.krafto.cz: výrazný štítek, ať je jasné, že jde o testovací data.
+  if (location.hostname.startsWith('dev.') && !$('#devBadge')) {
+    const b = document.createElement('span'); b.id = 'devBadge'; b.className = 'dev-badge'; b.textContent = 'DEV';
+    b.title = 'Vývojové prostředí dev.krafto.cz, samostatná testovací databáze';
+    $('#bar .wordmark').after(b);
+  }
   loadNotice();
   const isAdmin = !!S.me.user.isAdmin;
   $('#adminTab').hidden = !isAdmin;
