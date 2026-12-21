@@ -271,8 +271,8 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
 .prop-line .warn { color: var(--danger); font-size: 14px; }
 
 /* ---------- Součet nabídky: pásmo metru ---------- */
+.bottomdock { position: sticky; bottom: 0; z-index: 15; margin: 24px 0 0; }
 .totalbar {
-  position: sticky; bottom: 0; z-index: 15; margin: 24px 0 0; border-radius: var(--radius) var(--radius) 0 0;
   background: var(--signal); color: var(--signal-ink);
   padding: 22px 16px calc(14px + env(safe-area-inset-bottom));
   background-image:
@@ -286,7 +286,13 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
 .totalbar .parts { display: flex; gap: 20px; flex-wrap: wrap; font-weight: 600; font-variant-numeric: tabular-nums; }
 .totalbar .grand { font-size: 32px; font-weight: 900; font-variation-settings: "wdth" 118; font-variant-numeric: tabular-nums; }
 .totalbar .saved { font-size: 14px; font-weight: 600; }
-@media (max-width: 720px) { .totalbar { bottom: calc(60px + env(safe-area-inset-bottom)); margin: 24px -16px 0; border-radius: 0; } .totalbar .grand { font-size: 26px; } }
+@media (max-width: 720px) { .bottomdock { bottom: calc(60px + env(safe-area-inset-bottom)); margin: 24px -16px 0; } .totalbar .grand { font-size: 26px; } }
+
+/* Přepínač Koncept / Cenová nabídka / Faktura: vlastní tmavý pruh nad součtem, aby byl vidět. */
+.docbar { background: var(--ink); color: var(--paper); border-radius: var(--radius) var(--radius) 0 0; padding: 10px 16px; }
+.docbar .in { max-width: 948px; margin: 0 auto; display: flex; align-items: center; gap: 14px; }
+.docbar .lbl { font-weight: 600; font-size: 15px; opacity: .8; white-space: nowrap; }
+@media (max-width: 720px) { .docbar { border-radius: 0; padding: 8px 12px; } .docbar .lbl { display: none; } }
 
 /* ---------- Ostatní ---------- */
 #toast {
@@ -351,9 +357,11 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
 @media (max-width: 720px) { .doc-actions .row { margin-left: 0; } }
 
 /* Přepínač Koncept / Cenová nabídka / Faktura v dolní liště */
-.docnav { display: inline-flex; gap: 3px; padding: 3px; border-radius: 999px; background: rgba(28, 34, 38, .14); flex-basis: 100%; max-width: max-content; }
-.docnav button { min-height: 36px; border: 0; border-radius: 999px; padding: 0 14px; font-weight: 700; color: #1C2226; background: transparent; }
-.docnav button[aria-selected="true"] { background: #1C2226; color: #FF5B14; }
+.docnav { display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--paper) 30%, transparent); }
+.docnav button { min-height: 40px; border: 0; border-radius: 999px; padding: 0 18px; font-weight: 700; font-size: 16px; color: var(--paper); background: transparent; }
+.docnav button:hover { background: color-mix(in srgb, var(--paper) 14%, transparent); }
+.docnav button[aria-selected="true"] { background: var(--paper); color: var(--ink); }
+.docnav button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 @media (max-width: 720px) { .docnav { max-width: none; width: 100%; } .docnav button { flex: 1; padding: 0 6px; font-size: 14px; } }
 
 /* Tarif v nastavení */

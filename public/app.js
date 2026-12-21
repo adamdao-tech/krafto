@@ -287,14 +287,19 @@ async function viewQuote(id) {
     </div>
     <div id="docview"></div>
 
-    <div class="totalbar" aria-live="polite"><div class="in">
-      <div class="docnav" role="tablist" aria-label="Zobrazení">
-        ${[['edit', 'Koncept'], ['quote', 'Cenová nabídka'], ['invoice', 'Faktura']].map(([k, l]) =>
-          `<button type="button" role="tab" data-act="docView" data-view="${k}" aria-selected="${(S.docView || 'edit') === k}">${l}</button>`).join('')}
-      </div>
-      <div class="parts" id="parts"></div>
-      <div class="row"><span class="saved" id="saved"></span><span class="grand" id="grand"></span></div>
-    </div></div>
+    <div class="bottomdock">
+      <div class="docbar"><div class="in">
+        <span class="lbl" id="docnavLbl">Zobrazit jako</span>
+        <div class="docnav" role="tablist" aria-labelledby="docnavLbl">
+          ${[['edit', 'Koncept'], ['quote', 'Cenová nabídka'], ['invoice', 'Faktura']].map(([k, l]) =>
+            `<button type="button" role="tab" data-act="docView" data-view="${k}" aria-selected="${(S.docView || 'edit') === k}">${l}</button>`).join('')}
+        </div>
+      </div></div>
+      <div class="totalbar" aria-live="polite"><div class="in">
+        <div class="parts" id="parts"></div>
+        <div class="row"><span class="saved" id="saved"></span><span class="grand" id="grand"></span></div>
+      </div></div>
+    </div>
   `);
   renderIntake();
   renderLines();
