@@ -98,11 +98,24 @@ public/                    aplikace (index.html, app.js, style.css, manifest)
 
 ## Další kroky
 
-- Faktury z přijaté nabídky s QR platbou (převzít z tátovy aplikace).
-- Šablony ceníků podle oborů (ploty z tátova ceníku jako první).
-- Zapomenuté heslo a ověření e-mailu (odesílání přes Cloudflare Email Sending).
+- Obchodní podmínky a ochrana osobních údajů (po přidělení IČO).
+- Platební brána Comgate pro předplatné a AI balíčky.
+- Adresář zákazníků s historií nabídek a faktur.
 - Zaměstnanci v jednom účtu (tabulka `memberships` je na to připravená).
-- Odeslání nabídky zákazníkovi e-mailem s odkazem na online verzi.
+- Množstevní ceny v ceníku a dobropis k faktuře.
+
+## Obnova databáze ze zálohy
+
+Denní a týdenní záloha leží v R2 pod `sys/backup/` (viz `src/backup.js`). Obnova do nové databáze:
+
+```
+npx wrangler r2 object get krafto-files/sys/backup/denni.sql.gz --file denni.sql.gz --remote
+gunzip denni.sql.gz
+npx wrangler d1 create krafto-db-obnova
+npx wrangler d1 execute krafto-db-obnova --remote --file denni.sql
+```
+
+Pak v `wrangler.jsonc` přepnout `database_id` na novou databázi a nasadit. Pro návrat o pár hodin nebo dní zpět je rychlejší D1 Time Travel: `npx wrangler d1 time-travel restore krafto-db --timestamp <čas>` (posledních 30 dní).
 
 ## Předplatné, e-maily a stav služby
 

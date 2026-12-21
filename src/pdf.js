@@ -285,3 +285,85 @@ export async function splitPdf(bytes, { from, to, size = 10 } = {}) {
   }
   return { total, from: a, to: b, chunks };
 }
+
+/**
+ * Faktura Krafta za předplatné nebo AI balíček (dodavatel = provozovatel Krafta). Vystavuje se po zaplacení,
+ * takže je zároveň dokladem o úhradě. Jedna položka, bez DPH (provozovatel je neplátce).
+ * @param {object} inv řádek platform_invoices s rozbaleným supplier a customer
+ */
+export async function platformInvoicePdf(inv) {
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  const reg = await doc.embedFont(regularTtf, { subset: true });
+  const bold = await doc.embedFont(boldTtf, { subset: true });
+  const s = inv.supplier || {}, c = inv.customer || {};
+  doc.setTitle(`Faktura ${inv.number}`);
+  doc.setCreator('Krafto');
+  doc.setProducer('Krafto');
+  if (s.name) doc.setAuthor(s.name);
+  const W = A4[0] - 2 * M, right = A4[0] - M;
+  const page = doc.addPage(A4);
+  let y = A4[1] - M;
+  const text = (t, x, yy, { font = reg, size = 9.5, color = INK, align = 'left' } = {}) => {
+    const s2 = clean(t);
+    page.drawText(s2, { x: align === 'right' ? x - font.widthOfTextAtSize(s2, size) : x, y: yy, size, font, color });
+  };
+  const label = (t, x, yy) => text(t, x, yy, { size: 7.5, color: MUTED });
+
+  text('Faktura', M, y - 20, { font: bold, size: 21 });
+  text(`č. ${inv.number}`, right, y - 18, { font: bold, size: 11, align: 'right' });
+  y -= 32;
+  page.drawRectangle({ x: M, y, width: W, height: 2.5, color: SIGNAL });
+  y -= 24;
+
+  const colW = W / 2 - 12;
+  const party = (x, lbl, name, rows) => {
+    let yy = y;
+    label(lbl, x, yy);
+    yy -= 14;
+    for (const l of wrap(name || '–', bold, 10.5, colW)) { text(l, x, yy, { font: bold, size: 10.5 }); yy -= 14; }
+    for (const r of rows.filter(Boolean)) for (const l of wrap(r, reg, 9.5, colW)) { text(l, x, yy); yy -= 13; }
+    return yy;
+  };
+  const y1 = party(M, 'Dodavatel', s.name, [s.street, [s.zip, s.city].filter(Boolean).join(' '), s.ico && `IČO: ${s.ico}`, s.email]);
+  const y2 = party(M + W / 2 + 12, 'Odběratel', c.name, [c.street, [c.zip, c.city].filter(Boolean).join(' '),
+    c.ico && `IČO: ${c.ico}`, c.dic && `DIČ: ${c.dic}`, c.email]);
+  y = Math.min(y1, y2) - 14;
+
+  // Údaje o platbě v pruhu
+  const facts = [['Datum vystavení', dateCz(inv.issued)], ['Datum úhrady', dateCz(inv.paid)], ['Variabilní symbol', inv.vs],
+    s.account ? ['Uhrazeno převodem na účet', s.account] : ['Způsob úhrady', 'převodem']];
+  const fh = 40;
+  page.drawRectangle({ x: M, y: y - fh, width: W, height: fh, color: PANEL, borderColor: LINE, borderWidth: 0.75 });
+  facts.forEach(([k, v], i) => {
+    const x = M + 12 + i * (W / 4);
+    label(k, x, y - 14);
+    text(wrap(v || '–', bold, 9.5, W / 4 - 16)[0], x, y - 28, { font: bold });
+  });
+  y -= fh + 26;
+
+  // Položka
+  label('Položka', M, y);
+  text('Cena', right, y, { size: 7.5, color: MUTED, align: 'right' });
+  y -= 6;
+  page.drawLine({ start: { x: M, y }, end: { x: right, y }, thickness: 0.75, color: LINE });
+  y -= 16;
+  const itemLines = wrap(inv.item, reg, 10, W - 120);
+  itemLines.forEach((l, i) => text(l, M, y - i * 13, { size: 10 }));
+  text(kc(inv.amount_czk), right, y, { font: bold, size: 10, align: 'right' });
+  y -= itemLines.length * 13 + 4;
+  page.drawLine({ start: { x: M, y }, end: { x: right, y }, thickness: 0.75, color: LINE });
+  y -= 26;
+  const big = kc(inv.amount_czk);
+  text(big, right, y, { font: bold, size: 16, align: 'right' });
+  text('Celkem: ', right - bold.widthOfTextAtSize(big, 16) - reg.widthOfTextAtSize('Celkem: ', 13), y, { size: 13 });
+  y -= 18;
+  const paid = 'Uhrazeno, neplaťte.';
+  text(paid, right, y, { font: bold, color: SIGNAL, align: 'right' });
+  y -= 30;
+  for (const l of wrap(s.note || 'Nejsem plátce DPH.', reg, 9.5, W)) { text(l, M, y, { color: MUTED }); y -= 13; }
+
+  page.drawLine({ start: { x: M, y: M + 8 }, end: { x: right, y: M + 8 }, thickness: 0.5, color: LINE });
+  text(`Faktura ${inv.number}, Krafto (krafto.cz).`, M, M - 4, { size: 7.5, color: MUTED });
+  return doc.save();
+}

@@ -4,3 +4,4 @@ node_modules/
 *.log
 wrangler.test.jsonc
 wrangler.mock.jsonc
+__pycache__/

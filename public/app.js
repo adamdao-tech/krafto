@@ -1668,9 +1668,12 @@ function renderBilling() {
       <div class="row">${b.packs.map((k) => `<button type="button" data-act="orderPack" data-pack="${esc(k.id)}">${k.calls} dotazů za ${kc(k.price)}</button>`).join('')}</div>
     </section>` : ''}
     ${b.orders.filter((o) => o.status === 'paid').length ? `<section class="section"><h2>Zaplacené platby</h2><ul class="list plain">
-      ${b.orders.filter((o) => o.status === 'paid').map((o) => o.pack
-        ? `<li>${esc(o.planName)}, zaplaceno ${dateCz(o.paid_at)}, ${kc(o.amount)}</li>`
-        : `<li>${esc(o.planName)}, ${monthsCz(o.months)}: ${dateCz(o.period_from)} až ${dateCz(o.period_to)}, ${kc(o.amount)}</li>`).join('')}
+      ${b.orders.filter((o) => o.status === 'paid').map((o) => {
+        const inv = o.invoice_id ? `, <a href="/api/billing/invoices/${esc(o.invoice_id)}/pdf" target="_blank" rel="noopener">faktura ${esc(o.invoice_no)}</a>` : '';
+        return o.pack
+          ? `<li>${esc(o.planName)}, zaplaceno ${dateCz(o.paid_at)}, ${kc(o.amount)}${inv}</li>`
+          : `<li>${esc(o.planName)}, ${monthsCz(o.months)}: ${dateCz(o.period_from)} až ${dateCz(o.period_to)}, ${kc(o.amount)}${inv}</li>`;
+      }).join('')}
     </ul></section>` : ''}
   `);
   if (pend && pend.payment.spayd) drawQr(pend.payment.spayd);
@@ -1759,12 +1762,13 @@ async function loadNotice() {
 // ---------- Admin: záložky ----------
 function adminTabs(active) {
   const pending = S.adminPending || 0;
-  const tabs = [['ucty', 'Účty', '#/admin'], ['predplatne', 'Předplatné', '#/admin/predplatne'], ['grafy', 'Grafy', '#/admin/grafy'], ['stav', 'Stav služby', '#/admin/stav']];
+  const tabs = [['ucty', 'Účty', '#/admin'], ['predplatne', 'Předplatné', '#/admin/predplatne'], ['fakturace', 'Fakturace', '#/admin/fakturace'], ['grafy', 'Grafy', '#/admin/grafy'], ['stav', 'Stav služby', '#/admin/stav']];
   return `<nav class="subtabs" aria-label="Správa">${tabs.map(([k, l, h]) => `<a href="${h}" ${k === active ? 'aria-current="page"' : ''}>${l}${k === 'predplatne' && pending ? `<span class="count">${pending}</span>` : ''}</a>`).join('')}</nav>`;
 }
 
 async function viewAdmin(sub) {
   if (sub === 'predplatne') return viewAdminBilling();
+  if (sub === 'fakturace') return viewAdminInvoicing();
   if (sub === 'grafy') return viewAdminStats();
   if (sub === 'stav') return viewAdminStatus();
   return viewAdminAccounts();
@@ -1798,6 +1802,68 @@ async function viewAdminBilling() {
         <label>Částka v Kč<input name="amount" inputmode="numeric" placeholder="podle ceníku"></label>
       </div>
       <div class="row"><button class="primary" type="submit">Uložit platbu a zapnout tarif</button></div>
+    </form>`);
+}
+
+// ---------- Admin: fakturace ----------
+const MONTHS_CZ = ['led', 'úno', 'bře', 'dub', 'kvě', 'čer', 'čvc', 'srp', 'zář', 'říj', 'lis', 'pro'];
+
+async function viewAdminInvoicing(year) {
+  const r = await api('GET', `/api/admin/invoicing${year ? `?year=${encodeURIComponent(year)}` : ''}`);
+  S.adminInv = r;
+  const sup = r.supplier;
+  const inc = r.income;
+  const max = Math.max(1, ...inc.months);
+  const ready = r.ready
+    ? (r.unbilled ? `<div class="plan-note"><p><b>${r.unbilled} ${r.unbilled === 1 ? 'zaplacená platba nemá' : 'zaplacené platby nemají'} fakturu.</b> Vystavíte je jedním kliknutím, číslují se podle data vystavení.</p><div class="row"><button class="primary" data-act="invIssue">Vystavit faktury</button></div></div>` : '')
+    : `<div class="plan-note"><p><b>Faktury se zatím nevystavují.</b> Doplňte dole údaje dodavatele včetně IČO. Pak se faktura vystaví sama při potvrzení platby a starší platby vystavíte jedním tlačítkem.${r.unbilled ? ` Bez faktury je teď ${r.unbilled} ${r.unbilled === 1 ? 'platba' : r.unbilled < 5 ? 'platby' : 'plateb'}.` : ''}</p></div>`;
+  render(`
+    ${adminTabs('fakturace')}
+    <div class="head"><div><h1>Fakturace</h1><p class="muted">Kdo co předplatil, příjmy podle data platby a faktury Krafta pro účetní.</p></div>
+      <div class="row"><label class="inline">Rok <select id="invYear">${r.years.map((y) => `<option ${y === r.year ? 'selected' : ''}>${esc(y)}</option>`).join('')}</select></label></div></div>
+    ${ready}
+    <section class="section">
+      <h2>Příjmy ${esc(r.year)}: ${kc(inc.total)}</h2>
+      <div class="inv-months">${inc.months.map((v, i) => `<div title="${MONTHS_CZ[i]}: ${kc(v)}"><i style="height:${(v / max * 100).toFixed(1)}%"></i><span>${MONTHS_CZ[i]}</span></div>`).join('')}</div>
+      ${inc.byProduct.length ? `<p class="muted small">${inc.byProduct.map(([k, v]) => `${esc(k)}: ${kc(v)}`).join(' · ')}</p>` : '<p class="muted small">V tomto roce zatím žádná zaplacená platba.</p>'}
+    </section>
+    <section class="section">
+      <h2>Kdo co předplatil</h2>
+      <div class="table-wrap"><table class="admin-table">
+        <thead><tr><th>Účet</th><th>Tarif teď</th><th class="right">Zaplaceno celkem</th><th>Poslední platba</th></tr></thead>
+        <tbody>${r.customers.length ? r.customers.map((c) => `<tr>
+          <td><b>${esc(c.name)}</b><br><span class="muted small">${esc(c.email || '')}</span>
+            <details class="inv-pay"><summary>${c.count} ${c.count === 1 ? 'platba' : c.count < 5 ? 'platby' : 'plateb'}</summary><ul>${c.payments.map((p) => `<li>${dateCz(p.paid)}: ${esc(p.product)}${p.pack ? '' : `, ${monthsCz(p.months)}`} za ${kc(p.amount)}${p.source === 'manual' ? ' (zadáno ručně)' : ''}${p.invoice_id ? `, <a href="/api/admin/invoicing/${esc(p.invoice_id)}/pdf" target="_blank" rel="noopener">${esc(p.invoice_no)}</a>` : ', bez faktury'}</li>`).join('')}</ul></details></td>
+          <td>${esc(c.planName)}${c.until ? `<br><span class="muted small">do ${dateCz(c.until)}</span>` : ''}${c.aiExtra ? `<br><span class="muted small">+${c.aiExtra} AI dotazů</span>` : ''}</td>
+          <td class="right num">${kc(c.total)}</td>
+          <td>${dateCz(c.last)}</td>
+        </tr>`).join('') : '<tr><td colspan="4" class="muted">Zatím nikdo nic nezaplatil.</td></tr>'}</tbody></table></div>
+    </section>
+    <section class="section">
+      <div class="row between"><h2>Faktury ${esc(r.year)}</h2>${r.invoices.length ? `<a class="btn" href="/api/admin/invoicing/export?year=${esc(r.year)}" download>Stáhnout pro účetní (CSV)</a>` : ''}</div>
+      <div class="table-wrap"><table class="admin-table">
+        <thead><tr><th>Číslo</th><th>Vystaveno</th><th>Odběratel</th><th>Položka</th><th class="right">Částka</th><th></th></tr></thead>
+        <tbody>${r.invoices.length ? r.invoices.map((x) => `<tr>
+          <td class="num"><b>${esc(x.number)}</b></td><td>${dateCz(x.issued)}</td>
+          <td>${esc(x.customer.name || '')}${x.customer.ico ? `<br><span class="muted small">IČO ${esc(x.customer.ico)}</span>` : ''}</td>
+          <td class="small">${esc(x.item)}</td><td class="right num">${kc(x.amount)}</td>
+          <td><a href="/api/admin/invoicing/${esc(x.id)}/pdf" target="_blank" rel="noopener">PDF</a></td>
+        </tr>`).join('') : '<tr><td colspan="6" class="muted">V tomto roce zatím žádné faktury.</td></tr>'}</tbody></table></div>
+    </section>
+    <form class="section" data-form="invSupplier">
+      <h2>Údaje dodavatele na fakturách</h2>
+      <p class="muted small">Na faktuře se ukládají v okamžiku vystavení, pozdější změna starší faktury nepřepíše.</p>
+      <div class="grid">
+        <label>Jméno nebo název<input name="name" value="${esc(sup.name)}" autocomplete="off"></label>
+        <label>IČO<input name="ico" value="${esc(sup.ico)}" inputmode="numeric" placeholder="8 číslic"></label>
+        <label>Ulice a číslo<input name="street" value="${esc(sup.street)}"></label>
+        <label>PSČ<input name="zip" value="${esc(sup.zip)}" inputmode="numeric"></label>
+        <label>Obec<input name="city" value="${esc(sup.city)}"></label>
+        <label>Číslo účtu<input name="account" value="${esc(sup.account)}"></label>
+        <label>E-mail<input name="email" value="${esc(sup.email)}" placeholder="kontakt@krafto.cz"></label>
+        <label>Poznámka pod fakturou<input name="note" value="${esc(sup.note)}"></label>
+      </div>
+      <div class="row"><button class="primary" type="submit">Uložit údaje</button></div>
     </form>`);
 }
 
@@ -2061,7 +2127,19 @@ const actions = {
   },
   subPaid: async (el) => {
     if (!confirm('Platba dorazila? Tarif se zapne a prodlouží.')) return;
-    try { const r = await api('POST', `/api/admin/subscriptions/${el.dataset.id}/paid`); toast(`Zaplaceno, tarif platí do ${dateCz(r.to)}.`); viewAdminBilling(); } catch (e) { toast(e.message); }
+    try {
+      const r = await api('POST', `/api/admin/subscriptions/${el.dataset.id}/paid`);
+      toast(`${r.to ? `Zaplaceno, tarif platí do ${dateCz(r.to)}.` : 'Zaplaceno, AI dotazy připsány.'}${r.invoice ? ` Faktura ${r.invoice}.` : ''}`);
+      viewAdminBilling();
+    } catch (e) { toast(e.message); }
+  },
+  invIssue: async (el) => {
+    busy(el, true, 'Vystavuji…');
+    try {
+      const r = await api('POST', '/api/admin/invoicing/issue');
+      toast(r.issued.length ? `Vystaveno ${r.issued.length}: ${r.issued[0]}${r.issued.length > 1 ? ` až ${r.issued[r.issued.length - 1]}` : ''}.` : 'Nebylo co vystavit.');
+      viewAdminInvoicing(S.adminInv && S.adminInv.year);
+    } catch (e) { toast(e.message); busy(el, false); }
   },
   subCancel: async (el) => {
     if (!confirm('Zrušit objednávku?')) return;
@@ -2163,11 +2241,18 @@ document.addEventListener('submit', (e) => {
       .then((r) => { toast(kind === 'twofaOn' ? 'Dvoufázové ověření je zapnuté.' : 'Dvoufázové ověření je vypnuté.'); renderTwofa(null, r.recovery); })
       .catch((err) => { toast(err.message); busy(btn, false); });
   }
+  if (kind === 'invSupplier') {
+    const btn = $('button[type=submit]', f);
+    busy(btn, true, 'Ukládám…');
+    return api('PUT', '/api/admin/invoicing/supplier', Object.fromEntries(new FormData(f)))
+      .then((r) => { toast(r.ready ? 'Údaje uložené, faktury se budou vystavovat.' : 'Uloženo. Pro vystavování faktur chybí jméno, IČO nebo adresa.'); viewAdminInvoicing(S.adminInv && S.adminInv.year); })
+      .catch((err) => { toast(err.message); busy(btn, false); });
+  }
   if (kind === 'manualSub') {
     const btn = $('button[type=submit]', f);
     busy(btn, true, 'Ukládám…');
     return api('POST', '/api/admin/subscriptions', Object.fromEntries(new FormData(f)))
-      .then((r) => { toast(`Uloženo, tarif platí do ${dateCz(r.to)}.`); viewAdminBilling(); })
+      .then((r) => { toast(`Uloženo, tarif platí do ${dateCz(r.to)}.${r.invoice ? ` Faktura ${r.invoice}.` : ''}`); viewAdminBilling(); })
       .catch((err) => { toast(err.message); busy(btn, false); });
   }
   if (kind === 'notice') {
@@ -2245,6 +2330,7 @@ document.addEventListener('change', (e) => {
     renderImportKeepText();
   }
   else if (el.id === 'quotePhotos') { uploadQuotePhotos([...el.files]); el.value = ''; }
+  else if (el.id === 'invYear') viewAdminInvoicing(el.value);
   else if (el.dataset.f && el.closest('tr[data-item]')) saveItemRow(el.closest('tr[data-item]'));
   else if ('plan' in el.dataset && el.closest('tr[data-tenant]')) {
     adminUpdate(el.closest('tr'), { plan: el.value }).then((ok) => ok && toast('Tarif změněn.'));

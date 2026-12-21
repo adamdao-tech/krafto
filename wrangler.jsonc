@@ -63,6 +63,14 @@
     "TURNSTILE_SITEKEY": "0x4AAAAAAG6ZolkseknfhEgJ"
   },
 
+  // Pojistka proti zahlcení (Cloudflare Rate Limiting): počet požadavků za 60 s, zvlášť v každém datovém centru.
+  // RL_AUTH: přihlášení, registrace a hesla z jedné IP. RL_AI: AI dotazy jednoho účtu. RL_API: celé API a /n/ z jedné IP.
+  "ratelimits": [
+    { "name": "RL_AUTH", "namespace_id": "7101", "simple": { "limit": 20, "period": 60 } },
+    { "name": "RL_AI", "namespace_id": "7102", "simple": { "limit": 20, "period": 60 } },
+    { "name": "RL_API", "namespace_id": "7103", "simple": { "limit": 600, "period": 60 } }
+  ],
+
   // 01:17 UTC noční záloha databáze do R2, 08:07 UTC (v Praze 9:07 v zimě) připomínky nabídek
   "triggers": { "crons": ["17 1 * * *", "7 8 * * *"] },
 

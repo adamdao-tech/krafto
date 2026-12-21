@@ -11,12 +11,13 @@ import {
   checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, newShareToken,
 } from './auth.js';
 import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
-import { docPdf, splitPdf, kc, dateCz } from './pdf.js';
+import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, isPack, productName, planKey, effectivePlan, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
+import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
 import { runBackup, backupList, dbSize, scheduledBackup } from './backup.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
@@ -1397,6 +1398,7 @@ function payment(env, sub) {
 const publicSub = (s) => ({
   id: s.id, plan: s.plan, planName: productName(s.plan), pack: isPack(s.plan), months: s.months, amount: s.amount_czk,
   vs: s.vs, status: s.status, period_from: s.period_from, period_to: s.period_to, created: s.created, paid_at: s.paid_at,
+  invoice_id: s.invoice_id || null, invoice_no: s.invoice_no || null,
 });
 
 async function nextVs(env) {
@@ -1406,8 +1408,11 @@ async function nextVs(env) {
 
 route('GET', '/api/billing', async ({ env, session }) => {
   const { plan, planInfo, aiExtra } = await getSettings(env, session.tenantId);
-  const { results } = await env.DB.prepare('SELECT * FROM subscriptions WHERE tenant_id = ?1 ORDER BY created DESC LIMIT 20')
-    .bind(session.tenantId).all();
+  const { results } = await env.DB.prepare(
+    `SELECT s.*, i.id AS invoice_id, i.number AS invoice_no FROM subscriptions s
+       LEFT JOIN platform_invoices i ON i.subscription_id = s.id AND i.tenant_id = s.tenant_id
+      WHERE s.tenant_id = ?1 ORDER BY s.created DESC LIMIT 20`
+  ).bind(session.tenantId).all();
   const pending = results.find((s) => s.status === 'pending');
   return json({
     plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, prices: PRICES[k] })),
@@ -1532,7 +1537,8 @@ route('GET', '/api/admin/subscriptions', async ({ env }) => {
 route('POST', '/api/admin/subscriptions/:id/paid', async ({ env, params }) => {
   const sub = await env.DB.prepare("SELECT * FROM subscriptions WHERE id = ?1 AND status = 'pending'").bind(params.id).first();
   if (!sub) throw new HttpError(404, 'Nezaplacená objednávka nenalezena.');
-  return json(await activateSubscription(env, sub));
+  const res = await activateSubscription(env, sub);
+  return json({ ...res, invoice: await autoInvoice(env, sub.id) });
 }, { admin: true });
 
 route('POST', '/api/admin/subscriptions/:id/cancel', async ({ env, params }) => {
@@ -1559,8 +1565,119 @@ route('POST', '/api/admin/subscriptions', async ({ env, request }) => {
       break;
     } catch (e) { if (attempt >= 3) throw e; }
   }
-  return json(await activateSubscription(env, sub), 201);
+  const res = await activateSubscription(env, sub);
+  return json({ ...res, invoice: await autoInvoice(env, sub.id) }, 201);
 }, { admin: true });
+
+// Po zaplacení rovnou vystavit fakturu (když jsou vyplněné údaje dodavatele). Chyba faktury nesmí
+// zastavit zapnutí tarifu, objednávka pak jen zůstane v seznamu „bez faktury“.
+async function autoInvoice(env, subId) {
+  try {
+    const inv = await issueInvoice(env, subId);
+    return inv ? inv.number : null;
+  } catch (e) {
+    console.error('invoice', e);
+    await logError(env, '/api/admin/invoicing', 500, e && e.message).catch(() => {});
+    return null;
+  }
+}
+
+// ---------- Admin: fakturace a přehled plateb ----------
+
+const invoiceRow = (r) => {
+  const x = parseInvoice(r);
+  return { id: x.id, number: x.number, issued: x.issued, paid: x.paid, amount: x.amount_czk, item: x.item, vs: x.vs,
+    tenant_id: x.tenant_id, customer: x.customer };
+};
+
+route('GET', '/api/admin/invoicing', async ({ env, url }) => {
+  const thisYear = pragueDate(now()).slice(0, 4);
+  const year = /^\d{4}$/.test(url.searchParams.get('year') || '') ? url.searchParams.get('year') : thisYear;
+  const supplier = await getSupplier(env);
+  const [{ results: subs }, { results: invs }, { results: tenants }, missing] = await Promise.all([
+    env.DB.prepare(
+      `SELECT s.id, s.tenant_id, s.plan, s.months, s.amount_czk, s.vs, s.source, s.period_from, s.period_to, s.paid_at, i.id AS invoice_id, i.number AS invoice_no
+         FROM subscriptions s LEFT JOIN platform_invoices i ON i.subscription_id = s.id
+        WHERE s.status = 'paid' ORDER BY s.paid_at DESC`
+    ).all(),
+    env.DB.prepare('SELECT * FROM platform_invoices WHERE issued LIKE ?1 ORDER BY number DESC').bind(`${year}-%`).all(),
+    env.DB.prepare(
+      `SELECT t.id, t.name, t.plan, t.plan_until, t.ai_extra,
+              (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email
+         FROM tenants t WHERE t.id IN (SELECT tenant_id FROM subscriptions WHERE status = 'paid')`
+    ).all(),
+    unbilled(env),
+  ]);
+  const yrs = new Set([thisYear]);
+  const months = Array(12).fill(0);
+  const byProduct = {};
+  const per = new Map(tenants.map((t) => [t.id, { ...t, total: 0, count: 0, last: 0, payments: [] }]));
+  for (const x of subs) {
+    const d = pragueDate(x.paid_at);
+    yrs.add(d.slice(0, 4));
+    const p = { id: x.id, product: productName(x.plan), pack: isPack(x.plan), months: x.months, amount: x.amount_czk, paid: d,
+      period_from: x.period_from, period_to: x.period_to, vs: x.vs, source: x.source, invoice_id: x.invoice_id, invoice_no: x.invoice_no };
+    const t = per.get(x.tenant_id);
+    if (t) { t.total += x.amount_czk; t.count++; t.last = Math.max(t.last, x.paid_at); t.payments.push(p); }
+    if (d.startsWith(year)) {
+      months[Number(d.slice(5, 7)) - 1] += x.amount_czk;
+      byProduct[p.product] = (byProduct[p.product] || 0) + x.amount_czk;
+    }
+  }
+  const customers = [...per.values()].sort((a, b) => b.last - a.last).map((t) => ({
+    id: t.id, name: t.name, email: t.email, plan: t.plan, planName: PLANS[planKey(t.plan)].name, until: t.plan_until, aiExtra: t.ai_extra,
+    total: t.total, count: t.count, last: t.last ? pragueDate(t.last) : null, payments: t.payments,
+  }));
+  return json({
+    year, years: [...yrs].sort().reverse(), supplier, ready: supplierReady(supplier),
+    income: { total: months.reduce((a, b) => a + b, 0), months, byProduct: Object.entries(byProduct).sort((a, b) => b[1] - a[1]) },
+    unbilled: missing.length, customers, invoices: invs.map(invoiceRow),
+  });
+}, { admin: true });
+
+route('PUT', '/api/admin/invoicing/supplier', async ({ env, request }) => {
+  const s = await saveSupplier(env, await readJson(request));
+  return json({ supplier: s, ready: supplierReady(s) });
+}, { admin: true });
+
+// Vystaví faktury ke všem zaplaceným objednávkám, které ji ještě nemají (např. po doplnění IČO).
+route('POST', '/api/admin/invoicing/issue', async ({ env }) => {
+  const s = await getSupplier(env);
+  if (!supplierReady(s)) throw new HttpError(400, 'Nejdřív vyplňte údaje dodavatele včetně IČO.');
+  const ids = (await unbilled(env)).slice(0, 200);
+  const issued = [];
+  for (const id of ids) {
+    const inv = await issueInvoice(env, id, s);
+    if (inv) issued.push(inv.number);
+  }
+  return json({ issued });
+}, { admin: true });
+
+route('GET', '/api/admin/invoicing/export', async ({ env, url }) => {
+  const year = /^\d{4}$/.test(url.searchParams.get('year') || '') ? url.searchParams.get('year') : pragueDate(now()).slice(0, 4);
+  const { results } = await env.DB.prepare('SELECT * FROM platform_invoices WHERE issued LIKE ?1 ORDER BY number').bind(`${year}-%`).all();
+  return new Response(invoicesCsv(results.map(parseInvoice)), {
+    headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="krafto-faktury-${year}.csv"`, 'cache-control': 'no-store' },
+  });
+}, { admin: true });
+
+route('GET', '/api/admin/invoicing/:id/pdf', async ({ env, params }) => {
+  const row = await env.DB.prepare('SELECT * FROM platform_invoices WHERE id = ?1').bind(params.id).first();
+  if (!row) throw new HttpError(404, 'Faktura nenalezena.');
+  return invoicePdfResponse(row);
+}, { admin: true });
+
+async function invoicePdfResponse(row) {
+  const pdf = await platformInvoicePdf(parseInvoice(row));
+  return new Response(pdf, { headers: { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="Krafto-faktura-${row.number}.pdf"`, 'cache-control': 'no-store' } });
+}
+
+// Řemeslník si stáhne fakturu za své předplatné (jen svého účtu).
+route('GET', '/api/billing/invoices/:id/pdf', async ({ env, params, session }) => {
+  const row = await env.DB.prepare('SELECT * FROM platform_invoices WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
+  if (!row) throw new HttpError(404, 'Faktura nenalezena.');
+  return invoicePdfResponse(row);
+}, { allowInactive: true });
 
 // ---------- Admin: úložiště a zálohy ----------
 
@@ -1755,6 +1872,23 @@ async function logError(env, path, status, message) {
 
 // ---------- Vstupní bod ----------
 
+// Rychlá pojistka proti zahlcení (Cloudflare Rate Limiting). Počítá se v paměti na hraně, bez čtení a zápisu
+// do D1, takže zastaví záplavu požadavků dřív, než se začne počítat hash hesla nebo volat AI. Limity jsou
+// přibližné a platí pro každé datové centrum zvlášť; přesné limity (pokusy o heslo, registrace, AI dotazy)
+// dál hlídají tabulky v D1. Když binding chybí (lokální testy bez něj), pojistka se přeskočí.
+const RL_MSG = 'Příliš mnoho požadavků. Zkuste to za minutu.';
+async function rateGate(env, binding, key) {
+  const rl = env[binding];
+  if (!rl || !key) return true;
+  try {
+    const { success } = await rl.limit({ key });
+    return success !== false;
+  } catch (e) {
+    console.error('rate limit', binding, e);
+    return true;
+  }
+}
+
 async function handleApi(request, env, url, ctx) {
   const secure = url.protocol === 'https:';
   if (!env.DB) throw new HttpError(500, 'Chybí databáze D1 (binding DB).');
@@ -1772,6 +1906,12 @@ async function handleApi(request, env, url, ctx) {
     if (len > max * 1048576) throw new HttpError(413, 'Požadavek je příliš velký.');
   }
 
+  // Přihlášení, registrace, hesla a ověření e-mailu: podle IP (účet ještě neznáme).
+  const ip = clientIp(request);
+  if (/^\/api\/auth\//.test(url.pathname) && request.method === 'POST' && !(await rateGate(env, 'RL_AUTH', ip))) {
+    throw new HttpError(429, RL_MSG);
+  }
+
   for (const r of routes) {
     if (r.method !== request.method) continue;
     const m = r.re.exec(url.pathname);
@@ -1780,6 +1920,10 @@ async function handleApi(request, env, url, ctx) {
     try { r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); }); } catch { throw new HttpError(404, 'Nenalezeno.'); }
     const session = r.auth ? await requireSession(env, request, { allowInactive: r.allowInactive }) : null;
     if (r.admin && !session.isAdmin) throw new HttpError(404, 'Nenalezeno.');
+    // AI je drahá: krátkodobý strop na účet navíc k dennímu a měsíčnímu limitu tarifu.
+    if (session && /^\/api\/ai\//.test(url.pathname) && !(await rateGate(env, 'RL_AI', `t:${session.tenantId}`))) {
+      throw new HttpError(429, 'Moc dotazů na AI najednou. Počkejte prosím minutu.');
+    }
     return r.handler({ request, env, url, params, session, secure, ctx });
   }
   throw new HttpError(404, 'Nenalezeno.');
@@ -1792,6 +1936,12 @@ export default {
     if (url.hostname === 'www.krafto.cz') {
       url.hostname = 'krafto.cz';
       return Response.redirect(url.toString(), 301);
+    }
+    // Obecný strop na API a veřejné nabídky z jedné IP (běžné používání se k němu nepřiblíží).
+    if ((url.pathname.startsWith('/api/') || url.pathname.startsWith('/n/')) && !(await rateGate(env, 'RL_API', clientIp(request)))) {
+      return url.pathname.startsWith('/n/')
+        ? new Response(RL_MSG, { status: 429, headers: { ...PUBLIC_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' } })
+        : json({ error: RL_MSG }, 429, { 'retry-after': '60' });
     }
     if (url.pathname.startsWith('/n/')) {
       try {
