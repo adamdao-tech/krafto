@@ -946,19 +946,24 @@ async function saveItemRow(tr) {
 function renderImport() {
   const box = $('#import');
   const res = S.imp.result;
+  if (!S.imp.files) S.imp.files = [];
+  const srcNames = res ? [...new Set(res.items.map((i) => i.source))] : [];
+  const multiSrc = srcNames.length > 1;
+  const sameName = (S.sources || []).filter((x) => srcNames.includes(x.name));
+  const loose = (S.sources || []).find((x) => x.id === '_none');
   box.innerHTML = `
     <h2>Nahrát ceník</h2>
     <p class="muted">PDF, fotka ceníku nebo CSV (z Excelu přes Uložit jako → CSV). Položky přečte AI, vy je před uložením zkontrolujete.</p>
     <div class="stack">
       <label class="drop" id="importDrop">
-        <input type="file" id="importFile" accept=".pdf,image/*,.csv,.txt,.tsv" aria-label="Soubor s ceníkem">
-        ${S.imp.file
-          ? `<span class="file">${esc(S.imp.file.name)} <span class="muted">(${fileSize(S.imp.file.size)})</span><button type="button" class="quiet" data-act="clearImportFile">Odebrat</button></span>
-             <span class="muted">Jiný soubor vyberete kliknutím sem.</span>`
-          : `<span><b>Vybrat soubor</b> nebo ho sem přetáhněte</span>
-             <span class="muted">PDF, fotka nebo CSV, nejvýš 15 MB</span>`}
+        <input type="file" id="importFile" accept=".pdf,image/*,.csv,.txt,.tsv" multiple aria-label="Soubory s ceníkem">
+        <span class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></span>
+        <span class="drop-title">${S.imp.files.length ? 'Přidat další soubory' : 'Vyberte soubory s ceníkem'}</span>
+        <span class="muted">Klikněte sem, nebo soubory přetáhněte. Můžete vybrat víc souborů najednou (PDF, fotky, CSV, každý nejvýš 15 MB).</span>
       </label>
-      ${S.imp.file && /\.pdf$/i.test(S.imp.file.name) ? `<div class="pages-range">
+      ${S.imp.files.length ? `<ul class="file-list">${S.imp.files.map((f, k) => `<li><span class="fname">${esc(f.name)}</span> <span class="muted small">${fileSize(f.size)}</span>
+        <button type="button" class="quiet" data-act="removeImportFile" data-k="${k}" aria-label="Odebrat ${esc(f.name)}">Odebrat</button></li>`).join('')}</ul>` : ''}
+      ${S.imp.files.length === 1 && /\.pdf$/i.test(S.imp.files[0].name) ? `<div class="pages-range">
         <span>Číst jen strany</span>
         <input id="impFrom" inputmode="numeric" placeholder="od" aria-label="Od strany" value="${esc(S.imp.from || '')}">
         <span>až</span>
@@ -966,7 +971,7 @@ function renderImport() {
         <span class="muted small">Nepovinné. Najednou jde přečíst 60 stran, každých 20 stran je jeden dotaz na AI.</span>
       </div>` : ''}
       <label>…nebo vložte text ceníku<textarea id="importText" placeholder="Název – jednotka – cena"></textarea></label>
-      <div class="row"><button class="primary" data-act="runImport">Přečíst ceník</button></div>
+      <div class="row"><button class="primary" data-act="runImport">${S.imp.files.length > 1 ? `Přečíst ${S.imp.files.length} ceníky` : 'Přečíst ceník'}</button></div>
     </div>
     ${res ? `
       <div class="proposal">
@@ -975,7 +980,7 @@ function renderImport() {
         ${res.items.length ? `<p><b>Nalezeno ${res.items.length} položek.</b> Odškrtněte, co nechcete, a upravte případné chyby. Uložit můžete kdykoli tlačítkem dole na obrazovce.</p>
           <div class="row"><button type="button" class="quiet" data-act="impAll" data-on="1">Vybrat vše</button><button type="button" class="quiet" data-act="impAll" data-on="0">Zrušit výběr</button></div>
           <div class="table-wrap"><table class="imp"><thead><tr><th></th><th>Kategorie</th><th>Název</th><th>Jedn.</th><th>Druh</th><th class="right">Cena bez DPH</th></tr></thead><tbody>
-          ${res.items.map((i, k) => `<tr data-imp="${k}">
+          ${res.items.map((i, k) => `${multiSrc && (k === 0 || res.items[k - 1].source !== i.source) ? `<tr class="cat src"><td colspan="6">${esc(i.source)}</td></tr>` : ''}<tr data-imp="${k}">
             <td class="chk"><input type="checkbox" data-impf="checked" ${i.checked ? 'checked' : ''} aria-label="Uložit položku"></td>
             <td class="cat"><input data-impf="category" value="${esc(i.category)}" placeholder="Kategorie" aria-label="Kategorie"></td>
             <td class="name"><input data-impf="name" value="${esc(i.name)}" placeholder="Název" aria-label="Název"></td>
@@ -984,8 +989,10 @@ function renderImport() {
             <td class="price"><input data-impf="price" value="${esc(nf.format(i.price))}" inputmode="decimal" placeholder="Cena" aria-label="Cena bez DPH"></td>
           </tr>`).join('')}</tbody></table></div>
           <div class="imp-save"><span id="impCount">${impCountText()}</span>
-            ${(S.sources || []).length ? `<label class="imp-replace">Nahradit dřívější ceník<select id="impReplace"><option value="">Ne, přidat jako nový</option>
-              ${S.sources.map((x) => `<option value="${esc(x.id)}" ${x.name === res.source ? 'selected' : ''}>${esc(x.name)} (${x.items} pol.)</option>`).join('')}</select></label>` : ''}
+            ${!multiSrc && (S.sources || []).length ? `<label class="imp-replace">Nahradit dřívější ceník<select id="impReplace"><option value="">Ne, přidat jako nový</option>
+              ${S.sources.map((x) => `<option value="${esc(x.id)}" ${x.name === srcNames[0] ? 'selected' : ''}>${esc(x.name)} (${x.items} pol.)</option>`).join('')}</select></label>` : ''}
+            ${multiSrc && sameName.length ? `<label class="check imp-check"><input type="checkbox" id="impReplaceSame" checked> Nahradit dřívější verze se stejným názvem souboru (${sameName.length})</label>` : ''}
+            ${multiSrc && loose ? `<label class="check imp-check"><input type="checkbox" id="impDelLoose"> Smazat položky bez souboru (${loose.items})</label>` : ''}
             <div class="row"><button class="quiet" data-act="clearImport">Zahodit</button><button class="primary" data-act="saveImport">Uložit vybrané do ceníku</button></div></div>`
           : '<p class="muted">V dokumentu jsem nenašel žádné položky s cenou.</p>'}
       </div>` : ''}`;
@@ -1045,30 +1052,46 @@ async function importStream(fd, onProgress) {
 }
 
 async function runImport(btn) {
-  const file = S.imp.file;
+  const files = S.imp.files || [];
   const text = $('#importText').value;
-  if (!file && !text.trim()) { toast('Vyberte soubor nebo vložte text.'); return; }
-  const fd = new FormData();
-  if (file) fd.append('file', file);
-  if (text.trim()) fd.append('text', text);
-  const from = $('#impFrom') ? $('#impFrom').value.trim() : '';
-  const to = $('#impTo') ? $('#impTo').value.trim() : '';
+  if (!files.length && !text.trim()) { toast('Vyberte soubor nebo vložte text.'); return; }
+  const from = files.length === 1 && $('#impFrom') ? $('#impFrom').value.trim() : '';
+  const to = files.length === 1 && $('#impTo') ? $('#impTo').value.trim() : '';
   S.imp.from = from; S.imp.to = to;
-  if (from) fd.append('from', from);
-  if (to) fd.append('to', to);
-  fd.append('stream', '1');
+  // Každý soubor je samostatný ceník (dá se pak smazat nebo nahradit zvlášť). Čtou se po sobě.
+  const jobs = files.map((f) => ({ file: f, source: f.name }));
+  if (text.trim()) jobs.push({ text, source: `Vložený text ${new Date().toLocaleDateString('cs-CZ')}` });
+  const all = { items: [], warnings: [], pages: null };
   busy(btn, true, 'Čtu ceník…');
-  try {
-    const r = await importStream(fd, (done, total) => {
-      if (total > 1) btn.innerHTML = `<span class="spinner" aria-hidden="true"></span> Čtu ceník… přečteno ${done} z ${total} částí`;
-    });
-    r.items.forEach((i) => { i.checked = true; });
-    // Název ceníku podle souboru: podle něj jde později celý ceník smazat nebo nahradit novější verzí.
-    r.source = file ? file.name : `Vložený text ${new Date().toLocaleDateString('cs-CZ')}`;
-    S.imp.result = r;
-    S.imp.open = true;
-    renderImport();
-  } catch (e) { toast(e.message); busy(btn, false); }
+  for (let n = 0; n < jobs.length; n++) {
+    const job = jobs[n];
+    const fd = new FormData();
+    if (job.file) fd.append('file', job.file);
+    if (job.text) fd.append('text', job.text);
+    if (from) fd.append('from', from);
+    if (to) fd.append('to', to);
+    fd.append('stream', '1');
+    const prefix = jobs.length > 1 ? `Soubor ${n + 1} z ${jobs.length}: ` : '';
+    btn.innerHTML = `<span class="spinner" aria-hidden="true"></span> ${prefix}čtu ceník…`;
+    try {
+      const r = await importStream(fd, (done, total) => {
+        if (total > 1) btn.innerHTML = `<span class="spinner" aria-hidden="true"></span> ${prefix}přečteno ${done} z ${total} částí`;
+      });
+      r.items.forEach((i) => { i.checked = true; i.source = job.source; });
+      all.items.push(...r.items);
+      all.warnings.push(...r.warnings.map((w) => (jobs.length > 1 ? `${job.source}: ${w}` : w)));
+      if (jobs.length === 1) all.pages = r.pages;
+    } catch (e) {
+      // Jeden nepovedený soubor nezastaví ostatní.
+      all.warnings.push(`${job.source}: nepodařilo se přečíst (${e.message})`);
+      if (jobs.length === 1) { toast(e.message); busy(btn, false); return; }
+      if (e.status === 402 || e.status === 429 || e.status === 503) break;
+    }
+  }
+  S.imp.result = all;
+  S.imp.open = true;
+  S.imp.files = [];
+  renderImport();
 }
 
 // Lišta s uložením se drží dole na obrazovce, ať jde uložit i uprostřed dlouhého ceníku.
@@ -1079,20 +1102,39 @@ function impCountText() {
 }
 
 async function saveImport(btn) {
-  const items = S.imp.result.items.filter((i) => i.checked).map(({ category, name, unit, kind, price }) => ({ category, name, unit, kind, price }));
-  if (!items.length) { toast('Není vybraná žádná položka.'); return; }
-  const replace = $('#impReplace') ? $('#impReplace').value : '';
-  if (replace) {
-    const old = S.sources.find((x) => x.id === replace);
-    if (!confirm(`Nahradit ceník „${old.name}“? Jeho ${old.items} položek se smaže a místo nich se uloží ${items.length} nových. Hotové nabídky zůstanou beze změny.`)) return;
+  const chosen = S.imp.result.items.filter((i) => i.checked);
+  if (!chosen.length) { toast('Není vybraná žádná položka.'); return; }
+  const groups = new Map();
+  for (const i of chosen) {
+    if (!groups.has(i.source)) groups.set(i.source, []);
+    groups.get(i.source).push({ category: i.category, name: i.name, unit: i.unit, kind: i.kind, price: i.price });
   }
+  const single = groups.size === 1;
+  const replaceOne = single && $('#impReplace') ? $('#impReplace').value : '';
+  const replaceSame = !single && $('#impReplaceSame') && $('#impReplaceSame').checked;
+  const delLoose = !single && $('#impDelLoose') && $('#impDelLoose').checked;
+  if (replaceOne) {
+    const old = S.sources.find((x) => x.id === replaceOne);
+    if (!confirm(`Nahradit ceník „${old.name}“? Jeho ${old.items} položek se smaže a místo nich se uloží ${chosen.length} nových. Hotové nabídky zůstanou beze změny.`)) return;
+  }
+  if (delLoose && !confirm('Smazat i položky bez souboru (starší importy a ručně přidané)? Hotové nabídky zůstanou beze změny.')) return;
   busy(btn, true, 'Ukládám…');
+  let added = 0, removed = 0;
   try {
-    const r = await api('POST', '/api/items/bulk', { items, source: S.imp.result.source, replace });
-    S.imp = { open: false, busy: false, result: null, file: null };
-    toast(r.removed ? `Ceník nahrazen: ${r.removed} starých položek pryč, ${r.added} nových uloženo.` : `Uloženo ${items.length} položek do ceníku.`);
+    if (delLoose) removed += (await api('DELETE', '/api/items/source/_none')).deleted;
+    for (const [source, items] of groups) {
+      const same = replaceSame ? (S.sources || []).find((x) => x.name === source && x.id !== '_none') : null;
+      const r = await api('POST', '/api/items/bulk', { items, source, replace: single ? replaceOne : same ? same.id : '' });
+      added += r.added; removed += r.removed || 0;
+    }
+    S.imp = { open: false, busy: false, result: null, files: [] };
+    toast(removed ? `Uloženo ${added} položek, ${removed} starých smazáno.` : `Uloženo ${added} položek do ceníku${single ? '' : ` z ${groups.size} souborů`}.`);
     await viewItems();
-  } catch (e) { toast(e.message); busy(btn, false); }
+  } catch (e) {
+    toast(added ? `Část ceníků se uložila (${added} položek), zbytek ne: ${e.message}` : e.message);
+    busy(btn, false);
+    if (added) await viewItems();
+  }
 }
 
 // ---------- Firmy ----------
@@ -1987,7 +2029,7 @@ const actions = {
   runImport: (el) => runImport(el),
   saveImport: (el) => saveImport(el),
   clearImport: () => { S.imp.result = null; renderImport(); },
-  clearImportFile: (el, e) => { e.preventDefault(); S.imp.file = null; renderImportKeepText(); },
+  removeImportFile: (el, e) => { e.preventDefault(); S.imp.files.splice(Number(el.dataset.k), 1); renderImportKeepText(); },
   delItem: async (el) => {
     const i = S.items.find((x) => x.id === el.dataset.id);
     if (!i || !confirm(`Smazat z ceníku „${i.name}“? Hotové nabídky se nezmění.`)) return;
@@ -2120,10 +2162,14 @@ document.addEventListener('change', (e) => {
   if (el.id === 'regTrade') { $('#regTradeOther').hidden = el.value !== 'jine'; return; }
   if (el.id === 'intakePhotos') { addIntakePhotos([...el.files]); el.value = ''; }
   else if (el.id === 'importFile') {
-    const f = el.files[0];
-    if (f && f.size > 15 * 1024 * 1024) { toast('Soubor je větší než 15 MB.'); el.value = ''; return; }
-    S.imp.file = f || null;
+    const picked = [...el.files];
+    const big = picked.filter((f) => f.size > 15 * 1024 * 1024);
+    if (big.length) toast(`${big.map((f) => f.name).join(', ')}: soubor je větší než 15 MB.`);
+    const have = new Set((S.imp.files || []).map((f) => `${f.name}|${f.size}`));
+    S.imp.files = [...(S.imp.files || []), ...picked.filter((f) => f.size <= 15 * 1024 * 1024 && !have.has(`${f.name}|${f.size}`))].slice(0, 10);
+    if (picked.length && (S.imp.files || []).length >= 10) toast('Najednou jde nahrát nejvýš 10 souborů.');
     S.imp.from = ''; S.imp.to = '';
+    el.value = '';
     renderImportKeepText();
   }
   else if (el.id === 'quotePhotos') { uploadQuotePhotos([...el.files]); el.value = ''; }

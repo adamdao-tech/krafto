@@ -394,19 +394,31 @@ select[data-plan] { min-width: 150px; }
 main:has(.admin-table) { max-width: 1240px; }
 .admin-table th { white-space: nowrap; }
 
-/* ---------- Výběr souboru (místo systémového „Choose file“) ---------- */
+/* ---------- Výběr souborů (místo systémového „Choose file“) ----------
+   Výrazná plocha s ikonou, aby nesplývala s pozadím karty. */
 .drop {
-  position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
-  padding: 18px 20px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius);
-  background: var(--field); color: var(--ink); cursor: pointer; font-size: 16px;
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center;
+  min-height: 150px; padding: 22px 20px; border: 2px dashed var(--ink); border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 5%, var(--surface)); color: var(--ink); cursor: pointer; font-size: 16px;
 }
-.drop:hover, .drop.over { border-color: var(--ink); }
-.drop:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.drop:hover, .drop.over { background: color-mix(in srgb, var(--ink) 11%, var(--surface)); }
+.drop.over { border-style: solid; }
+.drop:focus-within { outline: 3px solid var(--signal); outline-offset: 2px; }
 .drop input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; min-height: 0; }
+.drop .drop-icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--paper); }
+.drop .drop-icon svg { width: 22px; height: 22px; }
+.drop .drop-title { font-weight: 800; font-size: 18px; }
+.drop .muted { font-size: 14px; max-width: 46ch; }
 .drop b { font-weight: 700; }
-.drop .muted { font-size: 14px; }
 .drop .file { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-weight: 600; }
 .drop .file button { position: relative; z-index: 1; min-height: 34px; }
+.file-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.file-list li { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; }
+.file-list li + li { border-top: 1px solid var(--line); }
+.file-list .fname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+.file-list button { margin-left: auto; min-height: 36px; }
+tr.cat.src td { background: var(--ink); color: var(--paper); }
+.imp-check { min-height: 40px; font-size: 15px; }
 
 /* ---------- Dialog (odeslání e-mailem) ---------- */
 dialog.dlg {
