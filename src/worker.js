@@ -75,7 +75,8 @@ function route(method, pattern, handler, { auth = true, allowInactive = false, a
 // Cloudflare Turnstile proti botům při registraci. Zapne se, až je nastavený TURNSTILE_SECRET (a pro
 // zobrazení TURNSTILE_SITEKEY); bez nich registrace funguje jako dřív.
 async function checkTurnstile(env, token, ip) {
-  if (!env.TURNSTILE_SECRET) return;
+  // Kontrola běží jen se zadaným tajným i veřejným klíčem; bez veřejného by se widget nezobrazil a registrace by nešla.
+  if (!env.TURNSTILE_SECRET || !env.TURNSTILE_SITEKEY) return;
   const t = str(token, 2048);
   if (!t) throw new HttpError(400, 'Potvrďte prosím, že nejste robot (políčko nad tlačítkem).');
   const fd = new FormData();
