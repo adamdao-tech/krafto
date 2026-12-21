@@ -4,8 +4,8 @@
 
 Krafto (krafto.cz) je SaaS pro řemeslníky na cenové nabídky a faktury. Repo: GitHub `adamdao-tech/krafto`.
 
-- Vycházej z `main` (commit `2118b59` nebo novější), pracuj ve větvi **`qr-instalace`**.
-- Do `main` nic nemerguj. Push do `main` = automatický deploy na produkci. Výsledek pushni jen do větve `qr-instalace`, review a nasazení udělá někdo jiný.
+- Vycházej z větve **`dev`** (vývojové prostředí dev.krafto.cz), pracuj ve větvi **`qr-instalace`** a výsledek odevzdej jako pull request do `dev`.
+- Do `main` nikdy nic nepushuj ani nemerguj: push do `main` = automatický deploy na ostrý krafto.cz. Pravidla větví jsou nahoře v `CLAUDE.md`.
 - Než začneš, přečti `CLAUDE.md` v kořeni repa. Jeho pravidla platí vždy, hlavně tahle:
   - Bez build kroku: `public/` je čisté HTML/CSS/JS, Worker `src/worker.js` je ES modul. Žádné nové knihovny ani frameworky.
   - CSP zakazuje inline skripty. Události v `public/app.js` jdou přes delegaci (`data-act` pro kliknutí, `data-form` pro formuláře), žádné `onclick`.
@@ -104,7 +104,7 @@ UI ověř Playwrightem: cookies z `requests.Session` přenes do kontextu, pošli
 
 ## Co odevzdat
 
-1. Push větve `qr-instalace`, nejlépe jeden commit s českou zprávou. Bez merge do `main`.
+1. Push větve `qr-instalace` (nejlépe jeden commit s českou zprávou) a pull request do `dev`. Nic do `main`.
 2. Krátké shrnutí: co se změnilo a v kterých souborech, výsledek všech pěti sad testů, cesty ke screenshotům.
 3. Pokud se od zadání odchýlíš, napiš proč.
 
