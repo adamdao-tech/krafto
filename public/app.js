@@ -83,6 +83,7 @@ async function router() {
   const [, v0, t0] = (location.hash.slice(1) || '').split('/');
   if (v0 === 'overit' && t0) return verifyEmail(t0);
   if (v0 === 'heslo' && t0) return showReset(t0);
+  if (v0 === 'qr' && t0) return deviceLogin(t0, (location.hash.slice(1) || '').split('/')[3]);
   if (!S.me) {
     try { S.me = await api('GET', '/api/me'); }
     catch (e) { if (e.status === 401) return; return renderError(e); }
@@ -93,6 +94,8 @@ async function router() {
   loadNotice();
   const isAdmin = !!S.me.user.isAdmin;
   $('#adminTab').hidden = !isAdmin;
+  const lo = $('.bar .logout');
+  if (lo) lo.title = `Odhlásit se (${S.me.user.email})`;
   document.body.classList.toggle('admin', isAdmin);
   const [, view, id, sub] = (location.hash.slice(1) || '/nabidky').split('/');
   if (view !== 'podpora') S.lastPage = location.hash || '#/nabidky';
@@ -286,7 +289,7 @@ async function viewQuotes() {
       <button class="primary" data-act="newQuote">Nová nabídka</button>
     </div>
     ${planNote()}
-    ${installHint()}
+    <div id="installSlot">${installHint()}</div>
     ${setupCard()}
     ${S.quotes.length
       ? `<ul class="list">${S.quotes.map(quoteRow).join('')}</ul>`
@@ -330,6 +333,7 @@ async function viewQuote(id) {
       <div><p class="muted"><a href="#/nabidky">Nabídky</a></p><h1 class="num">${esc(qq.number)}</h1></div>
       <div class="row">
         <select data-q="status" aria-label="Stav nabídky">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${qq.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        ${isMobile() || isStandalone() ? '' : `<button class="quiet" data-act="phoneQr" data-id="${esc(qq.id)}" title="Naskenujte telefonem a nabídka se otevře v mobilu">Otevřít v mobilu</button>`}
         <button class="quiet" data-act="delQuote">Smazat</button>
       </div>
     </div>
@@ -1308,8 +1312,8 @@ function viewSettings() {
     ${planSection()}
     <section class="section">
       <h2>Přihlášení</h2>
-      <p>${esc(S.me.user.email)}</p>
-      <button data-act="logout">Odhlásit se</button>
+      <p>Na tomto zařízení jste přihlášeni jako <b>${esc(S.me.user.email)}</b>${S.me.tenant.name ? ` (${esc(S.me.tenant.name)})` : ''}. Nabídky, ceník a firmy patří k účtu, ne k zařízení: na jiném zařízení je uvidíte po přihlášení stejným e-mailem.</p>
+      <div class="row">${isMobile() || isStandalone() ? '' : '<button data-act="phoneQr">Přihlásit telefon QR kódem</button>'}<button class="quiet" data-act="logout">Odhlásit se</button></div>
     </section>
     <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>
     <section class="section" id="install">${installSection()}</section>`);
@@ -1875,6 +1879,59 @@ async function viewAdminInvoicing(year) {
 }
 
 
+
+// ---------- Přihlášení telefonu QR kódem ----------
+// Počítač ukáže QR s jednorázovým kódem (5 minut). Telefon ho otevře, přihlásí se do stejného účtu
+// a rovnou ukáže danou nabídku.
+async function openPhoneQr(quoteId) {
+  let dlg = $('#qrDlg');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'qrDlg'; dlg.className = 'dlg'; document.body.appendChild(dlg); }
+  dlg.innerHTML = `<form method="dialog" class="qr-dlg">
+    <h2>${quoteId ? 'Otevřít nabídku v mobilu' : 'Přihlásit telefon'}</h2>
+    <p>Naskenujte kód fotoaparátem telefonu. Telefon se přihlásí jako <b>${esc(S.me.user.email)}</b>${quoteId ? ' a otevře tuhle nabídku' : ''}.</p>
+    <div class="qr-big" id="phoneQr" aria-label="QR kód pro přihlášení telefonu"><span class="spinner" aria-hidden="true"></span></div>
+    <p class="muted small" id="phoneQrNote">Kód platí 5 minut a jde použít jen jednou. Neukazujte ho nikomu jinému, přihlásil by se do vašeho účtu.</p>
+    <div class="row"><button type="button" data-act="phoneQr" data-id="${esc(quoteId)}">Nový kód</button><button type="button" class="primary" data-act="closeDlg">Hotovo</button></div>
+  </form>`;
+  if (!dlg.open) dlg.showModal();
+  clearInterval(S.qrTimer);
+  try {
+    const [r] = await Promise.all([api('POST', '/api/auth/device-link'), loadQrLib()]);
+    const url = `${location.origin}/app#/qr/${r.token}${quoteId ? `/${encodeURIComponent(quoteId)}` : ''}`;
+    const qr = window.qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    $('#phoneQr').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true, alt: 'QR kód pro přihlášení telefonu' });
+    const end = Date.now() + r.expiresIn * 1000;
+    S.qrTimer = setInterval(() => {
+      const left = Math.round((end - Date.now()) / 1000);
+      const note = $('#phoneQrNote');
+      if (!note || !dlg.open) { clearInterval(S.qrTimer); return; }
+      if (left <= 0) {
+        clearInterval(S.qrTimer);
+        $('#phoneQr').innerHTML = '<p class="muted">Kód vypršel. Klikněte na Nový kód.</p>';
+        note.textContent = '';
+      } else note.textContent = `Kód platí ještě ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} a jde použít jen jednou. Neukazujte ho nikomu jinému, přihlásil by se do vašeho účtu.`;
+    }, 1000);
+  } catch (e) {
+    $('#phoneQr').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+}
+
+async function deviceLogin(token, quoteId) {
+  // Kód hned zmizí z adresy, aby nezůstal v historii prohlížeče.
+  const next = quoteId && /^[\w-]{1,80}$/.test(quoteId) ? `#/nabidka/${quoteId}` : '#/nabidky';
+  history.replaceState(null, '', `/app${next}`);
+  try {
+    await api('POST', '/api/auth/device', { token });
+    S.me = null;
+    toast('Telefon je přihlášený.');
+  } catch (e) {
+    toast(e.message);
+  }
+  router();
+}
+
 // ---------- Podpora (tikety) ----------
 const TK_CLASS = { nova: '', odpovezeno: 'prijata', uzavreno: 'odeslana' };
 const tkStatus = (st, statuses) => `<span class="status ${TK_CLASS[st] || ''}">${esc((statuses && statuses[st]) || st)}</span>`;
@@ -2256,6 +2313,8 @@ const actions = {
       viewAdminBilling();
     } catch (e) { toast(e.message); }
   },
+  instTab: (el) => { S.instTab = el.dataset.k; const box = $('#install'); if (box) box.innerHTML = installSection(); },
+  phoneQr: (el) => openPhoneQr(el.dataset.id || ''),
   tkStatus: async (el) => {
     try { await api('POST', `/api/admin/tickets/${el.dataset.id}/status`, { status: el.dataset.status }); viewAdminTicket(el.dataset.id); } catch (e) { toast(e.message); }
   },
@@ -2482,28 +2541,55 @@ window.addEventListener('beforeunload', (e) => { if (S.save.timer || S.save.runn
 // ---------- Aplikace v mobilu (PWA) ----------
 // Service worker drží poslední verzi aplikace pro chvíle bez signálu; data se vždy berou ze serveru.
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installPrompt = e; const box = $('#install'); if (box) box.innerHTML = installSection(); });
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault(); S.installPrompt = e;
+  const box = $('#install'); if (box) box.innerHTML = installSection();
+  const slot = $('#installSlot'); if (slot && !$('#installHint')) slot.innerHTML = installHint();
+});
 window.addEventListener('appinstalled', () => { S.installPrompt = null; toast('Krafto je nainstalované na ploše.'); });
 const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isMobile = () => window.matchMedia('(max-width: 720px)').matches || isIos();
 
+// Instalace jako aplikace (PWA): návod pro iPhone, Android a počítač. Karta podle zařízení se vybere sama.
+const INSTALL = {
+  ios: ['iPhone a iPad', [
+    'Otevřete krafto.cz v Safari.',
+    'Klepněte na tlačítko Sdílet (čtvereček se šipkou nahoru). Na novějších iPhonech je v nabídce se třemi tečkami.',
+    'Sjeďte níž a vyberte „Přidat na plochu“.',
+    'Potvrďte tlačítkem Přidat. Krafto se pak otevírá z plochy přes celou obrazovku.',
+  ]],
+  android: ['Android', [
+    'Otevřete krafto.cz v Chrome.',
+    'Klepněte na menu se třemi tečkami vpravo nahoře.',
+    'Vyberte „Nainstalovat aplikaci“ nebo „Přidat na plochu“ a potvrďte.',
+  ]],
+  pc: ['Počítač', [
+    'Windows a Mac v Chrome nebo Edge: v adresním řádku vpravo klikněte na ikonu instalace (obrazovka se šipkou), případně v menu vyberte „Nainstalovat Krafto“ nebo „Aplikace → Nainstalovat tento web jako aplikaci“.',
+    'Mac v Safari: v menu Soubor vyberte „Přidat do Docku“.',
+    'Krafto se pak otevírá ve vlastním okně, s ikonou na liště nebo v Docku.',
+  ]],
+};
+const installKey = () => (isIos() ? 'ios' : /android/i.test(navigator.userAgent) ? 'android' : 'pc');
+
 function installSection() {
-  if (isStandalone()) return '<h2>Aplikace v mobilu</h2><p>Krafto máte nainstalované jako aplikaci.</p>';
-  const iosSteps = '<ol class="steps"><li>Otevřete krafto.cz v Safari.</li><li>Klepněte na tlačítko Sdílet (čtvereček se šipkou nahoru).</li><li>Vyberte „Přidat na plochu“ a potvrďte.</li></ol>';
-  return `<h2>Aplikace v mobilu</h2>
-    <p>Krafto si můžete dát na plochu telefonu jako aplikaci. Otevře se přes celou obrazovku, bez adresního řádku, a nic se nestahuje z obchodu.</p>
-    ${S.installPrompt ? '<div class="row"><button type="button" class="primary" data-act="installApp">Nainstalovat Krafto</button></div>'
-      : isIos() ? iosSteps
-        : '<p class="muted small">V Chrome nebo Edge otevřete menu prohlížeče a vyberte „Nainstalovat aplikaci“ nebo „Přidat na plochu“.</p>'}`;
+  if (isStandalone()) return '<h2>Krafto jako aplikace</h2><p>Krafto máte nainstalované jako aplikaci. Aktualizace se stáhnou samy.</p>';
+  const k = S.instTab || installKey();
+  return `<h2>Krafto jako aplikace</h2>
+    <p>Krafto si nainstalujete do telefonu i do počítače, bez stahování z obchodu. Otevře se jako samostatná aplikace a po přihlášení v ní uvidíte stejné nabídky jako všude jinde.</p>
+    ${S.installPrompt ? '<div class="row"><button type="button" class="primary" data-act="installApp">Nainstalovat Krafto na tomto zařízení</button></div>' : ''}
+    <div class="inst-tabs" role="tablist" aria-label="Zařízení">${Object.entries(INSTALL).map(([id, [l]]) =>
+      `<button type="button" role="tab" data-act="instTab" data-k="${id}" aria-selected="${id === k}">${l}</button>`).join('')}</div>
+    <ol class="steps">${INSTALL[k][1].map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
+    ${isMobile() ? '' : '<p class="muted small">Do telefonu se nemusíte přihlašovat ručně: v části Přihlášení výš klikněte na „Přihlásit telefon QR kódem“ a naskenujte kód fotoaparátem.</p>'}`;
 }
 
 function installHint() {
   let hidden = false;
   try { hidden = localStorage.getItem('krafto-install-hint') === '0'; } catch { /* bez úložiště nápovědu ukážeme */ }
-  if (hidden || isStandalone() || !isMobile()) return '';
-  return `<div class="hint" id="installHint"><p><b>Krafto jako aplikace v telefonu</b></p>
-    <p>${S.installPrompt ? 'Dejte si Krafto na plochu, otevře se jedním klepnutím.' : isIos() ? 'V Safari klepněte na Sdílet a pak na „Přidat na plochu“.' : 'V menu prohlížeče vyberte „Přidat na plochu“.'}</p>
+  if (hidden || isStandalone() || (!isMobile() && !S.installPrompt)) return '';
+  return `<div class="hint" id="installHint"><p><b>Krafto jako aplikace ${isMobile() ? 'v telefonu' : 'v počítači'}</b></p>
+    <p>${S.installPrompt ? (isMobile() ? 'Dejte si Krafto na plochu, otevře se jedním klepnutím.' : 'Nainstalujte si Krafto, otevře se ve vlastním okně s ikonou na liště.') : isIos() ? 'V Safari klepněte na Sdílet a pak na „Přidat na plochu“.' : 'V menu prohlížeče vyberte „Přidat na plochu“.'}</p>
     <div class="row">${S.installPrompt ? '<button type="button" class="primary" data-act="installApp">Nainstalovat</button>' : ''}<button type="button" class="quiet" data-act="hideInstall">Už neukazovat</button></div></div>`;
 }
 

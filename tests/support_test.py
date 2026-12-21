@@ -1,4 +1,4 @@
-"""Testy z 21. 12. 2026 (večer): zkušební verze na 14 dní a podpora s tikety.
+"""Testy z 21. 12. 2026 (večer): zkušební verze na 14 dní, podpora s tikety a přihlášení telefonu QR kódem.
 
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md).
 """
@@ -91,10 +91,26 @@ ok(ADM.post(B + f"/api/admin/tickets/{t['id']}/status", json={'status': 'smazano
 r = ADM.post(B + f"/api/admin/tickets/{t['id']}/reply", json={'body': 'Ještě doplním.', 'close': True}).json()
 ok(r['status'] == 'uzavreno', 'odpověď s uzavřením')
 
+print('--- 5. Přihlášení telefonu QR kódem')
+ok(client(f'{net}.7').post(B + '/api/auth/device-link').status_code == 401, 'kód pro telefon jde vytvořit jen přihlášený')
+link = A.post(B + '/api/auth/device-link').json()
+ok(len(link.get('token', '')) >= 20 and link['expiresIn'] == 300, 'kód pro telefon platí 5 minut')
+PH = client(f'{net}.8')
+PH.post(B + '/api/auth/login', json={'email': ex, 'password': PW})
+ok(PH.get(B + '/api/me').json()['user']['email'] == ex, 'telefon byl přihlášený do jiného účtu')
+ok(PH.post(B + '/api/auth/device', json={'token': link['token']}).status_code == 200, 'telefon se přihlásí kódem')
+ok(PH.get(B + '/api/me').json()['user']['email'] == ea, 'telefon je teď ve stejném účtu jako počítač')
+ok(client(f'{net}.9').post(B + '/api/auth/device', json={'token': link['token']}).status_code == 400, 'kód jde použít jen jednou')
+ok(client(f'{net}.9').post(B + '/api/auth/device', json={'token': 'x' * 40}).status_code == 400, 'vymyšlený kód neprojde')
+l1 = A.post(B + '/api/auth/device-link').json()['token']
+l2 = A.post(B + '/api/auth/device-link').json()['token']
+ok(client(f'{net}.10').post(B + '/api/auth/device', json={'token': l1}).status_code == 400, 'nový kód zneplatní starší nepoužitý')
+ok(client(f'{net}.10').post(B + '/api/auth/device', json={'token': l2}).status_code == 200, 'nejnovější kód platí')
+
 print()
 if FAILS:
     print(f'SELHALO {len(FAILS)}:')
     for f in FAILS:
         print(' -', f)
     sys.exit(1)
-print('VŠECHNY TESTY ZKUŠEBNÍ VERZE A PODPORY PROŠLY')
+print('VŠECHNY TESTY ZKUŠEBNÍ VERZE, PODPORY A QR PŘIHLÁŠENÍ PROŠLY')
