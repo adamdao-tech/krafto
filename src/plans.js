@@ -1,11 +1,12 @@
 // Tarify Krafto. Placený tarif platí do tenants.plan_until, pak se účet vrátí do zkušební verze.
 // quotes: max. vytvořených nabídek celkem (null = neomezeně), aiTotal: AI dotazů celkem (zkušební verze),
 // aiMonth: AI dotazů za kalendářní měsíc, companies: max. fakturačních firem.
+// Zkušební verze platí TRIAL_DAYS dní od registrace (tenants.trial_until), pak nejde založit nabídku ani použít AI.
 import { HttpError, today, now } from './util.js';
 import { sendMail, mailReady, escHtml } from './mail.js';
 
 export const PLANS = {
-  free:   { name: 'Zkušební', quotes: 1, aiTotal: 5, aiMonth: null, companies: 1 },
+  free:   { name: 'Zkušební', quotes: 3, aiTotal: 15, aiMonth: null, companies: 1 },
   start:  { name: 'Start', price: 249, quotes: null, aiTotal: null, aiMonth: 50, companies: 1 },
   profi:  { name: 'Profi', price: 449, quotes: null, aiTotal: null, aiMonth: 150, companies: 3 },
   tym:    { name: 'Tým', price: 849, quotes: null, aiTotal: null, aiMonth: 250, companies: 10 },
@@ -13,6 +14,15 @@ export const PLANS = {
 };
 
 export const planKey = (p) => (PLANS[p] ? p : 'free');
+
+export const TRIAL_DAYS = 14;
+export function addDays(isoDate, days) {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+const dateCz = (iso) => { const [y, m, d] = String(iso).split('-'); return `${Number(d)}. ${Number(m)}. ${y}`; };
+export const trialOver = (trialUntil) => !trialUntil || trialUntil < today();
 
 // Ceny předplatného v Kč za celé období (měsíce → částka). Musí odpovídat public/landing.js.
 export const PRICES = {
@@ -96,6 +106,7 @@ export async function useAi(env, tenant, n = 1) {
     throw new HttpError(503, 'AI je dnes přetížená. Nabídku zatím sestavte ručně z ceníku, zítra AI zase poběží.');
   }
   if (spent.u >= budget * 0.5e6) await budgetAlert(env, 'ai50', spent.u / 1e6, budget);
+  await checkTrial(env, tenant);
   const u = await getUsage(env, tenant.id);
   const daily = Number(env.AI_DAILY_LIMIT) || 40;
   if (u.aiToday + n > daily) {
@@ -162,12 +173,23 @@ export async function withAi(env, tenant, fn) {
   }
 }
 
+// Zkušební doba: po trial_until ve zkušební verzi nejde založit nabídku ani použít AI.
+async function checkTrial(env, tenant) {
+  if (planKey(tenant.plan) !== 'free') return;
+  const r = await env.DB.prepare('SELECT trial_until FROM tenants WHERE id = ?1').bind(tenant.id).first();
+  const until = r && r.trial_until;
+  if (trialOver(until)) {
+    throw new HttpError(402, `Zkušební verze ${until ? `skončila ${dateCz(until)}` : 'skončila'}. Hotové nabídky můžete dál upravovat, tisknout a posílat. ${UPGRADE}`);
+  }
+}
+
 export async function checkQuoteAllowed(env, tenant) {
   const p = PLANS[planKey(tenant.plan)];
   if (p.quotes == null) return;
+  await checkTrial(env, tenant);
   const u = await getUsage(env, tenant.id);
   if (u.quotesCreated >= p.quotes) {
-    throw new HttpError(402, `Zkušební verze obsahuje ${p.quotes === 1 ? 'jednu nabídku' : `${p.quotes} nabídky`}. Tu můžete dál upravovat a tisknout. ${UPGRADE}`);
+    throw new HttpError(402, `Zkušební verze obsahuje ${p.quotes === 1 ? 'jednu nabídku' : `${p.quotes} nabídky`}. Ty můžete dál upravovat a tisknout. ${UPGRADE}`);
   }
 }
 

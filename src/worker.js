@@ -14,7 +14,7 @@ import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
-import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, isPack, productName, planKey, effectivePlan, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
+import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
@@ -45,7 +45,7 @@ const DEFAULT_SETTINGS = {
 };
 
 async function getSettings(env, tenantId) {
-  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, ai_extra, plan, plan_until FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, ai_extra, plan, plan_until, trial_until FROM tenants WHERE id = ?1').bind(tenantId).first();
   if (!row) throw new HttpError(401, 'Účet neexistuje.');
   let s = {};
   try { s = JSON.parse(row.settings || '{}'); } catch { /* poškozené nastavení → výchozí */ }
@@ -53,7 +53,7 @@ async function getSettings(env, tenantId) {
   if (/^Případné vícepráce/.test(s.quoteNote || '')) s.quoteNote = '';
   const ep = effectivePlan(row.plan, row.plan_until);
   return {
-    name: row.name, status: row.status, aiLimit: row.ai_limit, aiExtra: row.ai_extra || 0, plan: ep.plan, planInfo: ep,
+    name: row.name, status: row.status, aiLimit: row.ai_limit, aiExtra: row.ai_extra || 0, plan: ep.plan, planInfo: ep, trialUntil: row.trial_until || null,
     settings: { ...DEFAULT_SETTINGS, ...s },
   };
 }
@@ -135,8 +135,8 @@ route('POST', '/api/auth/register', async ({ env, request, secure, ctx }) => {
   await env.DB.batch([
     env.DB.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created, last_login) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)')
       .bind(userId, email, name, hash, salt, t),
-    env.DB.prepare('INSERT INTO tenants (id, name, settings, status, created) VALUES (?1, ?2, ?3, ?4, ?5)')
-      .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) || (tradeKey(b.tradeKey) ? TRADES[b.tradeKey].name : ''), tradeKey: tradeKey(b.tradeKey) }), status, t),
+    env.DB.prepare('INSERT INTO tenants (id, name, settings, status, created, trial_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
+      .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) || (tradeKey(b.tradeKey) ? TRADES[b.tradeKey].name : ''), tradeKey: tradeKey(b.tradeKey) }), status, t, addDays(today(), TRIAL_DAYS)),
     env.DB.prepare('INSERT INTO memberships (user_id, tenant_id, role, created) VALUES (?1, ?2, ?3, ?4)')
       .bind(userId, tenantId, 'owner', t),
   ]);
@@ -320,8 +320,11 @@ route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
 }, { auth: false });
 
 route('GET', '/api/me', async ({ env, session }) => {
-  const { name, settings, status, plan, planInfo, aiLimit, aiExtra } = await getSettings(env, session.tenantId);
+  const { name, settings, status, plan, planInfo, aiLimit, aiExtra, trialUntil } = await getSettings(env, session.tenantId);
   const p = PLANS[plan];
+  // Správce vidí v menu počet tiketů, které čekají na odpověď.
+  const openTickets = session.isAdmin
+    ? (await env.DB.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = 'nova'").first()).n : undefined;
   const usage = await getUsage(env, session.tenantId);
   const ai = aiLimitFor(plan, aiLimit);
   return json({
@@ -330,8 +333,10 @@ route('GET', '/api/me', async ({ env, session }) => {
     plan: {
       id: plan, name: p.name, quotes: p.quotes, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
       until: planInfo.until, expired: planInfo.expired, expiredPlan: planInfo.expired ? PLANS[planInfo.stored].name : null,
+      trialUntil: plan === 'free' ? trialUntil : null, trialOver: plan === 'free' ? trialOver(trialUntil) : false,
     },
     mail: !!env.EMAIL,
+    openTickets,
   });
 }, { allowInactive: true });
 
@@ -1015,7 +1020,7 @@ route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
 route('GET', '/api/admin/tenants', async ({ env }) => {
   const day = new Date().toISOString().slice(0, 10);
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.name, t.status, t.ai_limit, t.ai_extra, t.plan, t.plan_until, t.created,
+    `SELECT t.id, t.name, t.status, t.ai_limit, t.ai_extra, t.plan, t.plan_until, t.trial_until, t.created,
             (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email,
             (SELECT COUNT(*) FROM quotes q WHERE q.tenant_id = t.id) AS quotes,
             (SELECT COUNT(*) FROM price_items i WHERE i.tenant_id = t.id) AS items,
@@ -1041,10 +1046,11 @@ route('PUT', '/api/admin/tenants/:id', async ({ env, request, params }) => {
   const status = ['active', 'pending', 'blocked'].includes(b.status) ? b.status : null;
   const aiLimit = b.ai_limit === null || b.ai_limit === '' || b.ai_limit === undefined ? null : Math.max(0, Math.round(num(b.ai_limit)));
   const plan = PLANS[b.plan] ? b.plan : null;
-  // Ručně nastavený tarif bez objednávky nemá konec; zkušební a tester konec nikdy nemají.
+  // Ručně nastavený tarif bez objednávky nemá konec, tester také ne. Přepnutí na zkušební verzi spustí nových 14 dní.
   const res = await env.DB.prepare(
     `UPDATE tenants SET status = COALESCE(?2, status), ai_limit = ?3, plan = COALESCE(?4, plan),
-            plan_until = CASE WHEN ?4 IS NOT NULL AND ?4 <> plan THEN NULL ELSE plan_until END
+            plan_until = CASE WHEN ?4 IS NOT NULL AND ?4 <> plan THEN NULL ELSE plan_until END,
+            trial_until = CASE WHEN ?4 = 'free' AND plan <> 'free' THEN date('now', '+14 days') ELSE trial_until END
       WHERE id = ?1`)
     .bind(params.id, status, aiLimit, plan).run();
   if (!res.meta.changes) throw new HttpError(404, 'Účet nenalezen.');
@@ -1679,6 +1685,192 @@ route('GET', '/api/billing/invoices/:id/pdf', async ({ env, params, session }) =
   return invoicePdfResponse(row);
 }, { allowInactive: true });
 
+// ---------- Podpora: tikety ----------
+// Řemeslník založí tiket (předmět, popis, e-mail pro odpověď, volitelně snímek obrazovky), správce odpovídá
+// z adminu a odpověď odchází e-mailem. Automaticky na adresu z tiketu nic neposíláme: e-mail odchází jen
+// s odpovědí, kterou napíše člověk, aby formulář nešel zneužít k rozesílání e-mailů na cizí adresy.
+
+const TICKET_STATUS = { nova: 'Čeká na odpověď', odpovezeno: 'Odpovězeno', uzavreno: 'Uzavřeno' };
+const ticketPublic = (t) => ({ id: t.id, number: t.number, email: t.email, subject: t.subject, status: t.status, created: t.created, updated: t.updated });
+const adminAddress = (env) => String(env.ADMIN_EMAILS || '').split(',').map((x) => x.trim()).filter(emailOk)[0] || '';
+
+async function ticketForm(request) {
+  const form = await request.formData().catch(() => null);
+  if (!form) throw new HttpError(400, 'Neplatný formulář.');
+  const file = form.get('file');
+  return {
+    subject: str(form.get('subject'), 150), body: String(form.get('body') || '').trim().slice(0, 5000),
+    email: str(form.get('email'), 200).toLowerCase(), context: str(form.get('context'), 500),
+    file: file && typeof file !== 'string' && file.size ? file : null,
+  };
+}
+
+// Snímek obrazovky k tiketu: stejná pravidla a úložiště jako fotky k nabídkám, klíč pod t/<tenant>/s/.
+async function saveTicketFile(env, tenantId, ticketId, file) {
+  if (!file) return null;
+  if (!env.FILES) throw new HttpError(503, 'Úložiště souborů (R2) není nastavené.');
+  if (!PHOTO_TYPES.includes(file.type)) throw new HttpError(400, 'Přiložit jde jen obrázek (JPG, PNG, WebP).');
+  if (file.size > MAX_PHOTO) throw new HttpError(400, 'Obrázek je větší než 10 MB.');
+  const used = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS b FROM files WHERE tenant_id = ?1').bind(tenantId).first();
+  const capMb = Number(env.STORAGE_LIMIT_MB) || 2048;
+  if (used.b > capMb * 1048576) throw new HttpError(400, `Úložiště je plné (${capMb} MB). Pošlete tiket bez obrázku.`);
+  const id = uid();
+  const key = `t/${tenantId}/s/${ticketId}/${id}`;
+  await env.FILES.put(key, file.stream(), { httpMetadata: { contentType: file.type } });
+  await env.DB.prepare('INSERT INTO files (id, tenant_id, ticket_id, r2_key, name, mime, size, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
+    .bind(id, tenantId, ticketId, key, str(file.name, 200), file.type, file.size, now()).run();
+  return id;
+}
+
+async function notifyAdminTicket(env, t, body, isNew, who) {
+  const to = adminAddress(env);
+  if (!to || !mailReady(env)) return;
+  const link = `${appUrl(env)}/app#/admin/podpora/${t.id}`;
+  await sendMail(env, {
+    to: [to], fromName: 'Krafto', replyTo: t.email,
+    subject: `${isNew ? 'Nový tiket' : 'Doplnění tiketu'} #${t.number}: ${t.subject}`,
+    html: layout(`<p style="margin:0 0 10px;"><b>${escHtml(who)}</b> (${escHtml(t.email)}) ${isNew ? 'založil tiket' : 'doplnil tiket'} <b>#${t.number}: ${escHtml(t.subject)}</b>.</p>
+      <p style="margin:0 0 14px;white-space:pre-wrap;">${escHtml(body.slice(0, 2000))}</p>${mailButton(link, 'Otevřít v adminu')}`, 'Krafto admin'),
+    text: `${who} (${t.email}) ${isNew ? 'založil' : 'doplnil'} tiket #${t.number}: ${t.subject}\n\n${body.slice(0, 2000)}\n\n${link}`,
+  });
+}
+
+async function ticketMessages(env, ticketId, tenantId) {
+  const { results } = await env.DB.prepare(
+    'SELECT id, author, body, file_id, created FROM ticket_messages WHERE ticket_id = ?1 AND tenant_id = ?2 ORDER BY created'
+  ).bind(ticketId, tenantId).all();
+  return results;
+}
+
+route('GET', '/api/tickets', async ({ env, session }) => {
+  const { results } = await env.DB.prepare('SELECT * FROM tickets WHERE tenant_id = ?1 ORDER BY updated DESC LIMIT 50').bind(session.tenantId).all();
+  return json({ tickets: results.map(ticketPublic), statuses: TICKET_STATUS });
+}, { allowInactive: true });
+
+route('POST', '/api/tickets', async ({ env, request, session, ctx }) => {
+  const f = await ticketForm(request);
+  if (f.subject.length < 3) throw new HttpError(400, 'Napište krátce, o co jde (předmět).');
+  if (!f.body) throw new HttpError(400, 'Popište prosím problém nebo dotaz.');
+  if (!emailOk(f.email)) throw new HttpError(400, 'Zadejte platný e-mail, kam vám odpovíme.');
+  await hitLimit(env, `ticket:${session.tenantId}`, 10, 86400000, 'Dnes jste založili už 10 tiketů. Napište prosím do některého z nich, nebo na kontakt@krafto.cz.');
+  const t = { id: uid(), tenant_id: session.tenantId, email: f.email, subject: f.subject, status: 'nova', created: now() };
+  t.updated = t.created;
+  for (let attempt = 0; ; attempt++) {
+    const r = await env.DB.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tickets').first();
+    t.number = r.n;
+    try {
+      await env.DB.prepare('INSERT INTO tickets (id, number, tenant_id, user_id, email, subject, status, context, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)')
+        .bind(t.id, t.number, session.tenantId, session.userId || null, t.email, t.subject, 'nova', f.context, t.created).run();
+      break;
+    } catch (e) { if (attempt >= 3) throw e; }
+  }
+  const fileId = await saveTicketFile(env, session.tenantId, t.id, f.file);
+  await env.DB.prepare("INSERT INTO ticket_messages (id, ticket_id, tenant_id, author, body, file_id, created) VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?6)")
+    .bind(uid(), t.id, session.tenantId, f.body, fileId, t.created).run();
+  ctx.waitUntil(notifyAdminTicket(env, t, f.body, true, session.email).catch((e) => console.error('ticket mail', e)));
+  return json({ ticket: ticketPublic(t) }, 201);
+}, { allowInactive: true });
+
+route('GET', '/api/tickets/:id', async ({ env, session, params }) => {
+  const t = await env.DB.prepare('SELECT * FROM tickets WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
+  if (!t) throw new HttpError(404, 'Tiket nenalezen.');
+  return json({ ticket: ticketPublic(t), messages: await ticketMessages(env, t.id, session.tenantId), statuses: TICKET_STATUS });
+}, { allowInactive: true });
+
+route('POST', '/api/tickets/:id/messages', async ({ env, request, session, params, ctx }) => {
+  const t = await env.DB.prepare('SELECT * FROM tickets WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
+  if (!t) throw new HttpError(404, 'Tiket nenalezen.');
+  const f = await ticketForm(request);
+  if (!f.body) throw new HttpError(400, 'Napište zprávu.');
+  await hitLimit(env, `tmsg:${session.tenantId}`, 40, 86400000, 'Dnes už jste poslali hodně zpráv. Pokračujte prosím zítra, nebo napište na kontakt@krafto.cz.');
+  const fileId = await saveTicketFile(env, session.tenantId, t.id, f.file);
+  const at = now();
+  // Nová zpráva od řemeslníka vrací tiket mezi čekající, i když byl uzavřený.
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO ticket_messages (id, ticket_id, tenant_id, author, body, file_id, created) VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?6)")
+      .bind(uid(), t.id, session.tenantId, f.body, fileId, at),
+    env.DB.prepare("UPDATE tickets SET status = 'nova', updated = ?3 WHERE id = ?1 AND tenant_id = ?2").bind(t.id, session.tenantId, at),
+  ]);
+  ctx.waitUntil(notifyAdminTicket(env, t, f.body, false, session.email).catch((e) => console.error('ticket mail', e)));
+  return json({ ok: true }, 201);
+}, { allowInactive: true });
+
+// ---------- Admin: podpora ----------
+
+route('GET', '/api/admin/tickets', async ({ env }) => {
+  const { results } = await env.DB.prepare(
+    `SELECT tk.*, tn.name AS tenant_name, tn.plan,
+            (SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id = tk.id) AS messages,
+            (SELECT m.author FROM ticket_messages m WHERE m.ticket_id = tk.id ORDER BY m.created DESC LIMIT 1) AS last_author
+       FROM tickets tk JOIN tenants tn ON tn.id = tk.tenant_id
+      ORDER BY CASE tk.status WHEN 'nova' THEN 0 WHEN 'odpovezeno' THEN 1 ELSE 2 END, tk.updated DESC LIMIT 300`
+  ).all();
+  return json({
+    tickets: results.map((t) => ({ ...ticketPublic(t), tenant_id: t.tenant_id, tenant_name: t.tenant_name, plan: t.plan, messages: t.messages, last_author: t.last_author })),
+    statuses: TICKET_STATUS,
+  });
+}, { admin: true });
+
+route('GET', '/api/admin/tickets/:id', async ({ env, params }) => {
+  const t = await env.DB.prepare('SELECT tk.*, tn.name AS tenant_name, tn.plan FROM tickets tk JOIN tenants tn ON tn.id = tk.tenant_id WHERE tk.id = ?1').bind(params.id).first();
+  if (!t) throw new HttpError(404, 'Tiket nenalezen.');
+  return json({
+    ticket: { ...ticketPublic(t), tenant_id: t.tenant_id, tenant_name: t.tenant_name, plan: t.plan, context: t.context },
+    messages: await ticketMessages(env, t.id, t.tenant_id), statuses: TICKET_STATUS,
+  });
+}, { admin: true });
+
+// Přílohy tiketů pro správce: jen soubory, které patří k nějakému tiketu (ne fotky k nabídkám).
+route('GET', '/api/admin/ticket-files/:id', async ({ env, params }) => {
+  const f = await env.DB.prepare('SELECT r2_key, mime FROM files WHERE id = ?1 AND ticket_id IS NOT NULL').bind(params.id).first();
+  if (!f || !env.FILES) throw new HttpError(404, 'Soubor nenalezen.');
+  const obj = await env.FILES.get(f.r2_key);
+  if (!obj) throw new HttpError(404, 'Soubor nenalezen.');
+  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+}, { admin: true });
+
+route('POST', '/api/admin/tickets/:id/reply', async ({ env, request, params }) => {
+  const b = await readJson(request);
+  const body = String(b.body || '').trim().slice(0, 10000);
+  if (!body) throw new HttpError(400, 'Napište odpověď.');
+  const t = await env.DB.prepare('SELECT * FROM tickets WHERE id = ?1').bind(params.id).first();
+  if (!t) throw new HttpError(404, 'Tiket nenalezen.');
+  const status = b.close ? 'uzavreno' : 'odpovezeno';
+  const at = now();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO ticket_messages (id, ticket_id, tenant_id, author, body, created) VALUES (?1, ?2, ?3, 'admin', ?4, ?5)")
+      .bind(uid(), t.id, t.tenant_id, body, at),
+    env.DB.prepare('UPDATE tickets SET status = ?2, updated = ?3 WHERE id = ?1').bind(t.id, status, at),
+  ]);
+  let sent = false;
+  if (mailReady(env)) {
+    const link = `${appUrl(env)}/app#/podpora/${t.id}`;
+    try {
+      await sendMail(env, {
+        to: [t.email], fromName: 'Krafto podpora', replyTo: 'kontakt@krafto.cz',
+        subject: `Re: ${t.subject} [Krafto #${t.number}]`,
+        html: layout(`<p style="margin:0 0 14px;white-space:pre-wrap;">${escHtml(body)}</p>
+          ${mailButton(link, 'Zobrazit tiket v Krafto')}<p style="margin:0;color:#5B656B;font-size:13px;">Odpovídáme na váš tiket #${t.number}: ${escHtml(t.subject)}. Pokračovat můžete v aplikaci, nebo odpovědí na tento e-mail.</p>`,
+          'Krafto, cenové nabídky pro řemeslníky. Dotazy na kontakt@krafto.cz.'),
+        text: `${body}\n\n---\nTiket #${t.number}: ${t.subject}\n${link}`,
+      });
+      sent = true;
+    } catch (e) {
+      console.error('ticket reply mail', e);
+      await logError(env, '/api/admin/tickets/reply', 502, e && e.message).catch(() => {});
+    }
+  }
+  return json({ ok: true, status, sent });
+}, { admin: true });
+
+route('POST', '/api/admin/tickets/:id/status', async ({ env, request, params }) => {
+  const b = await readJson(request);
+  if (!TICKET_STATUS[b.status]) throw new HttpError(400, 'Neplatný stav.');
+  const res = await env.DB.prepare('UPDATE tickets SET status = ?2, updated = ?3 WHERE id = ?1').bind(params.id, b.status, now()).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Tiket nenalezen.');
+  return json({ ok: true });
+}, { admin: true });
+
 // ---------- Admin: úložiště a zálohy ----------
 
 route('GET', '/api/admin/storage', async ({ env }) => {
@@ -1902,7 +2094,7 @@ async function handleApi(request, env, url, ctx) {
     if (foreign) throw new HttpError(403, 'Požadavek z cizí stránky byl odmítnut.');
     // Velikost těla ověříme dřív, než ho Worker načte do paměti.
     const len = Number(request.headers.get('content-length') || 0);
-    const max = /^\/api\/ai\/intake$/.test(url.pathname) ? 45 : /^\/api\/(ai\/import-pricelist|ai\/transcribe|quotes\/[^/]+\/files)$/.test(url.pathname) ? 16 : 2;
+    const max = /^\/api\/ai\/intake$/.test(url.pathname) ? 45 : /^\/api\/(ai\/import-pricelist|ai\/transcribe|quotes\/[^/]+\/files|tickets|tickets\/[^/]+\/messages)$/.test(url.pathname) ? 16 : 2;
     if (len > max * 1048576) throw new HttpError(413, 'Požadavek je příliš velký.');
   }
 

@@ -94,8 +94,9 @@ async function router() {
   const isAdmin = !!S.me.user.isAdmin;
   $('#adminTab').hidden = !isAdmin;
   document.body.classList.toggle('admin', isAdmin);
-  if (S.me.tenant.status !== 'active' && !isAdmin) return viewInactive();
-  const [, view, id] = (location.hash.slice(1) || '/nabidky').split('/');
+  const [, view, id, sub] = (location.hash.slice(1) || '/nabidky').split('/');
+  if (view !== 'podpora') S.lastPage = location.hash || '#/nabidky';
+  if (S.me.tenant.status !== 'active' && !isAdmin && view !== 'podpora') return viewInactive();
   if (view === 'registrace' || view === 'prihlaseni') { hideSetupBar(); return viewSignedIn(view); }
   setTab(view);
   refreshSetup(view, id);
@@ -110,7 +111,8 @@ async function router() {
       return viewSettings();
     }
     if (view === 'predplatne') return await viewBilling();
-    if (view === 'admin' && isAdmin) return await viewAdmin(id);
+    if (view === 'admin' && isAdmin) return await viewAdmin(id, sub);
+    if (view === 'podpora') return await viewSupport(id);
     return await viewQuotes();
   } catch (e) {
     if (e.status !== 401) renderError(e);
@@ -210,7 +212,7 @@ function showAuth(mode) {
         <label id="regTradeOther" hidden>Jiný obor<input name="trade" placeholder="např. kominík, klempíř"></label>` : ''}
       <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
       <label>Heslo<input name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="${reg ? 10 : 1}" required></label>
-      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma: jedna nabídka a 5 dotazů na AI, bez platební karty.</p><div id="ts" class="ts" hidden></div>' + LEGAL_NOTE : ''}
+      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma na 14 dní: 3 nabídky a 15 dotazů na AI, bez platební karty.</p><div id="ts" class="ts" hidden></div>' + LEGAL_NOTE : ''}
       ${reg ? '' : '<p class="small"><a href="#" data-act="authMode" data-mode="forgot">Zapomenuté heslo?</a></p>'}
       <p class="err" id="authErr" role="alert"></p>
       <button class="primary" type="submit">${reg ? 'Založit účet' : 'Přihlásit se'}</button>
@@ -262,8 +264,10 @@ function planNote() {
   if (!p) return '';
   if (p.expired) return `<div class="plan-note"><p>Předplatné ${esc(p.expiredPlan || '')} skončilo ${dateCz(p.until)}. <a href="#/predplatne">Prodloužit předplatné</a></p></div>`;
   if (p.id === 'free') {
+    if (p.trialOver) return `<div class="plan-note"><p>Zkušební verze ${p.trialUntil ? `skončila ${dateCz(p.trialUntil)}` : 'skončila'}. Hotové nabídky zůstaly, nové vytvoříte s tarifem. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
     const left = Math.max(0, p.aiLimit - p.usage.aiTotal);
-    return `<div class="plan-note"><p>Zkušební verze: ${p.usage.quotesCreated >= p.quotes ? 'nabídka je vyčerpaná' : '1 nabídka zdarma'}, zbývá ${left} ${left === 1 ? 'dotaz' : left > 1 && left < 5 ? 'dotazy' : 'dotazů'} na AI. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
+    const q = Math.max(0, p.quotes - p.usage.quotesCreated);
+    return `<div class="plan-note"><p>Zkušební verze${p.trialUntil ? ` do ${dateCz(p.trialUntil)}` : ''}: ${q > 1 && q < 5 ? 'zbývají' : 'zbývá'} ${q} ${q === 1 ? 'nabídka' : q > 1 && q < 5 ? 'nabídky' : 'nabídek'} a ${left} ${left === 1 ? 'dotaz' : left > 1 && left < 5 ? 'dotazy' : 'dotazů'} na AI. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
   }
   if (p.until) {
     const days = Math.round((new Date(`${p.until}T12:00:00`) - Date.now()) / 86400000);
@@ -1482,8 +1486,8 @@ function viewInactive() {
     <h1>${pending ? 'Účet čeká na schválení' : 'Účet je zablokovaný'}</h1>
     <p>${pending
       ? 'Děkujeme za registraci. Jakmile účet schválíme, můžete začít tvořit nabídky. Stačí se pak znovu přihlásit nebo obnovit stránku.'
-      : 'Pokud jde o omyl, napište na kontakt@krafto.cz.'}</p>
-    <div class="row"><button data-act="reload">Zkontrolovat znovu</button><button class="quiet" data-act="logout">Odhlásit se</button></div>
+      : 'Pokud jde o omyl, napište nám přes podporu nebo na kontakt@krafto.cz.'}</p>
+    <div class="row"><button data-act="reload">Zkontrolovat znovu</button><a class="btn" href="#/podpora">Napsat podpoře</a><button class="quiet" data-act="logout">Odhlásit se</button></div>
   </div>`);
 }
 
@@ -1635,7 +1639,9 @@ function renderBilling() {
   const status = cur.expired
     ? `<div class="plan-note"><p><b>Předplatné ${esc(PLAN_NAME(cur.stored))} skončilo ${dateCz(cur.until)}.</b> Účet teď běží ve zkušební verzi. Hotové nabídky zůstaly, nové vytvoříte po prodloužení.</p></div>`
     : cur.id === 'free'
-      ? '<div class="plan-note"><p><b>Máte zkušební verzi:</b> jedna nabídka a 5 dotazů na AI. Vyberte si tarif níže.</p></div>'
+      ? (S.me.plan.trialOver
+        ? `<div class="plan-note"><p><b>Zkušební verze ${S.me.plan.trialUntil ? `skončila ${dateCz(S.me.plan.trialUntil)}` : 'skončila'}.</b> Hotové nabídky zůstaly. Vyberte si tarif níže a můžete pokračovat.</p></div>`
+        : `<div class="plan-note"><p><b>Máte zkušební verzi${S.me.plan.trialUntil ? ` do ${dateCz(S.me.plan.trialUntil)}` : ''}:</b> 3 nabídky a 15 dotazů na AI. Vyberte si tarif níže.</p></div>`)
       : cur.id === 'tester'
         ? '<div class="plan-note"><p><b>Máte testovací účet, vše je zdarma.</b> Děkujeme, že Krafto zkoušíte.</p></div>'
         : `<div class="plan-note"><p><b>Tarif ${esc(cur.name)}</b>${cur.until ? ` předplacený do ${dateCz(cur.until)}` : ''}. Prodloužit můžete kdykoli, nové období navazuje na to stávající.</p></div>`;
@@ -1762,12 +1768,13 @@ async function loadNotice() {
 // ---------- Admin: záložky ----------
 function adminTabs(active) {
   const pending = S.adminPending || 0;
-  const tabs = [['ucty', 'Účty', '#/admin'], ['predplatne', 'Předplatné', '#/admin/predplatne'], ['fakturace', 'Fakturace', '#/admin/fakturace'], ['grafy', 'Grafy', '#/admin/grafy'], ['stav', 'Stav služby', '#/admin/stav']];
-  return `<nav class="subtabs" aria-label="Správa">${tabs.map(([k, l, h]) => `<a href="${h}" ${k === active ? 'aria-current="page"' : ''}>${l}${k === 'predplatne' && pending ? `<span class="count">${pending}</span>` : ''}</a>`).join('')}</nav>`;
+  const tabs = [['ucty', 'Účty', '#/admin'], ['predplatne', 'Předplatné', '#/admin/predplatne'], ['fakturace', 'Fakturace', '#/admin/fakturace'], ['podpora', 'Podpora', '#/admin/podpora'], ['grafy', 'Grafy', '#/admin/grafy'], ['stav', 'Stav služby', '#/admin/stav']];
+  return `<nav class="subtabs" aria-label="Správa">${tabs.map(([k, l, h]) => `<a href="${h}" ${k === active ? 'aria-current="page"' : ''}>${l}${k === 'predplatne' && pending ? `<span class="count">${pending}</span>` : ''}${k === 'podpora' && S.me.openTickets ? `<span class="count">${S.me.openTickets}</span>` : ''}</a>`).join('')}</nav>`;
 }
 
-async function viewAdmin(sub) {
+async function viewAdmin(sub, id) {
   if (sub === 'predplatne') return viewAdminBilling();
+  if (sub === 'podpora') return id ? viewAdminTicket(id) : viewAdminTickets();
   if (sub === 'fakturace') return viewAdminInvoicing();
   if (sub === 'grafy') return viewAdminStats();
   if (sub === 'stav') return viewAdminStatus();
@@ -1864,6 +1871,122 @@ async function viewAdminInvoicing(year) {
         <label>Poznámka pod fakturou<input name="note" value="${esc(sup.note)}"></label>
       </div>
       <div class="row"><button class="primary" type="submit">Uložit údaje</button></div>
+    </form>`);
+}
+
+
+// ---------- Podpora (tikety) ----------
+const TK_CLASS = { nova: '', odpovezeno: 'prijata', uzavreno: 'odeslana' };
+const tkStatus = (st, statuses) => `<span class="status ${TK_CLASS[st] || ''}">${esc((statuses && statuses[st]) || st)}</span>`;
+const tkWhen = (ms) => new Intl.DateTimeFormat('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+const tkCount = (n) => `${n} ${n === 1 ? 'zpráva' : n > 1 && n < 5 ? 'zprávy' : 'zpráv'}`;
+
+function tkThread(messages, fileUrl, me) {
+  return `<div class="thread">${messages.map((m) => `<div class="msg ${m.author === 'admin' ? 'admin' : 'user'}">
+    <div class="who">${m.author === 'admin' ? 'Krafto podpora' : esc(me)} · ${tkWhen(m.created)}</div>
+    <p>${esc(m.body)}</p>
+    ${m.file_id ? `<a class="shot" href="${fileUrl(m.file_id)}" target="_blank" rel="noopener"><img src="${fileUrl(m.file_id)}" alt="Přiložený obrázek" loading="lazy"></a>` : ''}
+  </div>`).join('')}</div>`;
+}
+
+async function viewSupport(id) {
+  if (id) return viewTicket(id);
+  const r = await api('GET', '/api/tickets');
+  render(`
+    <div class="head"><div><h1>Podpora</h1><p class="muted">Když něco nefunguje nebo nevíte, jak dál, napište nám. Odpověď přijde e-mailem a uvidíte ji i tady.</p></div></div>
+    <form class="section" data-form="ticket" novalidate>
+      <h2>Nový požadavek</h2>
+      <div class="grid">
+        <label>Předmět<input id="tkSubject" name="subject" maxlength="150" placeholder="Např. nejde nahrát ceník" required></label>
+        <label>E-mail pro odpověď<input id="tkEmail" name="email" type="email" autocomplete="email" value="${esc(S.me.user.email)}" required></label>
+      </div>
+      <label>Co se stalo<textarea id="tkBody" name="body" rows="6" maxlength="5000" placeholder="Co jste dělali, co se stalo a co jste čekali. Čím víc podrobností, tím rychleji pomůžeme."></textarea></label>
+      <label>Snímek obrazovky (nepovinné)<input id="tkFile" name="file" type="file" accept="image/*"></label>
+      <div class="row"><button class="primary" type="submit">Odeslat požadavek</button></div>
+    </form>
+    <section class="section">
+      <h2>Vaše požadavky</h2>
+      ${r.tickets.length ? `<ul class="list">${r.tickets.map((t) => `<li><a class="item" href="#/podpora/${esc(t.id)}">
+        <span class="no">#${t.number}</span><span class="who">${esc(t.subject)}</span><span class="sum">${tkStatus(t.status, r.statuses)}</span>
+        <span class="meta">aktualizováno ${tkWhen(t.updated)}, odpověď na ${esc(t.email)}</span></a></li>`).join('')}</ul>`
+        : '<p class="muted">Zatím jste nám nepsali.</p>'}
+    </section>`);
+}
+
+async function viewTicket(id) {
+  const r = await api('GET', `/api/tickets/${encodeURIComponent(id)}`);
+  const t = r.ticket;
+  render(`
+    <p><a href="#/podpora">← Podpora</a></p>
+    <div class="head"><div><h1>#${t.number} ${esc(t.subject)}</h1><p class="muted">${tkStatus(t.status, r.statuses)} Odpověď pošleme na ${esc(t.email)}.</p></div></div>
+    <section class="section">${tkThread(r.messages, (f) => `/api/files/${esc(f)}`, 'Vy')}</section>
+    <form class="section" data-form="ticketMsg" data-id="${esc(t.id)}" novalidate>
+      <h2>${t.status === 'uzavreno' ? 'Napsat znovu' : 'Doplnit'}</h2>
+      <label>Zpráva<textarea id="tkMsg" name="body" rows="4" maxlength="5000"></textarea></label>
+      <label>Snímek obrazovky (nepovinné)<input id="tkMsgFile" name="file" type="file" accept="image/*"></label>
+      <div class="row"><button class="primary" type="submit">Odeslat</button></div>
+    </form>`);
+}
+
+// Formulář tiketu: obrázek se zmenší v prohlížeči, přidá se stránka, ze které řemeslník přišel, a prohlížeč.
+async function ticketData(f) {
+  const fd = new FormData();
+  for (const k of ['subject', 'email', 'body']) { const el = f.elements[k]; if (el) fd.append(k, el.value); }
+  const file = f.elements.file && f.elements.file.files[0];
+  if (file) {
+    const cv = await loadCanvas(file, 2000);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+    fd.append('file', blob, (file.name || 'snimek').replace(/\.\w+$/, '') + '.jpg');
+  }
+  fd.append('context', `stránka ${S.lastPage || '-'}; ${innerWidth}×${innerHeight}; ${navigator.userAgent}`.slice(0, 500));
+  return fd;
+}
+
+async function submitTicket(f, kind) {
+  const btn = $('button[type=submit]', f);
+  busy(btn, true, 'Odesílám…');
+  try {
+    if (kind === 'ticket') {
+      const r = await api('POST', '/api/tickets', await ticketData(f));
+      toast(`Požadavek #${r.ticket.number} je odeslaný. Odpovíme e-mailem.`);
+      location.hash = `#/podpora/${r.ticket.id}`;
+    } else {
+      await api('POST', `/api/tickets/${f.dataset.id}/messages`, await ticketData(f));
+      toast('Zpráva odeslaná.');
+      viewTicket(f.dataset.id);
+    }
+  } catch (e) { toast(e.message); busy(btn, false); }
+}
+
+// ---------- Admin: podpora ----------
+async function viewAdminTickets() {
+  const r = await api('GET', '/api/admin/tickets');
+  S.me.openTickets = r.tickets.filter((t) => t.status === 'nova').length;
+  render(`
+    ${adminTabs('podpora')}
+    <div class="head"><div><h1>Podpora</h1><p class="muted">Nahoře tikety, které čekají na odpověď. Odpověď odejde e-mailem na adresu z tiketu a řemeslník ji uvidí i v aplikaci.</p></div></div>
+    <section class="section">${r.tickets.length ? `<ul class="list">${r.tickets.map((t) => `<li><a class="item" href="#/admin/podpora/${esc(t.id)}">
+      <span class="no">#${t.number}</span><span class="who">${esc(t.subject)}</span><span class="sum">${tkStatus(t.status, r.statuses)}</span>
+      <span class="meta">${esc(t.tenant_name)}, ${esc(t.email)}, ${tkCount(t.messages)}, ${tkWhen(t.updated)}</span></a></li>`).join('')}</ul>`
+      : '<p class="muted">Zatím žádné tikety.</p>'}</section>`);
+}
+
+async function viewAdminTicket(id) {
+  const r = await api('GET', `/api/admin/tickets/${encodeURIComponent(id)}`);
+  const t = r.ticket;
+  render(`
+    ${adminTabs('podpora')}
+    <p><a href="#/admin/podpora">← Všechny tikety</a></p>
+    <div class="head"><div><h1>#${t.number} ${esc(t.subject)}</h1>
+      <p class="muted">${tkStatus(t.status, r.statuses)} ${esc(t.tenant_name)}, tarif ${esc(({ free: 'Zkušební', tester: 'Tester' })[t.plan] || PLAN_NAME(t.plan))}, odpověď na <b>${esc(t.email)}</b></p>
+      ${t.context ? `<p class="muted small">${esc(t.context)}</p>` : ''}</div>
+      <div class="row">${t.status !== 'uzavreno' ? `<button class="quiet" data-act="tkStatus" data-id="${esc(t.id)}" data-status="uzavreno">Uzavřít bez odpovědi</button>` : `<button class="quiet" data-act="tkStatus" data-id="${esc(t.id)}" data-status="nova">Znovu otevřít</button>`}</div></div>
+    <section class="section">${tkThread(r.messages, (f) => `/api/admin/ticket-files/${esc(f)}`, 'Řemeslník')}</section>
+    <form class="section" data-form="tkReply" data-id="${esc(t.id)}" novalidate>
+      <h2>Odpověď</h2>
+      <label>Text odpovědi<textarea id="tkReply" name="body" rows="6" placeholder="Dobrý den, …"></textarea></label>
+      <label class="check"><input id="tkClose" type="checkbox" name="close"> Po odeslání tiket uzavřít</label>
+      <div class="row"><button class="primary" type="submit">Odeslat odpověď e-mailem</button></div>
     </form>`);
 }
 
@@ -2133,6 +2256,9 @@ const actions = {
       viewAdminBilling();
     } catch (e) { toast(e.message); }
   },
+  tkStatus: async (el) => {
+    try { await api('POST', `/api/admin/tickets/${el.dataset.id}/status`, { status: el.dataset.status }); viewAdminTicket(el.dataset.id); } catch (e) { toast(e.message); }
+  },
   invIssue: async (el) => {
     busy(el, true, 'Vystavuji…');
     try {
@@ -2239,6 +2365,16 @@ document.addEventListener('submit', (e) => {
     busy(btn, true, 'Ověřuji…');
     return api('POST', kind === 'twofaOn' ? '/api/2fa/enable' : '/api/2fa/disable', Object.fromEntries(new FormData(f)))
       .then((r) => { toast(kind === 'twofaOn' ? 'Dvoufázové ověření je zapnuté.' : 'Dvoufázové ověření je vypnuté.'); renderTwofa(null, r.recovery); })
+      .catch((err) => { toast(err.message); busy(btn, false); });
+  }
+  if (kind === 'ticket' || kind === 'ticketMsg') return submitTicket(f, kind);
+  if (kind === 'tkReply') {
+    const btn = $('button[type=submit]', f);
+    const body = f.elements.body.value.trim();
+    if (!body) { toast('Napište odpověď.'); return; }
+    busy(btn, true, 'Odesílám…');
+    return api('POST', `/api/admin/tickets/${f.dataset.id}/reply`, { body, close: f.elements.close.checked })
+      .then((r) => { toast(r.sent ? 'Odpověď odeslaná e-mailem.' : 'Odpověď uložená, ale e-mail se nepodařilo odeslat. Zkontrolujte stav e-mailů.'); viewAdminTicket(f.dataset.id); })
       .catch((err) => { toast(err.message); busy(btn, false); });
   }
   if (kind === 'invSupplier') {
