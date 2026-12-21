@@ -58,7 +58,9 @@
     // Kam chodí upozornění na útratu AI a nepovedenou zálohu
     "ALERT_EMAIL": "kontakt@krafto.cz",
     // Adresa aplikace pro odkazy v e-mailech (ověření e-mailu, nové heslo, nabídka pro zákazníka)
-    "APP_URL": "https://krafto.cz"
+    "APP_URL": "https://krafto.cz",
+    // Cloudflare Turnstile (ochrana registrace). Veřejný klíč; tajný je jako Secret TURNSTILE_SECRET.
+    "TURNSTILE_SITEKEY": "0x4AAAAAAG6ZolkseknfhEgJ"
   },
 
   // 01:17 UTC noční záloha databáze do R2, 08:07 UTC (v Praze 9:07 v zimě) připomínky nabídek

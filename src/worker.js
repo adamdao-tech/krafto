@@ -469,7 +469,7 @@ route('POST', '/api/items', async ({ env, request, session }) => {
 });
 
 // Šablony oborů: seznam a vzorové položky ceníku (bez cen).
-route('GET', '/api/trades', async () => json({ trades: tradeList() }), { allowInactive: true });
+route('GET', '/api/trades', async () => json({ trades: tradeList() }), { auth: false });
 route('GET', '/api/trades/:key', async ({ params }) => {
   const k = tradeKey(params.key);
   if (!k) throw new HttpError(404, 'Obor nenalezen.');

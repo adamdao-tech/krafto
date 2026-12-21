@@ -36,7 +36,9 @@ async function api(method, path, body) {
   let res;
   try { res = await fetch(path, opt); } catch { throw new ApiError(0, 'Nejste připojeni k internetu.'); }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith('/api/auth/')) { S.me = null; showAuth(); throw new ApiError(401, data.error || 'Přihlaste se.'); }
+  // Odhlášení uprostřed práce vrátí na přihlášení. Když už přihlašovací obrazovka svítí, znovu ji nevykreslujeme
+  // (jinak by se formulář při každém dotazu bez přihlášení překreslil a nešlo by do něj psát).
+  if (res.status === 401 && !path.startsWith('/api/auth/')) { S.me = null; if (!S.authShown) showAuth(); throw new ApiError(401, data.error || 'Přihlaste se.'); }
   if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`);
   return data;
 }
@@ -78,6 +80,7 @@ async function router() {
     try { S.me = await api('GET', '/api/me'); }
     catch (e) { if (e.status === 401) return; return renderError(e); }
   }
+  S.authShown = false;
   document.body.classList.add('authed');
   $('#bar').hidden = false;
   loadNotice();
@@ -114,6 +117,7 @@ window.addEventListener('hashchange', async () => { await flushSave(); stopDicta
 
 // ---------- Přihlášení ----------
 function authShell(inner) {
+  S.authShown = true;
   document.body.classList.remove('authed');
   $('#bar').hidden = true;
   render(`<section class="auth">
@@ -179,6 +183,7 @@ async function mountTurnstile() {
 function showAuth(mode) {
   mode = mode || (location.hash.startsWith('#/registrace') ? 'register' : 'login');
   if (mode === 'forgot') return showForgot();
+  S.authShown = true;
   document.body.classList.remove('authed');
   $('#bar').hidden = true;
   const reg = mode === 'register';
