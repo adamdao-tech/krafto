@@ -5,7 +5,7 @@ import fontkit from '@pdf-lib/fontkit';
 import regularTtf from './fonts/Archivo-Regular.ttf';
 import boldTtf from './fonts/Archivo-Bold.ttf';
 import qrcode from 'qrcode-generator';
-import { ibanOf, vsOf, depositOf, spayd } from './docs.js';
+import { ibanOf, vsOf, depositOf, spayd, discountOf } from './docs.js';
 
 const A4 = [595.28, 841.89];
 const M = 48;                      // okraje
@@ -205,7 +205,7 @@ export async function docPdf(kind, q, c) {
   let ty = top - 14;
   const disc = Number(q.discount) || 0;
   const sumRows = [
-    ...(disc > 0 ? [['Součet položek', kc(q.subtotal)], [`Sleva ${clean(nf.format(q.discount_pct))} %`, `−${kc(disc)}`]] : []),
+    ...(disc > 0 ? [['Součet položek', kc(q.subtotal)], ...discountOf(q.lines, q.discount_kinds, q.discount_pct).rows.map((r) => [clean(r.label.replace(/[\d.]+ %$/, `${nf.format(r.pct)} %`)), `−${kc(r.amount)}`])] : []),
     ...(vatPayer ? [['Základ daně', kc((Number(q.subtotal) || 0) - disc)], [`DPH ${clean(nf.format(q.vat_rate))} %`, kc(q.vat)]] : []),
   ];
   if (sumRows.length) {

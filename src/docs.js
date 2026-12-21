@@ -30,3 +30,42 @@ export function spayd(iban, amount, vs, msg) {
   const clean = String(msg || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^0-9A-Za-z -]/g, '').slice(0, 60);
   return `SPD*1.0*ACC:${iban}*AM:${Number(amount).toFixed(2)}*CC:CZK${vs ? `*X-VS:${vs}` : ''}${clean ? `*MSG:${clean}` : ''}`;
 }
+
+// Slevy nabídky. Nejdřív sleva podle druhu (např. 10 % na materiál), potom sleva na celou nabídku
+// ze zbytku. Stejný výpočet je v public/app.js (discountOf) kvůli živému náhledu v editoru.
+export const DISCOUNT_KINDS = { prace: 'práci', material: 'materiál', doprava: 'dopravu', beton: 'beton' };
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const pctOf = (v) => Math.min(100, Math.max(0, r2(v)));
+
+export function parseDiscountKinds(v) {
+  let o = v;
+  if (typeof v === 'string') { try { o = JSON.parse(v); } catch { o = null; } }
+  const out = {};
+  if (o && typeof o === 'object') for (const k of Object.keys(DISCOUNT_KINDS)) { const p = pctOf(o[k]); if (p > 0) out[k] = p; }
+  return out;
+}
+
+export function discountOf(lines, kindsRaw, pctRaw) {
+  const kinds = parseDiscountKinds(kindsRaw);
+  const sums = {};
+  let subtotal = 0;
+  for (const l of lines || []) {
+    const v = (Number(l.qty) || 0) * (Number(l.unit_price) || 0);
+    subtotal += v;
+    const k = l.kind in DISCOUNT_KINDS ? l.kind : 'prace';
+    sums[k] = (sums[k] || 0) + v;
+  }
+  subtotal = r2(subtotal);
+  const rows = [];
+  let disc = 0;
+  for (const k of Object.keys(DISCOUNT_KINDS)) {
+    if (!kinds[k] || !sums[k]) continue;
+    const amount = r2(sums[k] * kinds[k] / 100);
+    if (amount > 0) { rows.push({ label: `Sleva na ${DISCOUNT_KINDS[k]} ${kinds[k]} %`, kind: k, pct: kinds[k], amount }); disc += amount; }
+  }
+  const pct = pctOf(pctRaw);
+  const overall = r2((subtotal - disc) * pct / 100);
+  if (overall > 0) { rows.push({ label: `Sleva ${pct} %`, kind: null, pct, amount: overall }); disc += overall; }
+  disc = r2(disc);
+  return { subtotal, kinds, pct, rows, discount: disc, base: r2(subtotal - disc) };
+}

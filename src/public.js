@@ -1,7 +1,7 @@
 // Veřejná stránka nabídky pro zákazníka (krafto.cz/n/<token>): náhled nabídky, PDF a tlačítko „Přijímám“.
 // Stránka nemá skripty, přijetí je obyčejný formulář. Zákazník vidí jen tuhle jednu nabídku.
 import qrcode from 'qrcode-generator';
-import { ibanOf, vsOf, depositOf, spayd } from './docs.js';
+import { ibanOf, vsOf, depositOf, spayd, discountOf } from './docs.js';
 import { kc, dateCz } from './pdf.js';
 import { escHtml as esc } from './mail.js';
 
@@ -45,7 +45,7 @@ export function quoteDocHtml(q, c) {
     <div class="doc-bottom">
       ${qrBox}
       <div class="doc-totals">
-        ${Number(q.discount) > 0 ? `<div>Součet položek: <b>${esc(kc(q.subtotal))}</b></div><div>Sleva ${nf.format(q.discount_pct)} %: <b>−${esc(kc(q.discount))}</b></div>` : ''}
+        ${Number(q.discount) > 0 ? `<div>Součet položek: <b>${esc(kc(q.subtotal))}</b></div>${discountOf(q.lines, q.discount_kinds, q.discount_pct).rows.map((r) => `<div>${esc(r.label.replace(/[\d.]+ %$/, `${nf.format(r.pct)} %`))}: <b>−${esc(kc(r.amount))}</b></div>`).join('')}` : ''}
         ${vatPayer ? `<div>Základ daně: <b>${esc(kc((Number(q.subtotal) || 0) - (Number(q.discount) || 0)))}</b></div><div>DPH ${nf.format(q.vat_rate)} %: <b>${esc(kc(q.vat))}</b></div>` : ''}
         <div class="big">Cena celkem: <b>${esc(kc(total))}</b></div>
         ${dep ? `<div>Záloha ${nf.format(dep.pct)} %: <b>${esc(kc(dep.amount))}</b></div><div class="muted">Doplatek: <b>${esc(kc(total - dep.amount))}</b></div>` : ''}

@@ -357,8 +357,11 @@ async function viewQuote(id) {
       <div id="lines"></div>
       <div class="lines-foot">
         <button type="button" data-act="addCustom">+ Přidat vlastní položku</button>
-        <label class="discount">Sleva na celou nabídku<span class="pct"><input data-q="discount_pct" value="${toNum(qq.discount_pct) ? esc(nf.format(qq.discount_pct)) : ''}" inputmode="decimal" placeholder="0" aria-label="Sleva v procentech">%</span>
-          <span class="muted small" id="discountAmt"></span></label>
+        <div class="discount">
+          <div class="discount-title">Sleva</div>
+          <div class="discount-fields" id="discountFields"></div>
+          <span class="muted small" id="discountAmt"></span>
+        </div>
       </div>
     </section>
 
@@ -413,18 +416,69 @@ function quoteTotals() {
   const q = S.quote;
   const company = S.companies.find((c) => c.id === q.company_id);
   const vatPayer = company ? !!company.vat_payer : false;
-  const subtotal = r2(q.lines.reduce((s, l) => s + toNum(l.qty) * toNum(l.unit_price), 0));
-  // Sleva na celou nabídku (stejně jako PUT /api/quotes/:id na serveru): DPH až ze základu po slevě.
-  const pct = Math.min(100, Math.max(0, toNum(q.discount_pct)));
-  const discount = r2(subtotal * pct / 100);
-  const vat = vatPayer ? r2((subtotal - discount) * toNum(q.vat_rate) / 100) : 0;
-  return { vatPayer, subtotal, pct, discount, base: r2(subtotal - discount), vat, total: r2(subtotal - discount + vat), rate: q.vat_rate, company };
+  // Slevy stejně jako discountOf v src/docs.js na serveru: nejdřív podle druhu, pak na celou nabídku; DPH až ze základu po slevě.
+  const d = discountOf(q.lines, q.discount_kinds, q.discount_pct);
+  const vat = vatPayer ? r2(d.base * toNum(q.vat_rate) / 100) : 0;
+  return { vatPayer, subtotal: d.subtotal, pct: d.pct, rows: d.rows, discount: d.discount, base: d.base, vat, total: r2(d.base + vat), rate: q.vat_rate, company };
+}
+
+const DISCOUNT_KINDS = { prace: 'práci', material: 'materiál', doprava: 'dopravu', beton: 'beton' };
+const DISCOUNT_KIND_LABEL = { prace: 'Práce', material: 'Materiál', doprava: 'Doprava', beton: 'Beton' };
+const pct100 = (v) => Math.min(100, Math.max(0, r2(toNum(v))));
+function discountKinds(v) {
+  let o = v;
+  if (typeof v === 'string') { try { o = JSON.parse(v); } catch { o = null; } }
+  const out = {};
+  if (o && typeof o === 'object') for (const k of Object.keys(DISCOUNT_KINDS)) { const p = pct100(o[k]); if (p > 0) out[k] = p; }
+  return out;
+}
+function discountOf(lines, kindsRaw, pctRaw) {
+  const kinds = discountKinds(kindsRaw);
+  const sums = {};
+  let subtotal = 0;
+  for (const l of lines || []) {
+    const v = toNum(l.qty) * toNum(l.unit_price);
+    subtotal += v;
+    const k = l.kind in DISCOUNT_KINDS ? l.kind : 'prace';
+    sums[k] = (sums[k] || 0) + v;
+  }
+  subtotal = r2(subtotal);
+  const rows = [];
+  let disc = 0;
+  for (const k of Object.keys(DISCOUNT_KINDS)) {
+    if (!kinds[k] || !sums[k]) continue;
+    const amount = r2(sums[k] * kinds[k] / 100);
+    if (amount > 0) { rows.push({ label: `Sleva na ${DISCOUNT_KINDS[k]} ${nf.format(kinds[k])} %`, kind: k, amount }); disc += amount; }
+  }
+  const pct = pct100(pctRaw);
+  const overall = r2((subtotal - disc) * pct / 100);
+  if (overall > 0) { rows.push({ label: `Sleva ${nf.format(pct)} %`, kind: null, amount: overall }); disc += overall; }
+  disc = r2(disc);
+  return { subtotal, kinds, pct, rows, discount: disc, base: r2(subtotal - disc) };
+}
+
+// Políčka slev pod položkami: druhy, které v nabídce jsou (nebo už mají slevu), a celá nabídka.
+// Překresluje se jen při změně sady druhů, aby psaní do políčka neztratilo kurzor.
+function renderDiscountFields() {
+  const box = $('#discountFields');
+  if (!box || !S.quote) return;
+  const kinds = discountKinds(S.quote.discount_kinds);
+  const present = new Set(S.quote.lines.map((l) => (l.kind in DISCOUNT_KINDS ? l.kind : 'prace')));
+  const show = Object.keys(DISCOUNT_KINDS).filter((k) => present.has(k) || kinds[k]);
+  const key = (show.length > 1 ? show : []).join(',');
+  if (box.dataset.key === key && box.childElementCount) return;
+  box.dataset.key = key;
+  const field = (label, attr, val, aria) => `<label>${label}<span class="pct"><input ${attr} value="${val ? esc(nf.format(val)) : ''}" inputmode="decimal" placeholder="0" aria-label="${aria}">%</span></label>`;
+  // S jediným druhem položek by sleva na druh dělala totéž co sleva na celou nabídku.
+  box.innerHTML = (show.length > 1 ? show.map((k) => field(DISCOUNT_KIND_LABEL[k], `data-dk="${k}"`, kinds[k], `Sleva na ${DISCOUNT_KINDS[k]} v procentech`)).join('') : '')
+    + field('Celá nabídka', 'data-q="discount_pct"', toNum(S.quote.discount_pct), 'Sleva na celou nabídku v procentech');
 }
 
 function updateTotals() {
   if (!S.quote || !$('#grand')) return;
   const t = quoteTotals();
-  $('#parts').innerHTML = (t.discount > 0 ? `<span>Sleva ${nf.format(t.pct)} % −${kc(t.discount)}</span>` : '') + (t.vatPayer
+  renderDiscountFields();
+  $('#parts').innerHTML = (t.discount > 0 ? `<span>Sleva −${kc(t.discount)}</span>` : '') + (t.vatPayer
     ? `<span>Bez DPH ${kc(t.base)}</span><span>DPH ${nf.format(t.rate)} % ${kc(t.vat)}</span>`
     : '<span>Neplátce DPH</span>');
   const dl = $('#discountAmt'); if (dl) dl.textContent = t.discount > 0 ? `−${kc(t.discount)} z ${kc(t.subtotal)}` : '';
@@ -435,10 +489,11 @@ function renderLines() {
   const lines = S.quote.lines;
   $('#lines').innerHTML = lines.length ? `
     <div class="table-wrap"><table class="lines">
-      <thead><tr><th>Položka</th><th class="right">Množství</th><th>Jedn.</th><th class="right">Cena/jedn.</th><th class="right">Celkem</th><th></th></tr></thead>
+      <thead><tr><th>Položka</th><th>Druh</th><th class="right">Množství</th><th>Jedn.</th><th class="right">Cena/jedn.</th><th class="right">Celkem</th><th></th></tr></thead>
       <tbody>${lines.map((l, i) => `
         <tr data-i="${i}" class="${toNum(l.unit_price) > 0 ? '' : 'zero'}">
           <td class="name"><input data-l="name" value="${esc(l.name)}" placeholder="Název položky" aria-label="Název položky"></td>
+          <td class="kind"><select data-l="kind" aria-label="Druh položky">${Object.keys(DISCOUNT_KIND_LABEL).map((k) => `<option value="${k}"${(l.kind in DISCOUNT_KIND_LABEL ? l.kind : 'prace') === k ? ' selected' : ''}>${DISCOUNT_KIND_LABEL[k]}</option>`).join('')}</select></td>
           <td class="qty"><input data-l="qty" value="${esc(nf.format(l.qty))}" inputmode="decimal" placeholder="Množství" aria-label="Množství"></td>
           <td class="unit"><input data-l="unit" value="${esc(l.unit)}" placeholder="Jedn." aria-label="Jednotka"></td>
           <td class="price"><input data-l="unit_price" value="${esc(nf.format(l.unit_price))}" inputmode="decimal" placeholder="Cena/jedn." aria-label="Cena za jednotku bez DPH"></td>
@@ -476,7 +531,7 @@ function addLine(line) {
 }
 
 // ---------- Ukládání nabídky ----------
-const QUOTE_FIELDS = ['discount_pct', 'company_id', 'status', 'title', 'customer_name', 'customer_address', 'customer_email', 'customer_phone', 'customer_ico', 'valid_until', 'note', 'payment_terms', 'extra_work', 'invoice_issued', 'invoice_duzp', 'invoice_due'];
+const QUOTE_FIELDS = ['discount_pct', 'discount_kinds', 'company_id', 'status', 'title', 'customer_name', 'customer_address', 'customer_email', 'customer_phone', 'customer_ico', 'valid_until', 'note', 'payment_terms', 'extra_work', 'invoice_issued', 'invoice_duzp', 'invoice_due'];
 
 function setSaved(text) { const el = $('#saved'); if (el) el.textContent = text; }
 
@@ -745,7 +800,7 @@ function docHtml(kind) {
     <div class="doc-bottom">
       ${qrBox}
       <div class="doc-totals">
-        ${t.discount > 0 ? `<div>Součet položek: <b>${kc(t.subtotal)}</b></div><div>Sleva ${nf.format(t.pct)} %: <b>−${kc(t.discount)}</b></div>` : ''}
+        ${t.discount > 0 ? `<div>Součet položek: <b>${kc(t.subtotal)}</b></div>${t.rows.map((r) => `<div>${esc(r.label)}: <b>−${kc(r.amount)}</b></div>`).join('')}` : ''}
         ${t.vatPayer ? `<div>Základ daně: <b>${kc(t.base)}</b></div><div>DPH ${nf.format(t.rate)} %: <b>${kc(t.vat)}</b></div>` : ''}
         <div class="big">${inv ? 'K úhradě' : 'Cena celkem'}: <b>${kc(t.total)}</b></div>
         ${dep ? `<div>Záloha ${nf.format(dep.pct)} %: <b>${kc(dep.amount)}</b></div><div class="muted">Doplatek: <b>${kc(t.total - dep.amount)}</b></div>` : ''}
@@ -2135,6 +2190,13 @@ document.addEventListener('input', (e) => {
     if (el.dataset.q === 'company_id' || el.dataset.q === 'discount_pct') updateTotals();
     scheduleSave();
     if (S.docView === 'invoice' && el.dataset.q.startsWith('invoice_') && $('.paper')) $('.paper').innerHTML = docHtml('invoice');
+  } else if (el.dataset.dk && S.quote) {
+    const kinds = discountKinds(S.quote.discount_kinds);
+    const p = pct100(el.value);
+    if (p > 0) kinds[el.dataset.dk] = p; else delete kinds[el.dataset.dk];
+    S.quote.discount_kinds = kinds;
+    updateTotals();
+    scheduleSave();
   } else if (el.dataset.l && S.quote) {
     const tr = el.closest('tr');
     const line = S.quote.lines[Number(tr.dataset.i)];

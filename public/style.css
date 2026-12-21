@@ -232,6 +232,7 @@ td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: mid
 td input, td select { min-height: 42px; }
 td.qty input { width: 90px; text-align: right; }
 td.unit input { width: 70px; }
+table.lines td.kind select { width: 112px; }
 td.price input { width: 120px; text-align: right; }
 td.total { text-align: right; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; border-bottom: 1px solid var(--line-strong); }
@@ -239,7 +240,8 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
 /* Řádky nabídky na mobilu jako bloky místo tabulky */
 @media (max-width: 720px) {
   table.lines thead { display: none; }
-  table.lines tr { display: grid; grid-template-columns: 1fr 1fr auto; grid-template-areas: "name name name" "qty unit del" "price total total"; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  table.lines tr { display: grid; grid-template-columns: 1fr 1fr auto; grid-template-areas: "name name name" "qty unit del" "kind price total"; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  table.lines td.kind { grid-area: kind; } table.lines td.kind select { width: 100%; }
   table.lines td { border: 0; padding: 0; }
   table.lines td.name { grid-area: name; }
   table.lines td.qty { grid-area: qty; }
@@ -598,7 +600,13 @@ table.items tr.kindhead { display: block; } table.items tr.kindhead td { display
 
 /* Pod položkami nabídky: vlastní položka a sleva */
 .lines-foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-.lines-foot .discount { flex-direction: column; align-items: flex-end; text-align: right; }
+.lines-foot .discount { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; text-align: right; }
 .lines-foot .pct { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: var(--ink); }
 .lines-foot .pct input { width: 90px; text-align: right; }
 @media (max-width: 720px) { .lines-foot .discount { align-items: flex-start; text-align: left; } .lines-foot > button { width: 100%; } }
+
+.lines-foot .discount-title { font-weight: 700; }
+.lines-foot .discount-fields { display: flex; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.lines-foot .discount-fields label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
+.lines-foot .discount-fields .pct input { width: 72px; }
+@media (max-width: 720px) { .lines-foot .discount-fields { justify-content: flex-start; } }

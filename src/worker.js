@@ -12,7 +12,7 @@ import {
 } from './auth.js';
 import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz } from './pdf.js';
-import { czIban } from './docs.js';
+import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, isPack, productName, planKey, effectivePlan, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
@@ -678,8 +678,10 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   const vatRate = num(q.vat_rate);
   const subtotal = round2(lines.reduce((s, l) => s + l.qty * l.unit_price, 0));
   // Sleva na celou nabídku: procento zadá řemeslník, částku a součty počítá kód. DPH až ze základu po slevě.
-  const discountPct = Math.min(100, Math.max(0, round2(num(b.discount_pct))));
-  const discount = round2(subtotal * discountPct / 100);
+  const disc = discountOf(lines, b.discount_kinds, b.discount_pct);
+  const discountPct = disc.pct;
+  const discountKinds = Object.keys(disc.kinds).length ? JSON.stringify(disc.kinds) : null;
+  const discount = disc.discount;
   const vat = vatPayer ? round2((subtotal - discount) * vatRate / 100) : 0;
   const total = round2(subtotal - discount + vat);
   // Vystavená faktura je účetní doklad: částky, dodavatel a odběratel se už nesmí měnit.
@@ -698,12 +700,12 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
               customer_phone = ?9, customer_ico = ?10, valid_until = ?11, note = ?12, vat_payer = ?13,
               subtotal = ?14, vat = ?15, total = ?16, updated = ?17, payment_terms = ?18, extra_work = ?19,
               invoice_issued = COALESCE(?20, invoice_issued), invoice_duzp = COALESCE(?21, invoice_duzp), invoice_due = COALESCE(?22, invoice_due),
-              discount_pct = ?23, discount = ?24
+              discount_pct = ?23, discount = ?24, discount_kinds = ?25
         WHERE id = ?1 AND tenant_id = ?2`
     ).bind(params.id, tenantId, company ? company.id : null, status, text.title, text.customer_name, text.customer_address,
       text.customer_email, text.customer_phone, text.customer_ico, text.valid_until, text.note, vatPayer,
       subtotal, vat, total, now(), text.payment_terms, text.extra_work,
-      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due), discountPct, discount),
+      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due), discountPct, discount, discountKinds),
     env.DB.prepare('DELETE FROM quote_lines WHERE tenant_id = ?1 AND quote_id = ?2').bind(tenantId, params.id),
     ...lines.map((l) => env.DB.prepare(
       'INSERT INTO quote_lines (id, tenant_id, quote_id, position, item_id, kind, name, unit, qty, unit_price) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)'
@@ -711,7 +713,7 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   ];
   await env.DB.batch(stmts);
   const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
-  return json({ subtotal, discount, discount_pct: discountPct, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by });
+  return json({ subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by });
 });
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
