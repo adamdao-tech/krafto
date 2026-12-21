@@ -573,3 +573,13 @@ table.lines tr.zero td.price input { border-color: var(--danger); background: co
 .zero-note { margin: 10px 0 0; padding: 10px 12px; border-left: 4px solid var(--danger); background: var(--surface); color: var(--ink); }
 .imp-replace { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
 .imp-replace select { width: auto; min-height: 40px; }
+
+/* Ceník rozdělený podle druhu: práce, materiál, doprava, beton */
+.kind-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.kind-tabs button { min-height: 40px; border-radius: 999px; padding: 0 14px; border-color: var(--line-strong); font-weight: 600; }
+.kind-tabs button span { color: var(--muted); font-weight: 500; margin-left: 4px; }
+.kind-tabs button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.kind-tabs button[aria-pressed="true"] span { color: inherit; opacity: .75; }
+tr.kindhead td { padding: 18px 4px 6px; font-size: 18px; font-weight: 800; border-bottom: 2px solid var(--ink); font-variation-settings: "wdth" 118; }
+table.items tr.kindhead { display: block; } table.items tr.kindhead td { display: block; }
+@media (min-width: 721px) { table.items tr.kindhead { display: table-row; } table.items tr.kindhead td { display: table-cell; } }

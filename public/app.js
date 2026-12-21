@@ -17,7 +17,14 @@ const searchWords = (q) => fold(q).split(/\s+/).filter(Boolean).map((w) => (w.le
 const dateCz = (v) => { if (!v) return ''; const d = new Date(typeof v === 'number' ? v : v + 'T12:00:00'); return d.toLocaleDateString('cs-CZ'); };
 
 const STATUS = { koncept: 'Koncept', odeslana: 'Odeslaná', prijata: 'Přijatá', zamitnuta: 'Zamítnutá', fakturovana: 'Fakturovaná' };
-const KIND = { prace: 'Práce', material: 'Materiál' };
+const KIND = { prace: 'Práce', material: 'Materiál', doprava: 'Doprava', beton: 'Beton' };
+// Výchozí přirážka podle druhu (stejně jako kindMarkup v src/worker.js): doprava a beton bez vlastní přebírají práci a materiál.
+function kindMarkup(kind, st) {
+  if (kind === 'material') return toNum(st.markupMaterial);
+  if (kind === 'beton') return st.markupConcrete == null ? toNum(st.markupMaterial) : toNum(st.markupConcrete);
+  if (kind === 'doprava') return st.markupTransport == null ? toNum(st.markupWork) : toNum(st.markupTransport);
+  return toNum(st.markupWork);
+}
 
 const S = {
   me: null, items: [], companies: [], quotes: [], quote: null,
@@ -62,7 +69,7 @@ function busy(btn, on, label) {
 const settings = () => (S.me && S.me.tenant.settings) || {};
 function sellPrice(item) {
   const st = settings();
-  const mk = item.markup != null && item.markup !== '' ? toNum(item.markup) : item.kind === 'material' ? st.markupMaterial : st.markupWork;
+  const mk = item.markup != null && item.markup !== '' ? toNum(item.markup) : kindMarkup(item.kind, st);
   return r2(toNum(item.price) * (1 + toNum(mk) / 100));
 }
 
@@ -845,7 +852,7 @@ async function viewItems() {
   const st = settings();
   render(`
     <div class="head">
-      <div><h1>Ceník</h1><p class="muted">Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: práce +${nf.format(st.markupWork)} %, materiál +${nf.format(st.markupMaterial)} % (změníte v <a href="#/nastaveni">Nastavení</a>).</p></div>
+      <div><h1>Ceník</h1><p class="muted">Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([k, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(k, st))} %`).join(', ')} (změníte v <a href="#/nastaveni">Nastavení</a>).</p></div>
       <button class="primary" data-act="toggleImport">Nahrát ceník</button>
     </div>
     <section class="section" id="import" ${S.imp.open || !S.items.length ? '' : 'hidden'}></section>
@@ -861,7 +868,7 @@ async function viewItems() {
         <label class="wide">Název<input name="name" required></label>
         <label>Kategorie<input name="category" list="cats" placeholder="např. Montáž"></label>
         <label>Jednotka<input name="unit" value="ks"></label>
-        <label>Druh<select name="kind"><option value="prace">Práce</option><option value="material">Materiál</option></select></label>
+        <label>Druh<select name="kind">${Object.entries(KIND).map(([k, v]) => `<option value="${k}" ${S.itemKind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label>Cena bez přirážky (Kč)<input name="price" inputmode="decimal" required></label>
         <div class="row"><button type="submit">Přidat do ceníku</button></div>
       </form>
@@ -869,6 +876,7 @@ async function viewItems() {
     </section>
     <section class="section">
       <div class="section-head"><h2>Položky (${S.items.length})</h2></div>
+      <div class="kind-tabs" role="group" aria-label="Druh položek" id="kindTabs">${kindTabs()}</div>
       <input id="itemFilter" placeholder="Hledat v ceníku…" value="${esc(S.itemFilter)}" aria-label="Hledat v ceníku">
       <div id="itemsTable"></div>
     </section>
@@ -878,18 +886,32 @@ async function viewItems() {
   refreshSetup('cenik');
 }
 
+// Ceník rozdělený na práci, materiál, dopravu a beton: záložky s počty a skupiny podle druhu.
+function kindTabs() {
+  const n = (k) => S.items.filter((i) => (k ? i.kind === k : true)).length;
+  return [['', 'Vše'], ...Object.entries(KIND)].map(([k, v]) =>
+    `<button type="button" data-act="itemKind" data-kind="${k}" aria-pressed="${(S.itemKind || '') === k}">${v} <span>${n(k)}</span></button>`).join('');
+}
+
 function renderItemsTable() {
   const words = searchWords(S.itemFilter);
-  const list = S.items.filter((i) => { const t = fold(`${i.name} ${i.category}`); return words.every((w) => t.includes(w)); });
+  const order = Object.keys(KIND);
+  const list = S.items
+    .filter((i) => !S.itemKind || i.kind === S.itemKind)
+    .filter((i) => { const t = fold(`${i.name} ${i.category}`); return words.every((w) => t.includes(w)); })
+    .sort((a, b) => (order.indexOf(a.kind) - order.indexOf(b.kind)) || String(a.category).localeCompare(String(b.category), 'cs') || String(a.name).localeCompare(String(b.name), 'cs'));
   if (!S.items.length) {
     const tk = settings().tradeKey;
     $('#itemsTable').innerHTML = `<p class="muted">Ceník je prázdný. Nahrajte ho z dokumentu nebo přidejte položky ručně.</p>
       ${tk ? '<p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p><p class="muted small">Vloží typické položky bez cen. Ceny pak doplníte sami.</p>' : '<p class="muted small">Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>'}`;
     return;
   }
-  let cat = null;
+  let cat = null, kind = null;
   const rows = list.map((i) => {
-    const head = i.category !== cat ? `<tr class="cat"><td colspan="7">${esc(i.category || 'Bez kategorie')}</td></tr>` : '';
+    let head = '';
+    if (!S.itemKind && i.kind !== kind) { head += `<tr class="kindhead"><td colspan="7">${KIND[i.kind] || 'Ostatní'}</td></tr>`; cat = null; }
+    kind = i.kind;
+    if (i.category !== cat) head += `<tr class="cat"><td colspan="7">${esc(i.category || 'Bez kategorie')}</td></tr>`;
     cat = i.category;
     return head + `<tr data-item="${esc(i.id)}">
       <td class="name"><input data-f="name" value="${esc(i.name)}" aria-label="Název"></td>
@@ -918,6 +940,7 @@ async function saveItemRow(tr) {
   $('[data-sell]', tr).textContent = kc(item.final_price);
   try { await api('PUT', `/api/items/${id}`, item); } catch (e) { toast(e.message); }
   if (S.setup && S.setup.itemsNoPrice > 0) refreshSetup('cenik');
+  const tabs = $('#kindTabs'); if (tabs) tabs.innerHTML = kindTabs();
 }
 
 function renderImport() {
@@ -1150,6 +1173,8 @@ function viewSettings() {
         <label>Obor vlastními slovy<input name="trade" value="${esc(st.trade)}" placeholder="např. ploty a brány"></label>
         <label>Přirážka na práci (%)<input name="markupWork" value="${esc(nf.format(st.markupWork))}" inputmode="decimal"></label>
         <label>Přirážka na materiál (%)<input name="markupMaterial" value="${esc(nf.format(st.markupMaterial))}" inputmode="decimal"></label>
+        <label>Přirážka na dopravu (%)<input name="markupTransport" value="${st.markupTransport == null ? '' : esc(nf.format(st.markupTransport))}" inputmode="decimal" placeholder="jako práce (${esc(nf.format(st.markupWork))} %)"></label>
+        <label>Přirážka na beton (%)<input name="markupConcrete" value="${st.markupConcrete == null ? '' : esc(nf.format(st.markupConcrete))}" inputmode="decimal" placeholder="jako materiál (${esc(nf.format(st.markupMaterial))} %)"></label>
         <label>Sazba DPH (%)<input name="vatRate" value="${esc(nf.format(st.vatRate))}" inputmode="decimal"></label>
         <label>Platnost nabídky (dní)<input name="quoteValidDays" value="${esc(st.quoteValidDays)}" inputmode="numeric"></label>
         <label class="wide">Výchozí platební podmínky<textarea name="quotePayment" rows="2">${esc(st.quotePayment)}</textarea></label>
@@ -1860,6 +1885,7 @@ const actions = {
   sendSelf: (el) => sendQuote(el.closest('form'), true),
   closeDlg: (el) => el.closest('dialog').close(),
   orderPack: (el) => orderPack(el),
+  itemKind: (el) => { S.itemKind = el.dataset.kind || ''; $('#kindTabs').innerHTML = kindTabs(); renderItemsTable(); },
   delSource: async (el) => {
     const x = S.sources.find((y) => y.id === el.dataset.id);
     if (!x || !confirm(`Smazat ceník „${x.name}“ a všech jeho ${x.items} položek? Hotové nabídky zůstanou beze změny.`)) return;

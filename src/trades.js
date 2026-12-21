@@ -7,8 +7,8 @@ export const TRADES = {
     hint: 'U plotu hlídej délku a výšku, typ výplně (3D panel, pletivo, dřevo, plaňky), počet branek a bran, rohy a konce (vzpěry), podhrabové desky, betonování sloupků a svažitý terén.',
     items: [
       P('Materiál', 'Plotový panel 3D', 'ks', 'material'), P('Materiál', 'Sloupek plotový', 'ks', 'material'), P('Materiál', 'Podhrabová deska', 'ks', 'material'),
-      P('Materiál', 'Držák podhrabové desky', 'ks', 'material'), P('Materiál', 'Branka jednokřídlá', 'ks', 'material'), P('Materiál', 'Beton do patek', 'pytel', 'material'),
-      P('Práce', 'Montáž plotu', 'm'), P('Práce', 'Výkop a betonáž patky', 'ks'), P('Práce', 'Montáž branky', 'ks'), P('Práce', 'Doprava', 'km'),
+      P('Materiál', 'Držák podhrabové desky', 'ks', 'material'), P('Materiál', 'Branka jednokřídlá', 'ks', 'material'), P('Beton', 'Beton do patek', 'pytel', 'beton'),
+      P('Práce', 'Montáž plotu', 'm'), P('Práce', 'Výkop a betonáž patky', 'ks'), P('Práce', 'Montáž branky', 'ks'), P('Doprava', 'Doprava', 'km', 'doprava'),
     ],
   },
   elektro: {

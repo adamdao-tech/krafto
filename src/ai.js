@@ -157,7 +157,7 @@ const PRICELIST_TOOL = {
           type: 'object',
           properties: {
             c: { type: 'string', description: 'Kategorie / oddíl ceníku, česky, krátce.' },
-            k: { type: 'string', enum: ['prace', 'material'], description: 'prace = služba/montáž, material = zboží/materiál.' },
+            k: { type: 'string', enum: ['prace', 'material', 'doprava', 'beton'], description: 'prace = služba/montáž, material = zboží/materiál, doprava = doprava a přesuny (km, paušál), beton = beton a betonové směsi (pytle, m³).' },
             rows: {
               type: 'array',
               items: {

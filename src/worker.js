@@ -30,6 +30,8 @@ const DEFAULT_SETTINGS = {
   settingsSaved: false, // řemeslník aspoň jednou uložil Nastavení (krok průvodce nastavením účtu)
   markupWork: 30,       // výchozí přirážka na práci v %
   markupMaterial: 30,   // výchozí přirážka na materiál v %
+  markupTransport: null, // přirážka na dopravu v %, null = stejná jako na práci
+  markupConcrete: null,  // přirážka na beton v %, null = stejná jako na materiál
   vatRate: 21,
   quoteValidDays: 30,
   quoteNote: '',
@@ -55,8 +57,16 @@ async function getSettings(env, tenantId) {
   };
 }
 
+// Výchozí přirážka podle druhu položky. Doprava a beton bez vlastní přirážky přebírají práci a materiál.
+function kindMarkup(kind, s) {
+  if (kind === 'material') return s.markupMaterial;
+  if (kind === 'beton') return s.markupConcrete ?? s.markupMaterial;
+  if (kind === 'doprava') return s.markupTransport ?? s.markupWork;
+  return s.markupWork;
+}
+
 function finalPrice(item, settings) {
-  const mk = item.markup != null ? item.markup : item.kind === 'material' ? settings.markupMaterial : settings.markupWork;
+  const mk = item.markup != null ? item.markup : kindMarkup(item.kind, settings);
   return round2(num(item.price) * (1 + num(mk) / 100));
 }
 
@@ -332,6 +342,8 @@ route('PUT', '/api/settings', async ({ env, request, session }) => {
     trade: str(b.trade ?? settings.trade, 120),
     markupWork: Math.max(0, num(b.markupWork ?? settings.markupWork)),
     markupMaterial: Math.max(0, num(b.markupMaterial ?? settings.markupMaterial)),
+    markupTransport: b.markupTransport === undefined ? settings.markupTransport ?? null : b.markupTransport === null || String(b.markupTransport).trim() === '' ? null : Math.max(0, num(b.markupTransport)),
+    markupConcrete: b.markupConcrete === undefined ? settings.markupConcrete ?? null : b.markupConcrete === null || String(b.markupConcrete).trim() === '' ? null : Math.max(0, num(b.markupConcrete)),
     vatRate: Math.max(0, num(b.vatRate ?? settings.vatRate)),
     quoteValidDays: Math.max(1, Math.round(num(b.quoteValidDays ?? settings.quoteValidDays))),
     quoteNote: str(b.quoteNote ?? settings.quoteNote, 2000),
@@ -459,7 +471,7 @@ route('GET', '/api/ares/:ico', async ({ params }) => {
 
 // ---------- Ceník ----------
 
-const KINDS = ['prace', 'material'];
+const KINDS = ['prace', 'material', 'doprava', 'beton'];
 
 function itemFromBody(b) {
   const name = str(b.name, 300);
