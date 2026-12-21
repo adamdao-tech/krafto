@@ -6,8 +6,9 @@ Bezpečnostní testy běží proti lokálnímu `wrangler dev` a náhradnímu Cla
 cp wrangler.test.jsonc wrangler.mock.jsonc   # nebo použijte připravený wrangler.mock.jsonc (viz níže)
 python3 tests/mock_claude.py &
 npx wrangler d1 migrations apply krafto-db --local -c wrangler.mock.jsonc
-npx wrangler dev -c wrangler.mock.jsonc --port 8787 --ip 127.0.0.1 &
+npx wrangler dev -c wrangler.mock.jsonc --port 8787 --ip 127.0.0.1 --test-scheduled &
 python3 tests/security_test.py
+python3 tests/features_test.py   # balíčky AI, upozornění na útratu, dvoufázové ověření, zálohy a jejich obnova
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a s těmito hodnotami ve `vars`:

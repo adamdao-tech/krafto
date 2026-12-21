@@ -73,12 +73,13 @@ export async function getSession(env, request) {
       WHERE s.id = ?1`
   ).bind(await sha256(token)).first();
   if (!row) return null;
+  const sessionId = await sha256(token);
   if (row.expires < now()) {
     await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(await sha256(token)).run();
     return null;
   }
   return {
-    userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name,
+    sessionId, userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name,
     status: row.status || 'active', isAdmin: isAdminEmail(env, row.email),
   };
 }
