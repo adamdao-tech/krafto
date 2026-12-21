@@ -483,12 +483,17 @@ route('GET', '/api/items', async ({ env, session }) => {
     `SELECT source_id AS id, MAX(source_name) AS name, COUNT(*) AS items, MIN(created) AS created
        FROM price_items WHERE tenant_id = ?1 AND source_id IS NOT NULL GROUP BY source_id ORDER BY created DESC`
   ).bind(session.tenantId).all();
-  return json({ items: results.map((i) => ({ ...i, final_price: finalPrice(i, settings) })), sources: src.results });
+  // Položky bez souboru (ručně přidané a importy z doby před evidencí souborů) jako jeden řádek, ať jdou smazat najednou.
+  const loose = results.filter((i) => !i.source_id).length;
+  const sources = loose ? [...src.results, { id: '_none', name: 'Bez souboru (ručně přidané a starší importy)', items: loose, created: null }] : src.results;
+  return json({ items: results.map((i) => ({ ...i, final_price: finalPrice(i, settings) })), sources });
 });
 
 // Smazání celého ceníku nahraného z jednoho souboru (hotové nabídky zůstanou beze změny, mají vlastní kopii položek).
 route('DELETE', '/api/items/source/:id', async ({ env, session, params }) => {
-  const res = await env.DB.prepare('DELETE FROM price_items WHERE tenant_id = ?1 AND source_id = ?2').bind(session.tenantId, str(params.id, 60)).run();
+  const res = params.id === '_none'
+    ? await env.DB.prepare('DELETE FROM price_items WHERE tenant_id = ?1 AND source_id IS NULL').bind(session.tenantId).run()
+    : await env.DB.prepare('DELETE FROM price_items WHERE tenant_id = ?1 AND source_id = ?2').bind(session.tenantId, str(params.id, 60)).run();
   if (!res.meta.changes) throw new HttpError(404, 'Ceník nenalezen.');
   return json({ deleted: res.meta.changes });
 });
@@ -519,8 +524,9 @@ route('POST', '/api/items/bulk', async ({ env, request, session }) => {
   // dodavatele, který se nahradí novou verzí (smaže se jen u tohoto účtu).
   const sourceName = str(b.source, 200);
   const replace = str(b.replace, 60);
+  const srcWhere = replace === '_none' ? 'source_id IS NULL' : 'source_id = ?2';
   const removed = replace
-    ? (await env.DB.prepare('SELECT COUNT(*) AS n FROM price_items WHERE tenant_id = ?1 AND source_id = ?2').bind(session.tenantId, replace).first()).n
+    ? (await env.DB.prepare(`SELECT COUNT(*) AS n FROM price_items WHERE tenant_id = ?1 AND ${srcWhere}`).bind(session.tenantId, ...(replace === '_none' ? [] : [replace])).first()).n
     : 0;
   const existing = await env.DB.prepare('SELECT COUNT(*) AS n FROM price_items WHERE tenant_id = ?1').bind(session.tenantId).first();
   if (existing.n - removed + list.length > 10000) throw new HttpError(400, 'Ceník může mít max. 10 000 položek.');
@@ -532,7 +538,7 @@ route('POST', '/api/items/bulk', async ({ env, request, session }) => {
       'INSERT INTO price_items (id, tenant_id, category, name, unit, price, kind, markup, created, updated, source_id, source_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)'
     ).bind(uid(), session.tenantId, i.category, i.name, i.unit, i.price, i.kind, i.markup, t, sourceId, sourceId ? sourceName : null);
   });
-  if (replace) stmts.unshift(env.DB.prepare('DELETE FROM price_items WHERE tenant_id = ?1 AND source_id = ?2').bind(session.tenantId, replace));
+  if (replace) stmts.unshift(env.DB.prepare(`DELETE FROM price_items WHERE tenant_id = ?1 AND ${srcWhere}`).bind(session.tenantId, ...(replace === '_none' ? [] : [replace])));
   // Náhrada musí proběhnout celá, nebo vůbec (jeden batch je transakce); větší importy po dávkách.
   if (stmts.length <= 1000) await env.DB.batch(stmts);
   else for (let k = 0; k < stmts.length; k += 500) await env.DB.batch(stmts.slice(k, k + 500));

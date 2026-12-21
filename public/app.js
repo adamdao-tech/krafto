@@ -849,10 +849,10 @@ async function viewItems() {
       <button class="primary" data-act="toggleImport">Nahrát ceník</button>
     </div>
     <section class="section" id="import" ${S.imp.open || !S.items.length ? '' : 'hidden'}></section>
-    ${S.sources.length ? `<section class="section">
+    ${S.sources.some((x) => x.id !== '_none') || S.sources.some((x) => x.id === '_none' && x.items > 0) ? `<section class="section">
       <h2>Nahrané ceníky</h2>
       <p class="muted">Když dodavatel změní ceny, nahrajte nový ceník a při ukládání vyberte, který starý nahrazuje. Smazáním ceníku zmizí jen jeho položky, hotové nabídky zůstanou beze změny.</p>
-      <ul class="list plain">${S.sources.map((x) => `<li class="row"><span><b>${esc(x.name)}</b> <span class="muted">${x.items} ${x.items === 1 ? 'položka' : x.items < 5 ? 'položky' : 'položek'}, nahráno ${dateCz(x.created)}</span></span>
+      <ul class="list plain">${S.sources.map((x) => `<li class="row"><span><b>${esc(x.name)}</b> <span class="muted">${x.items} ${x.items === 1 ? 'položka' : x.items < 5 ? 'položky' : 'položek'}${x.created ? `, nahráno ${dateCz(x.created)}` : ''}</span></span>
         <button type="button" class="quiet" data-act="delSource" data-id="${esc(x.id)}">Smazat ceník</button></li>`).join('')}</ul>
     </section>` : ''}
     <section class="section">
