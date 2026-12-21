@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS = {
   tradeKey: '',         // šablona oboru (src/trades.js): na co se má AI ptát
   remind: 'off',        // připomínka neodpovězené nabídky: off | me (e-mail řemeslníkovi) | customer (zdvořilá připomínka zákazníkovi)
   remindDays: 3,
+  settingsSaved: false, // řemeslník aspoň jednou uložil Nastavení (krok průvodce nastavením účtu)
   markupWork: 30,       // výchozí přirážka na práci v %
   markupMaterial: 30,   // výchozí přirážka na materiál v %
   vatRate: 21,
@@ -340,11 +341,33 @@ route('PUT', '/api/settings', async ({ env, request, session }) => {
     tradeKey: b.tradeKey !== undefined ? tradeKey(b.tradeKey) : settings.tradeKey,
     remind: ['off', 'me', 'customer'].includes(b.remind) ? b.remind : settings.remind,
     remindDays: Math.min(30, Math.max(1, Math.round(num(b.remindDays ?? settings.remindDays)))),
+    settingsSaved: true,
   };
   const name = str(b.tenantName, 200);
   await env.DB.prepare('UPDATE tenants SET settings = ?1, name = COALESCE(NULLIF(?2, \'\'), name) WHERE id = ?3')
     .bind(JSON.stringify(next), name, session.tenantId).run();
   return json({ settings: next });
+});
+
+// Průvodce nastavením účtu: co má řemeslník hotové (firma z ARES, nastavení, ceník, e-mail, první nabídka).
+route('GET', '/api/setup', async ({ env, session }) => {
+  const r = await env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM companies WHERE tenant_id = ?1) AS companies,
+       (SELECT COUNT(*) FROM companies WHERE tenant_id = ?1 AND ico <> '') AS with_ico,
+       (SELECT COUNT(*) FROM companies WHERE tenant_id = ?1 AND (bank_account <> '' OR iban <> '')) AS with_bank,
+       (SELECT COUNT(*) FROM price_items WHERE tenant_id = ?1) AS items,
+       (SELECT COUNT(*) FROM price_items WHERE tenant_id = ?1 AND price <= 0) AS items_no_price,
+       (SELECT COUNT(*) FROM quotes WHERE tenant_id = ?1) AS quotes,
+       (SELECT json_extract(settings, '$.settingsSaved') FROM tenants WHERE id = ?1) AS settings_saved,
+       (SELECT id FROM companies WHERE tenant_id = ?1 ORDER BY is_default DESC, created LIMIT 1) AS company_id`
+  ).bind(session.tenantId).first();
+  return json({
+    verified: !!session.verified,
+    companies: r.companies, withIco: r.with_ico, withBank: r.with_bank,
+    items: r.items, itemsNoPrice: r.items_no_price, quotes: r.quotes,
+    settingsSaved: !!r.settings_saved, companyId: r.company_id || null,
+  });
 });
 
 // ---------- Firmy (fakturační subjekty) ----------

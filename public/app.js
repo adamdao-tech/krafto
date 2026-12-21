@@ -89,8 +89,9 @@ async function router() {
   document.body.classList.toggle('admin', isAdmin);
   if (S.me.tenant.status !== 'active' && !isAdmin) return viewInactive();
   const [, view, id] = (location.hash.slice(1) || '/nabidky').split('/');
-  if (view === 'registrace' || view === 'prihlaseni') return viewSignedIn(view);
+  if (view === 'registrace' || view === 'prihlaseni') { hideSetupBar(); return viewSignedIn(view); }
   setTab(view);
+  refreshSetup(view, id);
   window.scrollTo(0, 0);
   try {
     if (view === 'nabidka' && id) return await viewQuote(id);
@@ -118,6 +119,7 @@ window.addEventListener('hashchange', async () => { await flushSave(); stopDicta
 // ---------- Přihlášení ----------
 function authShell(inner) {
   S.authShown = true;
+  hideSetupBar();
   document.body.classList.remove('authed');
   $('#bar').hidden = true;
   render(`<section class="auth">
@@ -184,6 +186,7 @@ function showAuth(mode) {
   mode = mode || (location.hash.startsWith('#/registrace') ? 'register' : 'login');
   if (mode === 'forgot') return showForgot();
   S.authShown = true;
+  hideSetupBar();
   document.body.classList.remove('authed');
   $('#bar').hidden = true;
   const reg = mode === 'register';
@@ -263,20 +266,17 @@ function planNote() {
 }
 
 async function viewQuotes() {
-  const [q, c, it] = await Promise.all([api('GET', '/api/quotes'), api('GET', '/api/companies'), api('GET', '/api/items')]);
+  const [q, c, it, su] = await Promise.all([api('GET', '/api/quotes'), api('GET', '/api/companies'), api('GET', '/api/items'), api('GET', '/api/setup').catch(() => null)]);
   S.quotes = q.quotes; S.companies = c.companies; S.items = it.items;
-  const setup = [];
-  if (!S.companies.length) setup.push('<a href="#/firmy/nova">Vyplňte svou firmu</a>. Na nabídce bude jako dodavatel.');
-  if (!S.items.length) setup.push('<a href="#/cenik">Nahrajte ceník</a>. Stačí PDF nebo fotka, položky z něj Krafto vytáhne samo.');
+  if (su) S.setup = su;
   render(`
     <div class="head">
       <div><h1>Nabídky</h1>${S.quotes.length ? `<p class="muted">${S.quotes.length} ${S.quotes.length === 1 ? 'nabídka' : S.quotes.length < 5 ? 'nabídky' : 'nabídek'}</p>` : ''}</div>
       <button class="primary" data-act="newQuote">Nová nabídka</button>
     </div>
     ${planNote()}
-    ${S.me.user.verified === false ? `<div class="plan-note"><p><b>Potvrďte svůj e-mail.</b> Poslali jsme vám odkaz na ${esc(S.me.user.email)}. Dokud ho nepotvrdíte, nejde posílat nabídky zákazníkům e-mailem. <button type="button" class="quiet" data-act="resendVerify">Poslat odkaz znovu</button></p></div>` : ''}
     ${installHint()}
-    ${setup.length ? `<div class="hint"><p><b>Dva kroky na začátek</b></p>${setup.map((s) => `<p>${s}</p>`).join('')}</div>` : ''}
+    ${setupCard()}
     ${S.quotes.length
       ? `<ul class="list">${S.quotes.map(quoteRow).join('')}</ul>`
       : `<div class="section empty"><h2>Zatím žádná nabídka</h2>
@@ -858,6 +858,7 @@ async function viewItems() {
   `);
   renderImport();
   renderItemsTable();
+  refreshSetup('cenik');
 }
 
 function renderItemsTable() {
@@ -899,6 +900,7 @@ async function saveItemRow(tr) {
   item.final_price = sellPrice(item);
   $('[data-sell]', tr).textContent = kc(item.final_price);
   try { await api('PUT', `/api/items/${id}`, item); } catch (e) { toast(e.message); }
+  if (S.setup && S.setup.itemsNoPrice > 0) refreshSetup('cenik');
 }
 
 function renderImport() {
@@ -1105,7 +1107,7 @@ async function submitCompany(form) {
   try {
     if (id) await api('PUT', `/api/companies/${id}`, data); else await api('POST', '/api/companies', data);
     toast('Firma uložena.');
-    location.hash = '#/firmy';
+    await goNextSetup('#/firmy');
   } catch (e) { $('#formErr').textContent = e.message; busy(btn, false); }
 }
 
@@ -1225,6 +1227,7 @@ async function submitSettings(form) {
     S.me.tenant.settings = r.settings;
     S.me.tenant.name = form.tenantName.value || S.me.tenant.name;
     toast('Nastavení uloženo.');
+    if (S.setup && !S.setup.settingsSaved) { busy(btn, false); return goNextSetup(null); }
   } catch (e) { toast(e.message); }
   busy(btn, false);
 }
@@ -1238,6 +1241,79 @@ function viewSignedIn(view) {
     <div class="row">${view === 'registrace' ? '<button class="primary" data-act="logoutRegister">Odhlásit a založit nový účet</button>' : ''}
       <a class="btn" href="#/nabidky">Pokračovat do aplikace</a></div>
   </div>`);
+}
+
+// ---------- Průvodce nastavením účtu ----------
+// Ukazuje se, dokud řemeslník nemá hotové všechno potřebné: na Nabídkách celý seznam, jinde jen další krok.
+function setupSteps() {
+  const s = S.setup;
+  if (!s) return [];
+  const companyHref = s.companyId ? `#/firmy/${s.companyId}` : '#/firmy/nova';
+  return [
+    { id: 'company', page: 'firmy', title: 'Vaše firma z ARES', done: s.withIco > 0, href: companyHref,
+      text: s.companies && !s.withIco ? 'Doplňte k firmě IČO, ostatní údaje se načtou z registru ARES.' : 'Zadejte IČO a klikněte na Načíst z ARES. Firma bude na nabídkách jako dodavatel.' },
+    { id: 'bank', page: 'firmy', title: 'Číslo účtu', done: s.withBank > 0, href: companyHref,
+      text: 'Doplňte k firmě číslo účtu. Bez něj nebude na nabídce a faktuře QR platba.' },
+    { id: 'settings', page: 'nastaveni', title: 'Nastavení: obor, přirážky a platební podmínky', done: s.settingsSaved, href: '#/nastaveni',
+      text: 'Vyberte obor, zkontrolujte přirážky na práci a materiál, sazbu DPH a platební podmínky a uložte.' },
+    { id: 'items', page: 'cenik', title: 'Ceník', done: s.items > 0 && s.itemsNoPrice === 0, href: '#/cenik',
+      text: s.items ? `Doplňte ceny u ${s.itemsNoPrice} ${s.itemsNoPrice === 1 ? 'položky' : 'položek'} (teď mají 0 Kč).` : 'Nahrajte ceník od dodavatele (PDF, fotka nebo CSV), nebo začněte vzorovými položkami pro svůj obor.' },
+    { id: 'verify', page: '', title: 'Potvrzený e-mail', done: s.verified, act: 'resendVerify', actLabel: 'Poslat odkaz znovu',
+      text: `Klikněte na odkaz v e-mailu, který jsme poslali na ${esc(S.me.user.email)}. Pak půjde posílat nabídky zákazníkům.` },
+    { id: 'quote', page: 'nabidky', title: 'První nabídka', done: s.quotes > 0, act: 'newQuote', actLabel: 'Nová nabídka',
+      text: 'Popište, nadiktujte nebo vyfoťte zakázku a Krafto ji nacení z vašeho ceníku.' },
+  ];
+}
+
+function setupCard() {
+  const steps = setupSteps();
+  if (!steps.length || steps.every((x) => x.done)) return '';
+  const done = steps.filter((x) => x.done).length;
+  const next = steps.find((x) => !x.done);
+  return `<section class="section setup">
+    <div class="section-head"><h2>Nastavení účtu</h2><span class="muted">Hotovo ${done} z ${steps.length}</span></div>
+    <div class="meter"><i style="width:${Math.round((done / steps.length) * 100)}%"></i></div>
+    <ol class="setup-steps">${steps.map((x) => `<li class="${x.done ? 'done' : x === next ? 'next' : ''}">
+      <span class="mark" aria-hidden="true">${x.done ? '✓' : ''}</span>
+      <div><b>${esc(x.title)}</b>${x.done ? '<span class="muted small"> hotovo</span>' : `<p>${x.text}</p>`}</div>
+      ${x.done ? '' : x.href ? `<a class="btn${x === next ? ' primary' : ''}" href="${x.href}">${x === next ? 'Pokračovat' : 'Nastavit'}</a>`
+        : `<button type="button" class="${x === next ? 'primary' : ''}" data-act="${x.act}">${x.actLabel}</button>`}
+    </li>`).join('')}</ol>
+  </section>`;
+}
+
+function hideSetupBar() { const b = $('#setupBar'); if (b) { b.hidden = true; b.innerHTML = ''; } }
+
+async function refreshSetup(view, id) {
+  if (view === 'admin') return hideSetupBar();
+  try { S.setup = await api('GET', '/api/setup'); } catch { return; }
+  renderSetupBar(view || 'nabidky', id);
+}
+
+function renderSetupBar(view) {
+  const bar = $('#setupBar');
+  if (!bar) return;
+  const steps = setupSteps();
+  const next = steps.find((x) => !x.done);
+  // Na Nabídkách je celý seznam kroků, lišta by se opakovala.
+  if (!next || view === 'nabidky' || !view) { hideSetupBar(); return; }
+  const done = steps.filter((x) => x.done).length;
+  const here = next.page === view;
+  bar.className = 'setup-bar';
+  bar.innerHTML = `<span class="muted small">Nastavení účtu ${done} z ${steps.length}</span>
+    <span>${here ? `<b>Teď:</b> ${next.text}` : `<b>Další krok:</b> ${esc(next.title)}`}</span>
+    ${here ? '' : next.href ? `<a class="btn" href="${next.href}">Pokračovat</a>` : `<button type="button" data-act="${next.act}">${next.actLabel}</button>`}
+    <a class="small" href="#/nabidky">Celý seznam</a>`;
+  bar.hidden = false;
+}
+
+// Po uložení kroku průvodce rovnou na další nehotový krok.
+async function goNextSetup(fallback) {
+  try { S.setup = await api('GET', '/api/setup'); } catch { /* bez průvodce */ }
+  const next = setupSteps().find((x) => !x.done && x.href);
+  const target = next ? next.href : fallback;
+  if (target && location.hash !== target) location.hash = target;
+  else if (target) router();
 }
 
 // ---------- Neaktivní účet ----------
