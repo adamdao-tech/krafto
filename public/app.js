@@ -194,7 +194,7 @@ function showAuth(mode) {
         <label id="regTradeOther" hidden>Jiný obor<input name="trade" placeholder="např. kominík, klempíř"></label>` : ''}
       <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
       <label>Heslo<input name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="${reg ? 10 : 1}" required></label>
-      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma: jedna nabídka a 5 dotazů na AI, bez platební karty.</p><div id="ts" class="ts" hidden></div>${LEGAL_NOTE}' : ''}
+      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma: jedna nabídka a 5 dotazů na AI, bez platební karty.</p><div id="ts" class="ts" hidden></div>' + LEGAL_NOTE : ''}
       ${reg ? '' : '<p class="small"><a href="#" data-act="authMode" data-mode="forgot">Zapomenuté heslo?</a></p>'}
       <p class="err" id="authErr" role="alert"></p>
       <button class="primary" type="submit">${reg ? 'Založit účet' : 'Přihlásit se'}</button>
