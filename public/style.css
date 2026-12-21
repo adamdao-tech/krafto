@@ -567,3 +567,9 @@ body.pub main { max-width: 860px; }
 .setup-bar > span:nth-child(2) { flex: 1 1 280px; }
 .setup-bar .btn, .setup-bar button { min-height: 40px; }
 @media (max-width: 1012px) { .setup-bar { margin: 12px 16px 0; } }
+
+/* Položka nabídky bez ceny */
+table.lines tr.zero td.price input { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--field)); }
+.zero-note { margin: 10px 0 0; padding: 10px 12px; border-left: 4px solid var(--danger); background: var(--surface); color: var(--ink); }
+.imp-replace { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
+.imp-replace select { width: auto; min-height: 40px; }

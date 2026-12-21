@@ -69,10 +69,11 @@ export function acceptState(q, todayIso) {
 
 export function quotePage({ q, c, token, state, justAccepted, error }) {
   const who = (c && c.name) || 'dodavatel';
+  const Who = (c && c.name) || 'Dodavatel';
   const contact = [c && c.phone && `tel. ${esc(c.phone)}`, c && c.email && `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`].filter(Boolean).join(', ');
   let box;
   if (justAccepted || state.why === 'accepted') {
-    box = `<div class="pub-box ok"><h2>Nabídka je přijatá</h2><p>${q.accepted_at ? `Přijato ${esc(dateCz(q.accepted_at))}${q.accepted_by ? `, ${esc(q.accepted_by)}` : ''}. ` : ''}${esc(who)} se vám ozve s dalším postupem.${contact ? ` Kontakt: ${contact}.` : ''}</p></div>`;
+    box = `<div class="pub-box ok"><h2>Nabídka je přijatá</h2><p>${q.accepted_at ? `Přijato ${esc(dateCz(q.accepted_at))}${q.accepted_by ? `, ${esc(q.accepted_by)}` : ''}. ` : ''}${esc(Who)} se vám ozve s dalším postupem.${contact ? ` Kontakt: ${contact}.` : ''}</p></div>`;
   } else if (state.can) {
     box = `<form class="pub-box" method="post" action="/n/${esc(token)}/prijmout">
       <h2>Souhlasíte s nabídkou?</h2>
@@ -114,7 +115,9 @@ export const PUBLIC_HEADERS = {
   'content-type': 'text/html; charset=utf-8',
   'cache-control': 'no-store',
   'x-robots-tag': 'noindex, nofollow',
-  'referrer-policy': 'no-referrer',
+  // same-origin: odkaz s tokenem neodejde cizím webům, a přitom prohlížeč u formuláře pošle skutečný Origin
+  // (při no-referrer posílá Origin: null a přijetí nabídky by neprošlo).
+  'referrer-policy': 'same-origin',
   'x-content-type-options': 'nosniff',
   'strict-transport-security': 'max-age=31536000',
   'content-security-policy': "default-src 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",

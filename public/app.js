@@ -421,7 +421,7 @@ function renderLines() {
     <div class="table-wrap"><table class="lines">
       <thead><tr><th>Položka</th><th class="right">Množství</th><th>Jedn.</th><th class="right">Cena/jedn.</th><th class="right">Celkem</th><th></th></tr></thead>
       <tbody>${lines.map((l, i) => `
-        <tr data-i="${i}">
+        <tr data-i="${i}" class="${toNum(l.unit_price) > 0 ? '' : 'zero'}">
           <td class="name"><input data-l="name" value="${esc(l.name)}" placeholder="Název položky" aria-label="Název položky"></td>
           <td class="qty"><input data-l="qty" value="${esc(nf.format(l.qty))}" inputmode="decimal" placeholder="Množství" aria-label="Množství"></td>
           <td class="unit"><input data-l="unit" value="${esc(l.unit)}" placeholder="Jedn." aria-label="Jednotka"></td>
@@ -429,8 +429,16 @@ function renderLines() {
           <td class="total" data-total>${kc(toNum(l.qty) * toNum(l.unit_price))}</td>
           <td class="del"><button class="quiet icon" data-act="delLine" data-i="${i}" aria-label="Odebrat položku">×</button></td>
         </tr>`).join('')}
-      </tbody></table></div>`
+      </tbody></table></div>${zeroNote()}`
     : '<p class="muted">Zatím žádné položky. Vyhledejte je v ceníku, použijte rychlé zadání nahoře, nebo přidejte vlastní.</p>';
+}
+
+// Položky s cenou 0 Kč: v nabídce by vypadaly jako zdarma, proto na ně upozorníme v editoru, náhledu i při odeslání.
+const zeroLines = () => (S.quote ? S.quote.lines.filter((l) => !(toNum(l.unit_price) > 0)) : []);
+function zeroNote() {
+  const z = zeroLines();
+  if (!z.length) return '';
+  return `<p class="zero-note" id="zeroNote"><b>${z.length === 1 ? '1 položka nemá cenu' : `${z.length} ${z.length < 5 ? 'položky nemají' : 'položek nemá'} cenu`}</b> (${z.slice(0, 3).map((l) => esc(l.name)).join(', ')}${z.length > 3 ? '…' : ''}). Doplňte cenu, nebo položku odeberte.</p>`;
 }
 
 function renderPicker(q) {
@@ -775,8 +783,10 @@ async function showDocView(view) {
     </div>`;
   }
   const c = quoteTotals().company;
-  const warn = !c ? '<p class="plan-note">Na dokumentu chybí dodavatel. Vyberte firmu v Konceptu, případně ji přidejte v záložce Firmy.</p>'
-    : !ibanOf(c) ? '<p class="plan-note">QR platba se nezobrazí, protože firma nemá vyplněné číslo účtu ani IBAN. Doplníte ho v záložce Firmy.</p>' : '';
+  const zl = zeroLines().length;
+  const warnZero = zl ? `<p class="plan-note"><b>${zl === 1 ? '1 položka má' : `${zl} položek má`} cenu 0 Kč.</b> Před odesláním ji doplňte v Konceptu, jinak bude v nabídce zdarma.</p>` : '';
+  const warn = warnZero + (!c ? '<p class="plan-note">Na dokumentu chybí dodavatel. Vyberte firmu v Konceptu, případně ji přidejte v záložce Firmy.</p>'
+    : !ibanOf(c) ? '<p class="plan-note">QR platba se nezobrazí, protože firma nemá vyplněné číslo účtu ani IBAN. Doplníte ho v záložce Firmy.</p>' : '');
   dv.innerHTML = `${top}${warn}${view === 'quote' ? shareBox() : ''}${inv ? eetNote() : ''}<div class="paper">${docHtml(view)}</div>`;
   window.scrollTo(0, 0);
 }
@@ -831,6 +841,7 @@ async function printDoc(kind) {
 async function viewItems() {
   const r = await api('GET', '/api/items');
   S.items = r.items;
+  S.sources = r.sources || [];
   const st = settings();
   render(`
     <div class="head">
@@ -838,6 +849,12 @@ async function viewItems() {
       <button class="primary" data-act="toggleImport">Nahrát ceník</button>
     </div>
     <section class="section" id="import" ${S.imp.open || !S.items.length ? '' : 'hidden'}></section>
+    ${S.sources.length ? `<section class="section">
+      <h2>Nahrané ceníky</h2>
+      <p class="muted">Když dodavatel změní ceny, nahrajte nový ceník a při ukládání vyberte, který starý nahrazuje. Smazáním ceníku zmizí jen jeho položky, hotové nabídky zůstanou beze změny.</p>
+      <ul class="list plain">${S.sources.map((x) => `<li class="row"><span><b>${esc(x.name)}</b> <span class="muted">${x.items} ${x.items === 1 ? 'položka' : x.items < 5 ? 'položky' : 'položek'}, nahráno ${dateCz(x.created)}</span></span>
+        <button type="button" class="quiet" data-act="delSource" data-id="${esc(x.id)}">Smazat ceník</button></li>`).join('')}</ul>
+    </section>` : ''}
     <section class="section">
       <h2>Nová položka</h2>
       <form data-form="addItem" class="grid">
@@ -944,6 +961,8 @@ function renderImport() {
             <td class="price"><input data-impf="price" value="${esc(nf.format(i.price))}" inputmode="decimal" placeholder="Cena" aria-label="Cena bez DPH"></td>
           </tr>`).join('')}</tbody></table></div>
           <div class="imp-save"><span id="impCount">${impCountText()}</span>
+            ${(S.sources || []).length ? `<label class="imp-replace">Nahradit dřívější ceník<select id="impReplace"><option value="">Ne, přidat jako nový</option>
+              ${S.sources.map((x) => `<option value="${esc(x.id)}" ${x.name === res.source ? 'selected' : ''}>${esc(x.name)} (${x.items} pol.)</option>`).join('')}</select></label>` : ''}
             <div class="row"><button class="quiet" data-act="clearImport">Zahodit</button><button class="primary" data-act="saveImport">Uložit vybrané do ceníku</button></div></div>`
           : '<p class="muted">V dokumentu jsem nenašel žádné položky s cenou.</p>'}
       </div>` : ''}`;
@@ -1021,6 +1040,8 @@ async function runImport(btn) {
       if (total > 1) btn.innerHTML = `<span class="spinner" aria-hidden="true"></span> Čtu ceník… přečteno ${done} z ${total} částí`;
     });
     r.items.forEach((i) => { i.checked = true; });
+    // Název ceníku podle souboru: podle něj jde později celý ceník smazat nebo nahradit novější verzí.
+    r.source = file ? file.name : `Vložený text ${new Date().toLocaleDateString('cs-CZ')}`;
     S.imp.result = r;
     S.imp.open = true;
     renderImport();
@@ -1037,11 +1058,16 @@ function impCountText() {
 async function saveImport(btn) {
   const items = S.imp.result.items.filter((i) => i.checked).map(({ category, name, unit, kind, price }) => ({ category, name, unit, kind, price }));
   if (!items.length) { toast('Není vybraná žádná položka.'); return; }
+  const replace = $('#impReplace') ? $('#impReplace').value : '';
+  if (replace) {
+    const old = S.sources.find((x) => x.id === replace);
+    if (!confirm(`Nahradit ceník „${old.name}“? Jeho ${old.items} položek se smaže a místo nich se uloží ${items.length} nových. Hotové nabídky zůstanou beze změny.`)) return;
+  }
   busy(btn, true, 'Ukládám…');
   try {
-    await api('POST', '/api/items/bulk', { items });
+    const r = await api('POST', '/api/items/bulk', { items, source: S.imp.result.source, replace });
     S.imp = { open: false, busy: false, result: null, file: null };
-    toast(`Uloženo ${items.length} položek do ceníku.`);
+    toast(r.removed ? `Ceník nahrazen: ${r.removed} starých položek pryč, ${r.added} nových uloženo.` : `Uloženo ${items.length} položek do ceníku.`);
     await viewItems();
   } catch (e) { toast(e.message); busy(btn, false); }
 }
@@ -1416,6 +1442,7 @@ async function openSendDialog(kind = 'quote') {
     <label class="check"><input type="checkbox" name="copy" checked> Poslat kopii i mně (${esc(S.me.user.email)})</label>
     ${kind === 'quote' ? '<label class="check"><input type="checkbox" name="link" checked> Přidat odkaz, kde zákazník nabídku přijme jedním tlačítkem</label>' : ''}
     ${S.me.user.verified === false ? '<p class="err">Nejdřív potvrďte svůj e-mail, odkaz jsme vám poslali při registraci.</p>' : ''}
+    ${kind === 'quote' && zeroLines().length ? `<p class="err">${zeroLines().length === 1 ? '1 položka má' : `${zeroLines().length} položek má`} cenu 0 Kč. Zákazník by je viděl jako zdarma.</p>` : ''}
     <p class="muted small">Odejde z adresy nabidky@krafto.cz pod vaším jménem, s ${kind === 'invoice' ? 'fakturou' : 'nabídkou'} v PDF. Když zákazník odpoví, odpověď přijde vám.</p>
     <ul class="sent-log" id="sentLog"></ul>
     <div class="row">
@@ -1833,6 +1860,11 @@ const actions = {
   sendSelf: (el) => sendQuote(el.closest('form'), true),
   closeDlg: (el) => el.closest('dialog').close(),
   orderPack: (el) => orderPack(el),
+  delSource: async (el) => {
+    const x = S.sources.find((y) => y.id === el.dataset.id);
+    if (!x || !confirm(`Smazat ceník „${x.name}“ a všech jeho ${x.items} položek? Hotové nabídky zůstanou beze změny.`)) return;
+    try { const r = await api('DELETE', `/api/items/source/${encodeURIComponent(x.id)}`); toast(`Smazáno ${r.deleted} položek.`); await viewItems(); } catch (e) { toast(e.message); }
+  },
   impAll: (el) => {
     const on = el.dataset.on === '1';
     S.imp.result.items.forEach((i) => { i.checked = on; });
@@ -2031,6 +2063,11 @@ document.addEventListener('input', (e) => {
     const f = el.dataset.l;
     line[f] = f === 'qty' || f === 'unit_price' ? toNum(el.value) : el.value;
     $('[data-total]', tr).textContent = kc(toNum(line.qty) * toNum(line.unit_price));
+    if (f === 'unit_price') {
+      tr.classList.toggle('zero', !(toNum(line.unit_price) > 0));
+      const note = $('#zeroNote'), html = zeroNote();
+      if (note) { if (html) note.outerHTML = html; else note.remove(); } else if (html) $('#lines').insertAdjacentHTML('beforeend', html);
+    }
     updateTotals();
     scheduleSave();
   } else if (el.dataset.draft && S.invDraft) {

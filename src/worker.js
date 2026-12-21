@@ -477,9 +477,20 @@ function itemFromBody(b) {
 route('GET', '/api/items', async ({ env, session }) => {
   const { settings } = await getSettings(env, session.tenantId);
   const { results } = await env.DB.prepare(
-    'SELECT id, category, name, unit, price, kind, markup FROM price_items WHERE tenant_id = ?1 ORDER BY category, name'
+    'SELECT id, category, name, unit, price, kind, markup, source_id FROM price_items WHERE tenant_id = ?1 ORDER BY category, name'
   ).bind(session.tenantId).all();
-  return json({ items: results.map((i) => ({ ...i, final_price: finalPrice(i, settings) })) });
+  const src = await env.DB.prepare(
+    `SELECT source_id AS id, MAX(source_name) AS name, COUNT(*) AS items, MIN(created) AS created
+       FROM price_items WHERE tenant_id = ?1 AND source_id IS NOT NULL GROUP BY source_id ORDER BY created DESC`
+  ).bind(session.tenantId).all();
+  return json({ items: results.map((i) => ({ ...i, final_price: finalPrice(i, settings) })), sources: src.results });
+});
+
+// Smazání celého ceníku nahraného z jednoho souboru (hotové nabídky zůstanou beze změny, mají vlastní kopii položek).
+route('DELETE', '/api/items/source/:id', async ({ env, session, params }) => {
+  const res = await env.DB.prepare('DELETE FROM price_items WHERE tenant_id = ?1 AND source_id = ?2').bind(session.tenantId, str(params.id, 60)).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Ceník nenalezen.');
+  return json({ deleted: res.meta.changes });
 });
 
 route('POST', '/api/items', async ({ env, request, session }) => {
@@ -504,17 +515,28 @@ route('POST', '/api/items/bulk', async ({ env, request, session }) => {
   const list = Array.isArray(b.items) ? b.items : [];
   if (!list.length) throw new HttpError(400, 'Žádné položky k uložení.');
   if (list.length > 3000) throw new HttpError(400, 'Najednou jde uložit max. 3000 položek.');
+  // Import ze souboru: položky dostanou společné source_id. replace = source_id dřívějšího ceníku stejného
+  // dodavatele, který se nahradí novou verzí (smaže se jen u tohoto účtu).
+  const sourceName = str(b.source, 200);
+  const replace = str(b.replace, 60);
+  const removed = replace
+    ? (await env.DB.prepare('SELECT COUNT(*) AS n FROM price_items WHERE tenant_id = ?1 AND source_id = ?2').bind(session.tenantId, replace).first()).n
+    : 0;
   const existing = await env.DB.prepare('SELECT COUNT(*) AS n FROM price_items WHERE tenant_id = ?1').bind(session.tenantId).first();
-  if (existing.n + list.length > 10000) throw new HttpError(400, 'Ceník může mít max. 10 000 položek.');
+  if (existing.n - removed + list.length > 10000) throw new HttpError(400, 'Ceník může mít max. 10 000 položek.');
   const t = now();
+  const sourceId = sourceName ? uid() : null;
   const stmts = list.map((raw) => {
     const i = itemFromBody(raw);
     return env.DB.prepare(
-      'INSERT INTO price_items (id, tenant_id, category, name, unit, price, kind, markup, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)'
-    ).bind(uid(), session.tenantId, i.category, i.name, i.unit, i.price, i.kind, i.markup, t);
+      'INSERT INTO price_items (id, tenant_id, category, name, unit, price, kind, markup, created, updated, source_id, source_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)'
+    ).bind(uid(), session.tenantId, i.category, i.name, i.unit, i.price, i.kind, i.markup, t, sourceId, sourceId ? sourceName : null);
   });
-  for (let k = 0; k < stmts.length; k += 100) await env.DB.batch(stmts.slice(k, k + 100));
-  return json({ added: stmts.length }, 201);
+  if (replace) stmts.unshift(env.DB.prepare('DELETE FROM price_items WHERE tenant_id = ?1 AND source_id = ?2').bind(session.tenantId, replace));
+  // Náhrada musí proběhnout celá, nebo vůbec (jeden batch je transakce); větší importy po dávkách.
+  if (stmts.length <= 1000) await env.DB.batch(stmts);
+  else for (let k = 0; k < stmts.length; k += 500) await env.DB.batch(stmts.slice(k, k + 500));
+  return json({ added: list.length, removed, source_id: sourceId }, 201);
 });
 
 route('PUT', '/api/items/:id', async ({ env, request, session, params }) => {
@@ -867,6 +889,22 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
 // Velký ceník: AI dostane jen položky, které souvisejí s popisem zakázky (ušetří tokeny a nic se neusekne).
 // Shoda se hledá bez diakritiky a bez koncovek (branka/branky), doplní se zbytek kategorií se shodou.
 const foldCz = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+// Nejlepší položka ceníku podle shody slov v názvu (jen s cenou; aspoň 2 shodná slova a polovina slov hledaného názvu).
+function matchByName(all, name) {
+  const stem = (w) => (w.length >= 5 ? w.slice(0, -1) : w);
+  const words = [...new Set(foldCz(name).split(/[^a-z0-9]+/).filter((w) => w.length >= 3).map(stem))];
+  if (words.length < 2) return null;
+  let best = null, bestSc = 0;
+  for (const it of all) {
+    if (!(num(it.price) > 0)) continue;
+    const hay = foldCz(`${it.name} ${it.category}`);
+    let sc = 0;
+    for (const w of words) if (hay.includes(w)) sc++;
+    if (sc > bestSc) { best = it; bestSc = sc; }
+  }
+  return best && bestSc >= 2 && bestSc >= words.length / 2 ? best : null;
+}
+
 function pickCatalog(all, text, max) {
   if (all.length <= max) return all;
   const words = [...new Set(foldCz(text).split(/[^a-z0-9]+/).filter((w) => w.length >= 3)
@@ -915,7 +953,13 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   await env.DB.prepare('UPDATE tenants SET last_intake_at = ?2 WHERE id = ?1').bind(session.tenantId, now()).run();
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
-    const item = l.item_id ? byId.get(String(l.item_id)) : null;
+    let item = l.item_id ? byId.get(String(l.item_id)) : null;
+    let reason = str(l.reason, 300);
+    // AI položku v ceníku nenašla: zkusíme ji přiřadit podle názvu (ať v nabídce není cena 0 Kč).
+    if (!item) {
+      const m = matchByName(all, l.name);
+      if (m) { item = m; reason = `${reason}${reason ? ' ' : ''}(přiřazeno podle názvu, ověřte)`; }
+    }
     return {
       item_id: item ? item.id : null,
       kind: item ? item.kind : 'prace',
@@ -923,7 +967,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
       unit: item ? item.unit : str(l.unit, 20) || 'ks',
       qty: Math.max(0, round2(num(l.qty))),
       unit_price: item ? finalPrice(item, settings) : 0,
-      reason: str(l.reason, 300),
+      reason,
     };
   });
   return json({ summary: str(out.summary, 500), lines, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
@@ -1179,10 +1223,14 @@ async function handlePublic(request, env, url, ctx) {
   }
 
   if (sub === '/prijmout' && request.method === 'POST') {
-    // Formulář smí přijít jen z naší stránky.
+    // Formulář smí přijít jen z naší stránky. Některé prohlížeče posílají Origin: null, pak rozhoduje Sec-Fetch-Site.
     const origin = request.headers.get('origin');
     const site = request.headers.get('sec-fetch-site');
-    if ((origin && origin !== url.origin) || (!origin && site && site !== 'same-origin')) return page(notFoundPage(), 403);
+    const sameSite = origin === url.origin || (site === 'same-origin' && (!origin || origin === 'null')) || (!origin && !site);
+    if (!sameSite) {
+      const { q, c } = await load();
+      return page(quotePage({ q, c, token, state: acceptState(q, today()), error: 'Nabídku se nepodařilo přijmout. Otevřete prosím odkaz z e-mailu znovu a klikněte na tlačítko ještě jednou.' }), 403);
+    }
     const ip = clientIp(request);
     try {
       await hitLimit(env, `accept:${ip}`, 20, 3600000, 'Příliš mnoho pokusů.');

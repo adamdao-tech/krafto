@@ -163,7 +163,7 @@ const PRICELIST_TOOL = {
               items: {
                 type: 'object',
                 properties: {
-                  n: { type: 'string', description: 'Název položky včetně rozlišujících parametrů (rozměr, barva, varianta).' },
+                  n: { type: 'string', description: 'Samostatně srozumitelný název: nejdřív druh zboží nebo práce (např. „Branka jednokřídlá“, „Vzpěra“, „Napínací drát“), pak rozlišující parametry (rozměr, barva, varianta).' },
                   u: { type: 'string', description: 'Jednotka: ks, m, bm, m², m³, kg, hod, den, bal…' },
                   p: { type: 'number', description: 'Cena za jednotku BEZ DPH v Kč.' },
                 },
@@ -188,6 +188,9 @@ export async function extractPricelist(env, { blocks, text, vatRate, tenantId, p
     type: 'text',
     text: `Vytáhni z ceníku všechny položky s cenou. Ceny uváděj bez DPH (sazba DPH ${vatRate} %); když ceník uvádí ceny s DPH, přepočti je. ` +
       'U tabulek s více rozměry nebo variantami vytvoř položku pro každou kombinaci s cenou a parametry dej do názvu stručně. ' +
+      'Každý název musí dávat smysl sám o sobě, bez okolní tabulky: vždy začni druhem zboží nebo práce, i když je v ceníku jen v nadpisu tabulky, ' +
+      'v záhlaví sloupce nebo u obrázku (např. ne „rozměr 1500x1000 mm“, ale „Branka jednokřídlá 1500×1000 mm“; ne „Výška 200 cm, RAL 6005“, ale „Vzpěra 200 cm, RAL 6005“). ' +
+      'Jednotku vezmi z ceníku (ks, m, role, bal…), nevymýšlej m² u zboží prodávaného po kusech nebo rolích. ' +
       'Pokud má položka víc cen podle množství, vytvoř položku pro každé pásmo. Nic si nevymýšlej; položky bez ceny vynech a zmiň je ve warnings. Warnings piš stručně.',
   });
   const out = await callClaude(env, {
@@ -200,12 +203,17 @@ export async function extractPricelist(env, { blocks, text, vatRate, tenantId, p
     tenantId,
   });
   const items = [];
+  const skipped = [];
   for (const g of Array.isArray(out.groups) ? out.groups : []) {
     for (const r of Array.isArray(g.rows) ? g.rows : []) {
+      // Položky bez ceny do ceníku nepatří (v nabídce by byly za 0 Kč); jen je zmíníme.
+      if (!(Number(r.p) > 0)) { skipped.push(r.n); continue; }
       items.push({ category: g.c, kind: g.k, name: r.n, unit: r.u, price: r.p });
     }
   }
-  return { items, warnings: Array.isArray(out.warnings) ? out.warnings : [] };
+  const warnings = Array.isArray(out.warnings) ? out.warnings : [];
+  if (skipped.length) warnings.push(`Bez ceny vynecháno ${skipped.length} ${skipped.length === 1 ? 'položka' : 'položek'}: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? '…' : ''}`);
+  return { items, warnings };
 }
 
 // ---------- Fotka / hlas / text → položky nabídky ----------

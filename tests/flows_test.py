@@ -195,6 +195,19 @@ sw = requests.get(B + '/sw.js')
 ok(sw.status_code == 200 and '/api/' in sw.text, 'service worker je dostupný a /api/ necachuje')
 ok(requests.get(B + '/podminky').status_code in (200, 404), 'stránka podmínek (obsah doplní provozovatel)')
 
+print('--- 6. Ceníky ze souborů: smazání a nahrazení')
+r = A.post(B + '/api/items/bulk', json={'source': 'Retic 2026.pdf', 'items': [{'name': 'Branka 1', 'price': 100, 'unit': 'ks'}, {'name': 'Vzpěra 200', 'price': 50, 'unit': 'ks'}]}).json()
+src = r.get('source_id')
+ok(bool(src) and r['added'] == 2, f'import se uloží jako samostatný ceník ({r})')
+lst = A.get(B + '/api/items').json()
+ok(any(x['id'] == src and x['items'] == 2 and x['name'] == 'Retic 2026.pdf' for x in lst['sources']), 'ceník je v seznamu nahraných ceníků')
+r = A.post(B + '/api/items/bulk', json={'source': 'Retic 2027.pdf', 'replace': src, 'items': [{'name': 'Branka 1', 'price': 120, 'unit': 'ks'}]}).json()
+ok(r['removed'] == 2 and r['added'] == 1, f'nová verze nahradí starou ({r})')
+names = [i['name'] for i in A.get(B + '/api/items').json()['items']]
+ok('Vzpěra 200' not in names and 'Panel' in names, 'staré položky ceníku jsou pryč, ručně přidané zůstaly')
+ok(X.delete(B + f"/api/items/source/{r['source_id']}").status_code == 404, 'cizí účet nesmaže cizí ceník')
+ok(A.delete(B + f"/api/items/source/{r['source_id']}").json()['deleted'] == 1, 'smazání celého ceníku')
+
 print()
 if FAILS:
     print(f'NEPROŠLO {len(FAILS)} TESTŮ'); sys.exit(1)
