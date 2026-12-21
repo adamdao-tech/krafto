@@ -5,14 +5,12 @@
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
 
   // Aplikace běží jen na vlastních doménách níže. Adresa *.workers.dev a náhledové adresy jsou vypnuté,
-  // www.krafto.cz Worker přesměruje na krafto.cz.
+  // www.krafto.cz Worker přesměruje na krafto.cz. Testování probíhá na dev.krafto.cz (env.dev níže).
   "workers_dev": false,
   "preview_urls": false,
   "routes": [
     { "pattern": "krafto.cz", "custom_domain": true },
-    { "pattern": "www.krafto.cz", "custom_domain": true },
-    // testovací adresa (stejná aplikace i databáze, přihlášení je ale pro každou doménu zvlášť)
-    { "pattern": "krafto.daotech.dev", "custom_domain": true }
+    { "pattern": "www.krafto.cz", "custom_domain": true }
   ],
 
   // Databáze krafto-db (vytvořená v Cloudflare dashboardu)
@@ -74,7 +72,61 @@
   // 01:17 UTC noční záloha databáze do R2, 08:07 UTC (v Praze 9:07 v zimě) připomínky nabídek
   "triggers": { "crons": ["17 1 * * *", "7 8 * * *"] },
 
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+
+  // ---------- Vývojové prostředí dev.krafto.cz (větev dev) ----------
+  // Samostatný Worker krafto-dev s vlastní databází a úložištěm: zkoušet se dá cokoli včetně migrací
+  // a ostrá data zákazníků zůstanou netknutá. Nasazuje se z větve dev:
+  //   npx wrangler d1 migrations apply DB --remote --env dev && npx wrangler deploy --env dev
+  // Bindingy a vars se v prostředí nedědí, proto jsou tu vypsané znovu.
+  "env": {
+    "dev": {
+      "name": "krafto-dev",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [
+        { "pattern": "dev.krafto.cz", "custom_domain": true }
+      ],
+      "d1_databases": [
+        // ID databáze krafto-db-dev z Cloudflare dashboardu (Storage & Databases → D1)
+        { "binding": "DB", "database_name": "krafto-db-dev", "database_id": "9406d662-6f72-4531-bc91-6da53b309ea9", "migrations_dir": "migrations" }
+      ],
+      "r2_buckets": [
+        { "binding": "FILES", "bucket_name": "krafto-files-dev" }
+      ],
+      "ai": { "binding": "AI" },
+      "send_email": [{ "name": "EMAIL" }],
+      // Vlastní počítadla, aby testování na dev nebrzdilo ostrý web.
+      "ratelimits": [
+        { "name": "RL_AUTH", "namespace_id": "7201", "simple": { "limit": 20, "period": 60 } },
+        { "name": "RL_AI", "namespace_id": "7202", "simple": { "limit": 20, "period": 60 } },
+        { "name": "RL_API", "namespace_id": "7203", "simple": { "limit": 600, "period": 60 } }
+      ],
+      // Na dev jen noční záloha, žádné připomínky nabídek zákazníkům.
+      "triggers": { "crons": ["17 1 * * *"] },
+      "vars": {
+        "ENVIRONMENT": "dev",
+        "CLAUDE_MODEL": "claude-sonnet-5-5",
+        "CLAUDE_MODEL_IMPORT": "claude-haiku-5-5",
+        "AI_DAILY_LIMIT": "40",
+        "REGISTRATION_MODE": "open",
+        "MAIL_FROM": "nabidky@krafto.cz",
+        "PAY_ACCOUNT": "6289186033/0800",
+        "USD_CZK": "21",
+        // Nižší denní strop na AI, testování nemá žrát kredit
+        "AI_GLOBAL_DAILY_USD": "3",
+        "MAIL_GLOBAL_DAILY": "100",
+        "STORAGE_LIMIT_MB": "512",
+        "IMPORT_CONCURRENCY": "4",
+        "INTAKE_CATALOG_MAX": "400",
+        "REGISTER_PER_HOUR": "20",
+        "ALERT_EMAIL": "kontakt@krafto.cz",
+        "APP_URL": "https://dev.krafto.cz",
+        "TURNSTILE_SITEKEY": "0x4AAAAAAG6ZolkseknfhEgJ"
+      }
+      // Tajné hodnoty se nastavují u Workeru krafto-dev zvlášť: ANTHROPIC_API_KEY, ADMIN_EMAILS, TURNSTILE_SECRET.
+    }
+  }
 
   // Tajné hodnoty (Settings → Variables and secrets → typ Secret):
   //   ANTHROPIC_API_KEY – klíč Claude API

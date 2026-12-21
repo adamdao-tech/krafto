@@ -96,6 +96,17 @@ src/util.js                pomocné funkce
 public/                    aplikace (index.html, app.js, style.css, manifest)
 ```
 
+## Větve a nasazení
+
+| Větev | Kam se nasadí | Databáze | Kdo do ní píše |
+| --- | --- | --- | --- |
+| `main` | krafto.cz (ostrý web) | `krafto-db` | jen pull request z `dev` po vyzkoušení |
+| `dev` | dev.krafto.cz | `krafto-db-dev` | pull requesty z pracovních větví |
+| pracovní větve (`qr-instalace`…) | nikam | – | lidé a agenti, zakládají se z `dev` |
+
+Postup: pracovní větev z `dev` → pull request do `dev` → vyzkoušet na dev.krafto.cz → pull request `dev` → `main` → krafto.cz.
+Na dev.krafto.cz svítí v horní liště žlutý štítek DEV, běží tam jen noční záloha (žádné připomínky zákazníkům) a denní strop AI je 3 USD.
+
 ## Další kroky
 
 - Obchodní podmínky a ochrana osobních údajů (po přidělení IČO).
