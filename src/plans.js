@@ -24,7 +24,9 @@ export function addDays(isoDate, days) {
 const dateCz = (iso) => { const [y, m, d] = String(iso).split('-'); return `${Number(d)}. ${Number(m)}. ${y}`; };
 export const trialOver = (trialUntil) => !trialUntil || trialUntil < today();
 
-// Ceny předplatného v Kč za celé období (měsíce → částka). Musí odpovídat public/landing.js.
+// Ceny předplatného v Kč za celé období (měsíce → částka). Jediné místo, kde ceny jsou: úvodní stránka
+// je načítá z GET /api/plans (publicPlans níže), aplikace z /api/billing. Čísla v public/index.html jsou jen
+// výchozí text pro případ, že API neodpoví; po změně je ale dobré je upravit taky.
 export const PRICES = {
   start: { 1: 249, 3: 709, 6: 1349, 12: 2390 },
   profi: { 1: 449, 3: 1279, 6: 2419, 12: 4290 },
@@ -40,6 +42,19 @@ export const PACKS = {
   ai300: { name: 'AI balíček 300 dotazů', calls: 300, price: 399 },
 };
 export const PACK_PLANS = ['profi', 'tym'];
+
+// Veřejné údaje o tarifech pro úvodní stránku (GET /api/plans). Jen placené tarify z PAID, nikdy tester,
+// a nic z databáze.
+export function publicPlans() {
+  return {
+    trial: { days: TRIAL_DAYS, quotes: PLANS.free.quotes, ai: PLANS.free.aiTotal },
+    plans: PAID.map((id) => ({
+      id, name: PLANS[id].name, aiMonth: PLANS[id].aiMonth, companies: PLANS[id].companies,
+      packs: PACK_PLANS.includes(id), prices: { ...PRICES[id] },
+    })),
+    packs: Object.entries(PACKS).map(([id, k]) => ({ id, calls: k.calls, price: k.price })),
+  };
+}
 export const isPack = (k) => Object.prototype.hasOwnProperty.call(PACKS, k);
 export const productName = (k) => (isPack(k) ? PACKS[k].name : PLANS[k] ? PLANS[k].name : k);
 
