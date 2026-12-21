@@ -8,13 +8,15 @@
 import { HttpError, json, uid, now, today, readJson, str, num, round2, bufToBase64 } from './util.js';
 import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
-  checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp,
+  checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, newShareToken,
 } from './auth.js';
 import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz } from './pdf.js';
 import { czIban } from './docs.js';
-import { sendMail, mailReady, layout, escHtml, emailOk } from './mail.js';
+import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, isPack, productName, planKey, effectivePlan, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
+import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
+import { TRADES, tradeKey, tradeList } from './trades.js';
 import { runBackup, backupList, dbSize, scheduledBackup } from './backup.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
@@ -22,6 +24,9 @@ import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from '.
 
 const DEFAULT_SETTINGS = {
   trade: '',            // obor, např. „ploty a brány“ – pomáhá AI
+  tradeKey: '',         // šablona oboru (src/trades.js): na co se má AI ptát
+  remind: 'off',        // připomínka neodpovězené nabídky: off | me (e-mail řemeslníkovi) | customer (zdvořilá připomínka zákazníkovi)
+  remindDays: 3,
   markupWork: 30,       // výchozí přirážka na práci v %
   markupMaterial: 30,   // výchozí přirážka na materiál v %
   vatRate: 21,
@@ -67,7 +72,29 @@ function route(method, pattern, handler, { auth = true, allowInactive = false, a
 // ---------- Účet: registrace, přihlášení ----------
 
 
-route('POST', '/api/auth/register', async ({ env, request, secure }) => {
+// Cloudflare Turnstile proti botům při registraci. Zapne se, až je nastavený TURNSTILE_SECRET (a pro
+// zobrazení TURNSTILE_SITEKEY); bez nich registrace funguje jako dřív.
+async function checkTurnstile(env, token, ip) {
+  if (!env.TURNSTILE_SECRET) return;
+  const t = str(token, 2048);
+  if (!t) throw new HttpError(400, 'Potvrďte prosím, že nejste robot (políčko nad tlačítkem).');
+  const fd = new FormData();
+  fd.append('secret', env.TURNSTILE_SECRET);
+  fd.append('response', t);
+  if (ip && ip !== 'local') fd.append('remoteip', ip);
+  let r;
+  try {
+    r = await (await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: fd })).json();
+  } catch {
+    throw new HttpError(503, 'Ověření proti robotům teď nejde provést. Zkuste to prosím za chvíli.');
+  }
+  if (!r || !r.success) throw new HttpError(400, 'Ověření proti robotům se nepovedlo. Obnovte stránku a zkuste to znovu.');
+}
+
+// Veřejná nastavení pro prohlížeč (nic tajného).
+route('GET', '/api/config', async ({ env }) => json({ turnstileSiteKey: env.TURNSTILE_SECRET ? str(env.TURNSTILE_SITEKEY, 100) : '' }), { auth: false });
+
+route('POST', '/api/auth/register', async ({ env, request, secure, ctx }) => {
   const b = await readJson(request);
   const email = str(b.email, 200).toLowerCase();
   const password = String(b.password || '');
@@ -81,6 +108,7 @@ route('POST', '/api/auth/register', async ({ env, request, secure }) => {
   if (isAdminEmail(env, email) && env.ALLOW_ADMIN_SIGNUP !== '1') throw new HttpError(403, 'Tento e-mail nejde zaregistrovat.');
   // Proti hromadnému zakládání účtů (každý má AI a e-maily zdarma): z jedné IP 5 účtů za hodinu a 20 za den.
   const ip = clientIp(request);
+  await checkTurnstile(env, b['cf-turnstile-response'], ip);
   const perHour = Number(env.REGISTER_PER_HOUR) || 5;
   await hitLimit(env, `reg1h:${ip}`, perHour, 3600000, 'Z této sítě bylo založeno příliš mnoho účtů. Zkuste to za hodinu.');
   await hitLimit(env, `reg1d:${ip}`, perHour * 4, 86400000, 'Z této sítě bylo dnes založeno příliš mnoho účtů. Zkuste to zítra.');
@@ -95,11 +123,12 @@ route('POST', '/api/auth/register', async ({ env, request, secure }) => {
     env.DB.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created, last_login) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)')
       .bind(userId, email, name, hash, salt, t),
     env.DB.prepare('INSERT INTO tenants (id, name, settings, status, created) VALUES (?1, ?2, ?3, ?4, ?5)')
-      .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) }), status, t),
+      .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) || (tradeKey(b.tradeKey) ? TRADES[b.tradeKey].name : ''), tradeKey: tradeKey(b.tradeKey) }), status, t),
     env.DB.prepare('INSERT INTO memberships (user_id, tenant_id, role, created) VALUES (?1, ?2, ?3, ?4)')
       .bind(userId, tenantId, 'owner', t),
   ]);
   const cookie = await createSession(env, userId, tenantId, secure);
+  ctx.waitUntil(sendVerifyMail(env, userId, email).catch((e) => console.error('verify mail', e)));
   return json({ ok: true }, 201, { 'set-cookie': cookie });
 }, { auth: false });
 
@@ -194,6 +223,84 @@ route('POST', '/api/2fa/disable', async ({ env, request, session }) => {
   return json({ ok: true });
 }, { allowInactive: true });
 
+// ---------- Ověření e-mailu a zapomenuté heslo ----------
+
+const appUrl = (env) => String(env.APP_URL || 'https://krafto.cz').replace(/\/+$/, '');
+
+async function sendVerifyMail(env, userId, email) {
+  if (!mailReady(env)) return;
+  const token = await createAuthToken(env, userId, 'verify', 7 * 86400000);
+  const url = `${appUrl(env)}/app#/overit/${token}`;
+  await sendMail(env, {
+    to: [email], fromName: 'Krafto', replyTo: 'kontakt@krafto.cz', subject: 'Potvrďte e-mail pro Krafto',
+    html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>potvrďte prosím, že tenhle e-mail patří vám. Pak budete moct posílat nabídky zákazníkům e-mailem.</p>
+      ${mailButton(url, 'Potvrdit e-mail')}<p style="margin:0;color:#5B656B;font-size:13px;">Odkaz platí 7 dní. Pokud jste si účet v Krafto nezakládali, e-mail ignorujte.</p>`,
+      'Krafto, cenové nabídky pro řemeslníky. Dotazy na kontakt@krafto.cz.'),
+    text: `Potvrďte prosím svůj e-mail pro Krafto:\n${url}\n\nOdkaz platí 7 dní. Pokud jste si účet nezakládali, e-mail ignorujte.`,
+  });
+}
+
+route('POST', '/api/auth/verify', async ({ env, request }) => {
+  const b = await readJson(request);
+  await hitLimit(env, `verify:${clientIp(request)}`, 30, 3600000, 'Příliš mnoho pokusů. Zkuste to za hodinu.');
+  const userId = await consumeAuthToken(env, str(b.token, 100), 'verify');
+  if (!userId) throw new HttpError(400, 'Odkaz už neplatí. Přihlaste se a nechte si poslat nový.');
+  await env.DB.prepare('UPDATE users SET email_verified = 1 WHERE id = ?1').bind(userId).run();
+  return json({ ok: true });
+}, { auth: false });
+
+route('POST', '/api/auth/resend-verify', async ({ env, session }) => {
+  const u = await env.DB.prepare('SELECT email_verified FROM users WHERE id = ?1').bind(session.userId).first();
+  if (u && u.email_verified) return json({ ok: true, verified: true });
+  if (!mailReady(env)) throw new HttpError(503, 'Odesílání e-mailů zatím není zapnuté.');
+  await hitLimit(env, `resend:${session.userId}`, 3, 3600000, 'Potvrzovací e-mail jsme poslali už třikrát. Zkontrolujte i spam, nebo to zkuste za hodinu.');
+  await sendVerifyMail(env, session.userId, session.email);
+  return json({ ok: true });
+}, { allowInactive: true });
+
+// Zapomenuté heslo: odpověď je vždy stejná, aby z ní nešlo poznat, jestli účet existuje.
+route('POST', '/api/auth/forgot', async ({ env, request, ctx }) => {
+  const b = await readJson(request);
+  const email = str(b.email, 200).toLowerCase();
+  if (!emailOk(email)) throw new HttpError(400, 'Zadejte platný e-mail.');
+  const ip = clientIp(request);
+  await hitLimit(env, `forgot-ip:${ip}`, 10, 3600000, 'Příliš mnoho žádostí. Zkuste to za hodinu.');
+  await hitLimit(env, `forgot:${email}`, 3, 3600000, 'Odkaz pro nové heslo jsme poslali už třikrát. Zkontrolujte i spam, nebo to zkuste za hodinu.');
+  const user = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first();
+  if (user && mailReady(env)) {
+    ctx.waitUntil((async () => {
+      const token = await createAuthToken(env, user.id, 'reset', 3600000);
+      const url = `${appUrl(env)}/app#/heslo/${token}`;
+      await sendMail(env, {
+        to: [email], fromName: 'Krafto', replyTo: 'kontakt@krafto.cz', subject: 'Nové heslo do Krafto',
+        html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>někdo (nejspíš vy) požádal o nové heslo k účtu Krafto pro tento e-mail.</p>
+          ${mailButton(url, 'Nastavit nové heslo')}<p style="margin:0;color:#5B656B;font-size:13px;">Odkaz platí hodinu a jde použít jen jednou. Pokud jste o nové heslo nežádali, e-mail ignorujte, heslo zůstane beze změny.</p>`,
+          'Krafto, cenové nabídky pro řemeslníky. Dotazy na kontakt@krafto.cz.'),
+        text: `Nové heslo do Krafto nastavíte tady:\n${url}\n\nOdkaz platí hodinu. Pokud jste o nové heslo nežádali, e-mail ignorujte.`,
+      });
+    })().catch((e) => console.error('forgot mail', e)));
+  }
+  return json({ ok: true });
+}, { auth: false });
+
+route('POST', '/api/auth/reset', async ({ env, request }) => {
+  const b = await readJson(request);
+  const password = String(b.password || '');
+  if (password.length < 10) throw new HttpError(400, 'Heslo musí mít aspoň 10 znaků.');
+  if (password.length > 200) throw new HttpError(400, 'Heslo je příliš dlouhé.');
+  await hitLimit(env, `reset:${clientIp(request)}`, 20, 3600000, 'Příliš mnoho pokusů. Zkuste to za hodinu.');
+  const userId = await consumeAuthToken(env, str(b.token, 100), 'reset');
+  if (!userId) throw new HttpError(400, 'Odkaz už neplatí. Požádejte o nový na přihlašovací stránce.');
+  const { hash, salt } = await hashPassword(password);
+  // Nové heslo odhlásí všechna zařízení. Odkaz přišel na e-mail, takže ho zároveň bereme jako ověřený.
+  // Dvoufázové ověření zůstává zapnuté, při přihlášení bude potřeba kód.
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET pass_hash = ?2, pass_salt = ?3, email_verified = 1 WHERE id = ?1').bind(userId, hash, salt),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId),
+  ]);
+  return json({ ok: true });
+}, { auth: false });
+
 route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
   await destroySession(env, request);
   return json({ ok: true }, 200, { 'set-cookie': clearCookie(secure) });
@@ -205,7 +312,7 @@ route('GET', '/api/me', async ({ env, session }) => {
   const usage = await getUsage(env, session.tenantId);
   const ai = aiLimitFor(plan, aiLimit);
   return json({
-    user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin },
+    user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin, verified: session.verified },
     tenant: { name, settings, status },
     plan: {
       id: plan, name: p.name, quotes: p.quotes, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
@@ -229,6 +336,9 @@ route('PUT', '/api/settings', async ({ env, request, session }) => {
     quotePayment: str(b.quotePayment ?? settings.quotePayment, 1000),
     quoteExtra: str(b.quoteExtra ?? settings.quoteExtra, 1000),
     dueDays: Math.min(365, Math.max(0, Math.round(num(b.dueDays ?? settings.dueDays)))),
+    tradeKey: b.tradeKey !== undefined ? tradeKey(b.tradeKey) : settings.tradeKey,
+    remind: ['off', 'me', 'customer'].includes(b.remind) ? b.remind : settings.remind,
+    remindDays: Math.min(30, Math.max(1, Math.round(num(b.remindDays ?? settings.remindDays)))),
   };
   const name = str(b.tenantName, 200);
   await env.DB.prepare('UPDATE tenants SET settings = ?1, name = COALESCE(NULLIF(?2, \'\'), name) WHERE id = ?3')
@@ -355,6 +465,14 @@ route('POST', '/api/items', async ({ env, request, session }) => {
     'INSERT INTO price_items (id, tenant_id, category, name, unit, price, kind, markup, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)'
   ).bind(id, session.tenantId, i.category, i.name, i.unit, i.price, i.kind, i.markup, t).run();
   return json({ id }, 201);
+});
+
+// Šablony oborů: seznam a vzorové položky ceníku (bez cen).
+route('GET', '/api/trades', async () => json({ trades: tradeList() }), { allowInactive: true });
+route('GET', '/api/trades/:key', async ({ params }) => {
+  const k = tradeKey(params.key);
+  if (!k) throw new HttpError(404, 'Obor nenalezen.');
+  return json({ id: k, name: TRADES[k].name, items: TRADES[k].items });
 });
 
 route('POST', '/api/items/bulk', async ({ env, request, session }) => {
@@ -508,7 +626,8 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
 
   const stmts = [
     env.DB.prepare(
-      `UPDATE quotes SET company_id = ?3, status = ?4, title = ?5, customer_name = ?6, customer_address = ?7, customer_email = ?8,
+      // Nabídku přijatou zákazníkem online nevrátí do stavu Koncept/Odeslaná automatické ukládání ze staršího okna.
+      `UPDATE quotes SET company_id = ?3, status = CASE WHEN accepted_at IS NOT NULL AND status = 'prijata' AND ?4 IN ('koncept', 'odeslana') THEN status ELSE ?4 END, title = ?5, customer_name = ?6, customer_address = ?7, customer_email = ?8,
               customer_phone = ?9, customer_ico = ?10, valid_until = ?11, note = ?12, vat_payer = ?13,
               subtotal = ?14, vat = ?15, total = ?16, updated = ?17, payment_terms = ?18, extra_work = ?19,
               invoice_issued = COALESCE(?20, invoice_issued), invoice_duzp = COALESCE(?21, invoice_duzp), invoice_due = COALESCE(?22, invoice_due)
@@ -523,7 +642,8 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
     ).bind(l.id, tenantId, params.id, l.position, l.item_id, l.kind, l.name, l.unit, l.qty, l.unit_price)),
   ];
   await env.DB.batch(stmts);
-  return json({ subtotal, vat, total, vat_payer: vatPayer });
+  const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+  return json({ subtotal, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by });
 });
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
@@ -767,7 +887,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   const last = await env.DB.prepare('SELECT last_intake_at FROM tenants WHERE id = ?1').bind(session.tenantId).first();
   const useCache = catalog.length === all.length && catalog.length >= 60 && !!last && last.last_intake_at > now() - 5 * 60000;
   const out = await withAi(env, { id: session.tenantId, plan, aiLimit },
-    () => proposeLines(env, { text, images, catalog, trade: settings.trade, tenantId: session.tenantId, cache: useCache }));
+    () => proposeLines(env, { text, images, catalog, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache }));
   await env.DB.prepare('UPDATE tenants SET last_intake_at = ?2 WHERE id = ?1').bind(session.tenantId, now()).run();
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
@@ -910,7 +1030,7 @@ async function checkMailAllowed(env, tenantId, plan) {
   }
 }
 
-function quoteMail(q, c, message, senderName, kind = 'quote') {
+function quoteMail(q, c, message, senderName, kind = 'quote', link = null) {
   const inv = kind === 'invoice';
   const lines = [];
   if (message) lines.push(`<p style="margin:0 0 16px;white-space:pre-line;">${escHtml(message)}</p>`);
@@ -921,6 +1041,7 @@ function quoteMail(q, c, message, senderName, kind = 'quote') {
     ${!inv && q.valid_until ? `<tr><td style="padding:0 0 10px;color:#5B656B;">Platí do</td><td style="padding:0 0 10px;text-align:right;">${escHtml(dateCz(q.valid_until))}</td></tr>` : ''}
     <tr><td style="padding:10px 0;border-top:1px solid #D3D8D4;font-weight:bold;">${inv ? 'K úhradě' : q.vat_payer ? 'Celkem s DPH' : 'Celkem'}</td>
         <td style="padding:10px 0;border-top:1px solid #D3D8D4;text-align:right;font-weight:bold;font-size:18px;">${escHtml(kc(q.total))}</td></tr></table>`);
+  if (link) lines.push(`<p style="margin:0 0 6px;">Nabídku si můžete prohlédnout a přijmout i online:</p>${mailButton(link, 'Zobrazit a přijmout nabídku')}`);
   // Vlastní zpráva už podpis obvykle obsahuje; doplníme ho jen k výchozímu textu.
   const sign = [senderName, c && c.name !== senderName ? c.name : '', c && c.phone, c && c.email].filter(Boolean).map(escHtml).join('<br>');
   if (!message) lines.push(`<p style="margin:0;">S pozdravem<br>${sign}</p>`);
@@ -929,6 +1050,7 @@ function quoteMail(q, c, message, senderName, kind = 'quote') {
     '', inv ? `Faktura: ${q.invoice_no}` : `Nabídka: ${q.number}`,
     inv ? (q.invoice_due ? `Splatnost: ${dateCz(q.invoice_due)}` : '') : (q.valid_until ? `Platí do: ${dateCz(q.valid_until)}` : ''),
     `${inv ? 'K úhradě' : q.vat_payer ? 'Celkem s DPH' : 'Celkem'}: ${kc(q.total)}`,
+    ...(link ? ['', `Prohlédnout a přijmout online: ${link}`] : []),
     ...(message ? [] : ['', 'S pozdravem', senderName, c && c.name !== senderName ? c.name : '', c && c.phone, c && c.email]),
     '', '--', 'Odesláno přes Krafto (krafto.cz). Odpověď dorazí přímo odesílateli.',
   ].filter((x) => x !== false && x != null).join('\n');
@@ -941,6 +1063,7 @@ route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) 
   const to = str(b.to, 200).toLowerCase();
   if (!self && !emailOk(to)) throw new HttpError(400, 'Zadejte platný e-mail zákazníka.');
   const message = str(b.message, 3000);
+  if (!session.verified) throw new HttpError(403, 'Nejdřív potvrďte svůj e-mail. Odkaz jsme poslali při registraci, nový si pošlete na úvodní stránce nabídek.');
   const { name: tenantName, plan } = await getSettings(env, session.tenantId);
   await checkMailAllowed(env, session.tenantId, plan);
   const kind = docKind(b.doc);
@@ -951,7 +1074,9 @@ route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) 
   const senderName = (c && c.name) || session.name || tenantName;
   const replyTo = (c && emailOk(c.email || '') && c.email) || session.email;
   const pdf = await docPdf(kind, q, c);
-  const { html, text } = quoteMail(q, c, message, senderName, kind);
+  // K nabídce pro zákazníka přidáme odkaz, kde si ji prohlédne a přijme jedním tlačítkem.
+  const link = kind === 'quote' && !self && b.link !== false ? shareUrl(env, await ensureShareToken(env, session.tenantId, q.id)) : null;
+  const { html, text } = quoteMail(q, c, message, senderName, kind, link);
   const subject = kind === 'invoice'
     ? `Faktura ${q.invoice_no}${q.title ? `: ${q.title}` : ''}`
     : `Cenová nabídka ${q.number}${q.title ? `: ${q.title}` : ''}`;
@@ -970,12 +1095,183 @@ route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) 
   }
   const stmts = [env.DB.prepare('INSERT INTO email_log (id, tenant_id, quote_id, to_addr, kind, status, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
     .bind(logId, session.tenantId, q.id, recipients[0], `${kind}${self ? '_self' : ''}`, 'sent', now())];
-  if (!self && kind === 'quote' && q.status === 'koncept') {
-    stmts.push(env.DB.prepare("UPDATE quotes SET status = 'odeslana', updated = ?3 WHERE id = ?1 AND tenant_id = ?2").bind(q.id, session.tenantId, now()));
+  if (!self && kind === 'quote') {
+    stmts.push(env.DB.prepare(`UPDATE quotes SET sent_at = ?3, reminded_at = NULL, status = CASE WHEN status = 'koncept' THEN 'odeslana' ELSE status END
+      WHERE id = ?1 AND tenant_id = ?2`).bind(q.id, session.tenantId, now()));
   }
   await env.DB.batch(stmts);
-  return json({ ok: true, to: recipients[0], status: !self && kind === 'quote' && q.status === 'koncept' ? 'odeslana' : q.status });
+  return json({ ok: true, to: recipients[0], status: !self && kind === 'quote' && q.status === 'koncept' ? 'odeslana' : q.status, share_token: link ? link.split('/n/')[1] : undefined });
 });
+
+// ---------- Odkaz na nabídku pro zákazníka ----------
+
+async function ensureShareToken(env, tenantId, id) {
+  const q = await env.DB.prepare('SELECT share_token FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(id, tenantId).first();
+  if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
+  if (q.share_token) return q.share_token;
+  const token = newShareToken();
+  await env.DB.prepare('UPDATE quotes SET share_token = ?3 WHERE id = ?1 AND tenant_id = ?2 AND share_token IS NULL').bind(id, tenantId, token).run();
+  const again = await env.DB.prepare('SELECT share_token FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(id, tenantId).first();
+  return again.share_token;
+}
+const shareUrl = (env, token) => `${appUrl(env)}/n/${token}`;
+
+route('POST', '/api/quotes/:id/share', async ({ env, session, params }) => {
+  const token = await ensureShareToken(env, session.tenantId, params.id);
+  return json({ url: shareUrl(env, token) });
+});
+
+// Zrušení odkazu: starý přestane fungovat, příště vznikne nový.
+route('DELETE', '/api/quotes/:id/share', async ({ env, session, params }) => {
+  const res = await env.DB.prepare('UPDATE quotes SET share_token = NULL WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Nabídka nenalezena.');
+  return json({ ok: true });
+});
+
+async function ownerEmails(env, tenantId) {
+  const { results } = await env.DB.prepare(
+    'SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ?1 ORDER BY m.created LIMIT 5'
+  ).bind(tenantId).all();
+  return results.map((r) => r.email).filter(emailOk);
+}
+
+// Veřejné stránky /n/<token>. Token je jediný klíč, nabídka a firma se načtou jen přes jeho tenant_id.
+async function handlePublic(request, env, url, ctx) {
+  const m = /^\/n\/([A-Za-z0-9_-]{20,64})(\/pdf|\/prijmout)?\/?$/.exec(url.pathname);
+  const page = (html, status = 200) => new Response(html, { status, headers: PUBLIC_HEADERS });
+  if (!m) return page(notFoundPage(), 404);
+  const [, token, sub] = m;
+  const row = await env.DB.prepare('SELECT id, tenant_id FROM quotes WHERE share_token = ?1').bind(token).first();
+  if (!row) return page(notFoundPage(), 404);
+  const load = async () => {
+    const { q, c } = await quoteWithCompany(env, row.tenant_id, row.id);
+    return { q, c };
+  };
+
+  if (sub === '/pdf' && request.method === 'GET') {
+    const { q, c } = await load();
+    const pdf = await docPdf('quote', q, c);
+    return new Response(pdf, { headers: { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="${pdfName(q)}"`, 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+  }
+
+  if (sub === '/prijmout' && request.method === 'POST') {
+    // Formulář smí přijít jen z naší stránky.
+    const origin = request.headers.get('origin');
+    const site = request.headers.get('sec-fetch-site');
+    if ((origin && origin !== url.origin) || (!origin && site && site !== 'same-origin')) return page(notFoundPage(), 403);
+    const ip = clientIp(request);
+    try {
+      await hitLimit(env, `accept:${ip}`, 20, 3600000, 'Příliš mnoho pokusů.');
+    } catch {
+      const { q, c } = await load();
+      return page(quotePage({ q, c, token, state: acceptState(q, today()), error: 'Příliš mnoho pokusů z této sítě. Zkuste to za hodinu.' }), 429);
+    }
+    const form = await request.formData().catch(() => null);
+    const name = str(form && form.get('name'), 120);
+    const { q, c } = await load();
+    const state = acceptState(q, today());
+    if (!state.can) return page(quotePage({ q, c, token, state }));
+    if (!name) return page(quotePage({ q, c, token, state, error: 'Vyplňte prosím své jméno.' }), 400);
+    const t = now();
+    const res = await env.DB.prepare(
+      `UPDATE quotes SET status = 'prijata', accepted_at = ?3, accepted_by = ?4, accepted_ip = ?5, updated = ?3
+        WHERE id = ?1 AND tenant_id = ?2 AND accepted_at IS NULL AND invoice_no IS NULL AND status IN ('koncept', 'odeslana')`
+    ).bind(row.id, row.tenant_id, t, name, ip).run();
+    if (res.meta.changes && mailReady(env)) {
+      ctx.waitUntil((async () => {
+        const to = await ownerEmails(env, row.tenant_id);
+        if (!to.length) return;
+        const link = `${appUrl(env)}/app#/nabidka/${q.id}`;
+        await sendMail(env, {
+          to, fromName: 'Krafto', subject: `Zákazník přijal nabídku ${q.number}${q.title ? `: ${q.title}` : ''}`,
+          html: layout(`<p style="margin:0 0 14px;"><b>${escHtml(name)}</b> právě přijal(a) nabídku <b>${escHtml(q.number)}</b>${q.title ? ` (${escHtml(q.title)})` : ''} na <b>${escHtml(kc(q.total))}</b>.</p>
+            ${mailButton(link, 'Otevřít nabídku')}<p style="margin:0;color:#5B656B;font-size:13px;">Nabídka je v Krafto označená jako přijatá. Dál můžete vystavit fakturu.</p>`, 'Krafto, cenové nabídky pro řemeslníky.'),
+          text: `${name} přijal(a) nabídku ${q.number} na ${kc(q.total)}.\n${link}`,
+        });
+      })().catch((e) => console.error('accept mail', e)));
+    }
+    return new Response(null, { status: 303, headers: { location: `/n/${token}?prijato=1`, 'cache-control': 'no-store' } });
+  }
+
+  if (request.method !== 'GET') return page(notFoundPage(), 405);
+  const { q, c } = await load();
+  return page(quotePage({ q, c, token, state: acceptState(q, today()), justAccepted: url.searchParams.has('prijato') && !!q.accepted_at }));
+}
+
+const REMIND_CRON = '7 8 * * *';
+// ---------- Připomínky neodpovězených nabídek (zapíná si řemeslník v Nastavení) ----------
+// Jednou denně: nabídky odeslané zákazníkovi před X dny (výchozí 3), které nikdo nepřijal ani nezamítl.
+// Režim „me“: souhrnný e-mail řemeslníkovi. Režim „customer“: zdvořilá připomínka zákazníkovi s odkazem na nabídku.
+async function runReminders(env) {
+  if (!mailReady(env)) return { sent: 0 };
+  const t = now();
+  const { results } = await env.DB.prepare(
+    `SELECT q.id, q.tenant_id, q.number, q.title, q.total, q.customer_name, q.valid_until, q.company_id,
+            json_extract(t.settings, '$.remind') AS mode, t.plan, t.plan_until, t.name AS tenant_name,
+            (SELECT e.to_addr FROM email_log e WHERE e.tenant_id = q.tenant_id AND e.quote_id = q.id AND e.kind = 'quote' AND e.status = 'sent' ORDER BY e.created DESC LIMIT 1) AS to_addr
+       FROM quotes q JOIN tenants t ON t.id = q.tenant_id
+      WHERE q.status = 'odeslana' AND q.sent_at IS NOT NULL AND q.reminded_at IS NULL AND q.accepted_at IS NULL AND q.invoice_no IS NULL
+        AND t.status = 'active' AND json_extract(t.settings, '$.remind') IN ('me', 'customer')
+        AND q.sent_at < ?1 - COALESCE(json_extract(t.settings, '$.remindDays'), 3) * 86400000
+        AND q.sent_at > ?1 - 60 * 86400000
+      ORDER BY q.tenant_id LIMIT 300`
+  ).bind(t).all();
+  const day = today();
+  let sent = 0;
+  const byTenant = new Map();
+  for (const r of results) {
+    if (r.valid_until && r.valid_until < day) continue;
+    if (!byTenant.has(r.tenant_id)) byTenant.set(r.tenant_id, []);
+    byTenant.get(r.tenant_id).push(r);
+  }
+  for (const [tenantId, list] of byTenant) {
+    try {
+      const mode = list[0].mode;
+      const plan = effectivePlan(list[0].plan, list[0].plan_until).plan;
+      if (mode === 'me') {
+        const to = await ownerEmails(env, tenantId);
+        if (!to.length) continue;
+        const rows = list.map((r) => `<li><a href="${escHtml(`${appUrl(env)}/app#/nabidka/${r.id}`)}">${escHtml(r.number)}</a> ${escHtml(r.customer_name || r.title || '')}, ${escHtml(kc(r.total))}</li>`).join('');
+        await sendMail(env, {
+          to, fromName: 'Krafto', subject: list.length === 1 ? `Nabídka ${list[0].number} zatím bez odpovědi` : `${list.length} nabídky zatím bez odpovědi`,
+          html: layout(`<p style="margin:0 0 10px;">Dobrý den,<br>tyhle nabídky jste poslali zákazníkům a zatím na ně neodpověděli. Možná stojí za to se jim ozvat:</p><ul style="margin:0 0 14px;padding-left:20px;">${rows}</ul>
+            <p style="margin:0;color:#5B656B;font-size:13px;">Připomínky vypnete v Krafto v Nastavení.</p>`, 'Krafto, cenové nabídky pro řemeslníky.'),
+          text: `Nabídky bez odpovědi:\n${list.map((r) => `${r.number} ${r.customer_name || ''} ${kc(r.total)}`).join('\n')}\n\nPřipomínky vypnete v Krafto v Nastavení.`,
+        });
+        sent++;
+      } else {
+        for (const r of list) {
+          if (!r.to_addr || !emailOk(r.to_addr)) continue;
+          try { await checkMailAllowed(env, tenantId, plan); } catch { break; }
+          const { q, c } = await quoteWithCompany(env, tenantId, r.id);
+          const senderName = (c && c.name) || r.tenant_name;
+          const replyTo = (c && emailOk(c.email || '') && c.email) || (await ownerEmails(env, tenantId))[0];
+          const link = shareUrl(env, await ensureShareToken(env, tenantId, r.id));
+          const sign = [senderName, c && c.phone, c && c.email].filter(Boolean).map(escHtml).join('<br>');
+          await sendMail(env, {
+            to: [r.to_addr], fromName: senderName, replyTo, subject: `Připomínka: cenová nabídka ${q.number}${q.title ? `: ${q.title}` : ''}`,
+            html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>před pár dny jsem vám posílal(a) cenovou nabídku${q.title ? ` na ${escHtml(q.title)}` : ''} za <b>${escHtml(kc(q.total))}</b>. Chtěl(a) jsem se zeptat, jestli vám vyhovuje, nebo jestli k ní máte nějaké dotazy.</p>
+              ${mailButton(link, 'Zobrazit a přijmout nabídku')}<p style="margin:0;">S pozdravem<br>${sign}</p>`,
+              'Odesláno přes <a href="https://krafto.cz" style="color:#5B656B;">Krafto</a>. Na tento e-mail můžete rovnou odpovědět, odpověď dorazí odesílateli.'),
+            text: `Dobrý den,\npřed pár dny jsem vám posílal(a) cenovou nabídku${q.title ? ` na ${q.title}` : ''} za ${kc(q.total)}. Vyhovuje vám, nebo k ní máte dotazy?\n\nNabídka online: ${link}\n\nS pozdravem\n${senderName}`,
+          });
+          await env.DB.prepare('INSERT INTO email_log (id, tenant_id, quote_id, to_addr, kind, status, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+            .bind(uid(), tenantId, r.id, r.to_addr, 'reminder', 'sent', now()).run();
+          sent++;
+        }
+      }
+      // Každá nabídka dostane nejvýš jednu připomínku (nové odeslání nabídky ji zase povolí).
+      const ids = list.map((r) => r.id);
+      await env.DB.prepare(`UPDATE quotes SET reminded_at = ?2 WHERE tenant_id = ?1 AND id IN (${ids.map((_, i) => `?${i + 3}`).join(',')})`)
+        .bind(tenantId, now(), ...ids).run();
+    } catch (e) {
+      console.error('reminders', tenantId, e);
+    }
+  }
+  return { sent, quotes: results.length };
+}
+
+route('POST', '/api/admin/reminders', async ({ env }) => json(await runReminders(env)), { admin: true });
 
 route('GET', '/api/quotes/:id/emails', async ({ env, session, params }) => {
   const own = await env.DB.prepare('SELECT 1 FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
@@ -1401,6 +1697,15 @@ export default {
       url.hostname = 'krafto.cz';
       return Response.redirect(url.toString(), 301);
     }
+    if (url.pathname.startsWith('/n/')) {
+      try {
+        return await handlePublic(request, env, url, ctx);
+      } catch (e) {
+        console.error(e);
+        ctx.waitUntil(logError(env, '/n/…', 500, e && e.message).catch(() => {}));
+        return new Response(notFoundPage(), { status: 500, headers: PUBLIC_HEADERS });
+      }
+    }
     if (url.pathname.startsWith('/api/')) {
       try {
         return await handleApi(request, env, url, ctx);
@@ -1418,8 +1723,12 @@ export default {
     return env.ASSETS.fetch(request);
   },
 
-  // Cron (wrangler.jsonc → triggers): noční záloha databáze do R2.
+  // Cron (wrangler.jsonc → triggers): v noci záloha databáze do R2, ráno připomínky nabídek.
   async scheduled(event, env, ctx) {
+    if (event.cron === REMIND_CRON) {
+      ctx.waitUntil(runReminders(env).catch((e) => logError(env, 'cron:reminders', 500, e && e.message).catch(() => {})));
+      return;
+    }
     ctx.waitUntil(scheduledBackup(env).catch((e) => logError(env, 'cron:backup', 500, e && e.message).catch(() => {})));
   },
 };

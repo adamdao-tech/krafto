@@ -65,7 +65,7 @@ export async function getSession(env, request) {
   const token = readCookie(request);
   if (!token || token.length > 100) return null;
   const row = await env.DB.prepare(
-    `SELECT s.user_id, s.tenant_id, s.expires, u.email, u.name, m.role, t.status
+    `SELECT s.user_id, s.tenant_id, s.expires, u.email, u.name, u.email_verified, m.role, t.status
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        JOIN memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id
@@ -80,7 +80,7 @@ export async function getSession(env, request) {
   }
   return {
     sessionId, userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name,
-    status: row.status || 'active', isAdmin: isAdminEmail(env, row.email),
+    status: row.status || 'active', isAdmin: isAdminEmail(env, row.email), verified: !!row.email_verified,
   };
 }
 
@@ -139,3 +139,30 @@ export async function hitLimit(env, key, max, windowMs, message) {
 export const clientIp = (request) => request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || 'local';
 
 export { uid };
+
+// Jednorázové odkazy z e-mailů (ověření e-mailu, nové heslo). V DB je jen hash tokenu.
+export async function createAuthToken(env, userId, kind, ttlMs) {
+  const token = randomToken();
+  const t = now();
+  await env.DB.batch([
+    // Starší nepoužité odkazy stejného druhu přestanou platit, platí jen ten poslední.
+    env.DB.prepare('UPDATE auth_tokens SET used = ?3 WHERE user_id = ?1 AND kind = ?2 AND used IS NULL').bind(userId, kind, t),
+    env.DB.prepare('INSERT INTO auth_tokens (id, user_id, kind, expires, created) VALUES (?1, ?2, ?3, ?4, ?5)')
+      .bind(await sha256(token), userId, kind, t + ttlMs, t),
+    env.DB.prepare('DELETE FROM auth_tokens WHERE expires < ?1').bind(t - 7 * 86400000),
+  ]);
+  return token;
+}
+
+// Spotřebuje platný token a vrátí user_id, jinak null. Jde použít jen jednou.
+export async function consumeAuthToken(env, token, kind) {
+  const t = String(token || '');
+  if (t.length < 20 || t.length > 100) return null;
+  const id = await sha256(t);
+  const res = await env.DB.prepare('UPDATE auth_tokens SET used = ?3 WHERE id = ?1 AND kind = ?2 AND used IS NULL AND expires > ?3 RETURNING user_id')
+    .bind(id, kind, now()).first();
+  return res ? res.user_id : null;
+}
+
+// Náhodný token pro veřejný odkaz na nabídku.
+export const newShareToken = () => randomToken().slice(0, 32);
