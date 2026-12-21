@@ -930,7 +930,8 @@ function renderImport() {
       <div class="proposal">
         ${res.pages ? `<p class="muted">Přečteny strany ${res.pages.from}–${res.pages.to} z ${res.pages.total}${res.pages.to < res.pages.total ? '. Další strany načtete stejně, jen zadejte jiný rozsah.' : '.'}</p>` : ''}
         ${res.warnings.length ? `<p>Zkontrolujte:</p><ul>${res.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-        ${res.items.length ? `<p><b>Nalezeno ${res.items.length} položek.</b> Odškrtněte, co nechcete, a upravte případné chyby.</p>
+        ${res.items.length ? `<p><b>Nalezeno ${res.items.length} položek.</b> Odškrtněte, co nechcete, a upravte případné chyby. Uložit můžete kdykoli tlačítkem dole na obrazovce.</p>
+          <div class="row"><button type="button" class="quiet" data-act="impAll" data-on="1">Vybrat vše</button><button type="button" class="quiet" data-act="impAll" data-on="0">Zrušit výběr</button></div>
           <div class="table-wrap"><table class="imp"><thead><tr><th></th><th>Kategorie</th><th>Název</th><th>Jedn.</th><th>Druh</th><th class="right">Cena bez DPH</th></tr></thead><tbody>
           ${res.items.map((i, k) => `<tr data-imp="${k}">
             <td class="chk"><input type="checkbox" data-impf="checked" ${i.checked ? 'checked' : ''} aria-label="Uložit položku"></td>
@@ -940,7 +941,8 @@ function renderImport() {
             <td class="kind"><select data-impf="kind" aria-label="Druh">${Object.entries(KIND).map(([kk, v]) => `<option value="${kk}" ${i.kind === kk ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
             <td class="price"><input data-impf="price" value="${esc(nf.format(i.price))}" inputmode="decimal" placeholder="Cena" aria-label="Cena bez DPH"></td>
           </tr>`).join('')}</tbody></table></div>
-          <div class="row" style="margin-top:12px"><button class="primary" data-act="saveImport">Uložit vybrané do ceníku</button><button class="quiet" data-act="clearImport">Zahodit</button></div>`
+          <div class="imp-save"><span id="impCount">${impCountText()}</span>
+            <div class="row"><button class="quiet" data-act="clearImport">Zahodit</button><button class="primary" data-act="saveImport">Uložit vybrané do ceníku</button></div></div>`
           : '<p class="muted">V dokumentu jsem nenašel žádné položky s cenou.</p>'}
       </div>` : ''}`;
 }
@@ -1021,6 +1023,13 @@ async function runImport(btn) {
     S.imp.open = true;
     renderImport();
   } catch (e) { toast(e.message); busy(btn, false); }
+}
+
+// Lišta s uložením se drží dole na obrazovce, ať jde uložit i uprostřed dlouhého ceníku.
+function impCountText() {
+  const items = (S.imp.result && S.imp.result.items) || [];
+  const n = items.filter((i) => i.checked).length;
+  return `Vybráno <b>${n}</b> z ${items.length} položek`;
 }
 
 async function saveImport(btn) {
@@ -1748,6 +1757,12 @@ const actions = {
   sendSelf: (el) => sendQuote(el.closest('form'), true),
   closeDlg: (el) => el.closest('dialog').close(),
   orderPack: (el) => orderPack(el),
+  impAll: (el) => {
+    const on = el.dataset.on === '1';
+    S.imp.result.items.forEach((i) => { i.checked = on; });
+    $$('[data-impf=checked]').forEach((c) => { c.checked = on; });
+    const c = $('#impCount'); if (c) c.innerHTML = impCountText();
+  },
   share: async (el) => {
     busy(el, true, 'Vytvářím…');
     try {
@@ -1955,6 +1970,7 @@ document.addEventListener('input', (e) => {
   } else if (el.dataset.impf) {
     const i = S.imp.result.items[Number(el.closest('tr').dataset.imp)];
     i[el.dataset.impf] = el.type === 'checkbox' ? el.checked : el.dataset.impf === 'price' ? toNum(el.value) : el.value;
+    if (el.type === 'checkbox') { const c = $('#impCount'); if (c) c.innerHTML = impCountText(); }
   } else if (el.dataset.prop) {
     S.intake.result.lines[Number(el.dataset.prop)].checked = el.checked;
   }

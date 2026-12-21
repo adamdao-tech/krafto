@@ -539,3 +539,12 @@ body.pub main { max-width: 860px; }
   .bar .svc span, .bar .logout span { display: none; }
   .bar .logout { min-width: 40px; padding: 0; }
 }
+
+/* Import ceníku: uložení vybraných položek je vždy vidět dole na obrazovce */
+.imp-save { position: sticky; bottom: 0; z-index: 12; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 12px -20px -20px; padding: 12px 20px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line-strong);
+  box-shadow: 0 -6px 16px rgb(0 0 0 / .08); border-radius: 0 0 var(--radius) var(--radius); }
+@media (max-width: 720px) {
+  .imp-save { bottom: calc(60px + env(safe-area-inset-bottom)); padding: 10px 16px; border-radius: 0; }
+  .imp-save .row { width: 100%; } .imp-save .row .primary { flex: 1; }
+}
