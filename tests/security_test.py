@@ -56,6 +56,7 @@ A, X = client('10.0.0.1'), client('10.0.0.2')
 ok(register(A, 'obet@x.cz') == 201, 'registrace A')
 ok(register(X, 'utocnik@x.cz') == 201, 'registrace X')
 sql("UPDATE tenants SET plan='tester'")
+sql("UPDATE users SET email_verified = 1")  # odesílání e-mailů vyžaduje ověřený e-mail
 comp = A.post(B + '/api/companies', json={'name': '<script>alert(1)</script> s.r.o.', 'ico': '27082440', 'bank_account': '2102075758/2010', 'email': 'a@x.cz'}).json()
 item = A.post(B + '/api/items', json={'name': 'Panel', 'unit': 'ks', 'price': 100, 'kind': 'material'}).json()
 q = A.post(B + '/api/quotes').json()

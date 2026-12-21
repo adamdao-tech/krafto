@@ -71,6 +71,9 @@ function setTab(view) {
 }
 
 async function router() {
+  const [, v0, t0] = (location.hash.slice(1) || '').split('/');
+  if (v0 === 'overit' && t0) return verifyEmail(t0);
+  if (v0 === 'heslo' && t0) return showReset(t0);
   if (!S.me) {
     try { S.me = await api('GET', '/api/me'); }
     catch (e) { if (e.status === 401) return; return renderError(e); }
@@ -89,7 +92,11 @@ async function router() {
     if (view === 'nabidka' && id) return await viewQuote(id);
     if (view === 'cenik') return await viewItems();
     if (view === 'firmy') return await viewCompanies(id);
-    if (view === 'nastaveni') { S.me = await api('GET', '/api/me'); return viewSettings(); }
+    if (view === 'nastaveni') {
+      const [me, tr] = await Promise.all([api('GET', '/api/me'), S.trades ? null : api('GET', '/api/trades').catch(() => null)]);
+      S.me = me; if (tr) S.trades = tr.trades;
+      return viewSettings();
+    }
     if (view === 'predplatne') return await viewBilling();
     if (view === 'admin' && isAdmin) return await viewAdmin(id);
     return await viewQuotes();
@@ -105,8 +112,72 @@ function renderError(e) {
 window.addEventListener('hashchange', async () => { await flushSave(); stopDictation(); router(); });
 
 // ---------- Přihlášení ----------
+function authShell(inner) {
+  document.body.classList.remove('authed');
+  $('#bar').hidden = true;
+  render(`<section class="auth">
+    <a class="back small" href="/">← Zpět na krafto.cz</a>
+    <h1 class="brand"><img class="logo-on-light" src="/img/logo.svg" alt="Krafto" width="320" height="84"><img class="logo-on-dark" src="/img/logo-light.svg" alt="Krafto" width="320" height="84"></h1>
+    ${inner}</section>`);
+}
+
+function showForgot() {
+  authShell(`<h2>Zapomenuté heslo</h2>
+    <p>Zadejte e-mail, se kterým se přihlašujete. Pošleme vám odkaz na nastavení nového hesla.</p>
+    <form data-form="forgot" novalidate>
+      <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
+      <p class="err" id="authErr" role="alert"></p>
+      <button class="primary" type="submit">Poslat odkaz</button>
+    </form>
+    <p class="switch"><a href="#" data-act="authMode" data-mode="login">Zpět na přihlášení</a></p>`);
+  $('input', $('#app')).focus();
+}
+
+function showReset(token) {
+  authShell(`<h2>Nové heslo</h2>
+    <form data-form="reset" novalidate>
+      <input type="hidden" name="token" value="${esc(token)}">
+      <label>Nové heslo<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+      <p class="muted small">Aspoň 10 znaků. Po uložení se odhlásíte ze všech zařízení a přihlásíte se novým heslem.</p>
+      <p class="err" id="authErr" role="alert"></p>
+      <button class="primary" type="submit">Uložit nové heslo</button>
+    </form>`);
+  $('input[name=password]', $('#app')).focus();
+}
+
+async function verifyEmail(token) {
+  authShell('<p class="muted">Ověřuji e-mail…</p>');
+  try {
+    await api('POST', '/api/auth/verify', { token });
+    if (S.me) S.me.user.verified = true;
+    toast('E-mail je potvrzený. Teď můžete posílat nabídky zákazníkům.');
+  } catch (e) {
+    toast(e.message);
+  }
+  location.hash = '#/nabidky';
+}
+
+// Odkaz na podmínky a zpracování údajů při registraci (zapne se, až budou stránky s údaji provozovatele hotové).
+const LEGAL_NOTE = '';
+
+// Turnstile (ochrana registrace před boty) se načte, jen když je na serveru zapnutý.
+async function mountTurnstile() {
+  try {
+    if (!S.config) S.config = await api('GET', '/api/config');
+    const key = S.config.turnstileSiteKey;
+    const box = $('#ts');
+    if (!key || !box) return;
+    if (!window.turnstile) {
+      await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+    }
+    box.hidden = false;
+    window.turnstile.render(box, { sitekey: key, language: 'cs' });
+  } catch { /* bez Turnstile registrace pokračuje a server rozhodne */ }
+}
+
 function showAuth(mode) {
   mode = mode || (location.hash.startsWith('#/registrace') ? 'register' : 'login');
+  if (mode === 'forgot') return showForgot();
   document.body.classList.remove('authed');
   $('#bar').hidden = true;
   const reg = mode === 'register';
@@ -119,10 +190,12 @@ function showAuth(mode) {
       ${reg ? `
         <label>Vaše jméno<input name="name" autocomplete="name" required></label>
         <label>Název firmy nebo živnosti<input name="companyName" autocomplete="organization"></label>
-        <label>Obor<input name="trade" placeholder="např. ploty a brány, obklady, elektro"></label>` : ''}
+        <label>Obor<select name="tradeKey" id="regTrade"><option value="">Vyberte obor…</option></select></label>
+        <label id="regTradeOther" hidden>Jiný obor<input name="trade" placeholder="např. kominík, klempíř"></label>` : ''}
       <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
       <label>Heslo<input name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="${reg ? 10 : 1}" required></label>
-      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma: jedna nabídka a 5 dotazů na AI, bez platební karty.</p>' : ''}
+      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma: jedna nabídka a 5 dotazů na AI, bez platební karty.</p><div id="ts" class="ts" hidden></div>${LEGAL_NOTE}' : ''}
+      ${reg ? '' : '<p class="small"><a href="#" data-act="authMode" data-mode="forgot">Zapomenuté heslo?</a></p>'}
       <p class="err" id="authErr" role="alert"></p>
       <button class="primary" type="submit">${reg ? 'Založit účet' : 'Přihlásit se'}</button>
     </form>
@@ -131,6 +204,13 @@ function showAuth(mode) {
       : 'Ještě nemáte účet? <a href="#" data-act="authMode" data-mode="register">Založte si ho zdarma</a>'}</p>
   </section>`);
   $('input', $('#app')).focus();
+  if (reg) {
+    mountTurnstile();
+    api('GET', '/api/trades').then((r) => {
+      const sel = $('#regTrade');
+      if (sel) sel.insertAdjacentHTML('beforeend', r.trades.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('') + '<option value="jine">Jiný obor</option>');
+    }).catch(() => {});
+  }
 }
 
 async function submitAuth(form, kind) {
@@ -154,6 +234,7 @@ async function submitAuth(form, kind) {
     if (location.hash === target) router(); else location.hash = target;
   } catch (e) {
     $('#authErr').textContent = e.message;
+    if (window.turnstile && $('#ts') && !$('#ts').hidden) { try { window.turnstile.reset($('#ts')); } catch { /* nic */ } }
     busy(btn, false);
   }
 }
@@ -187,6 +268,8 @@ async function viewQuotes() {
       <button class="primary" data-act="newQuote">Nová nabídka</button>
     </div>
     ${planNote()}
+    ${S.me.user.verified === false ? `<div class="plan-note"><p><b>Potvrďte svůj e-mail.</b> Poslali jsme vám odkaz na ${esc(S.me.user.email)}. Dokud ho nepotvrdíte, nejde posílat nabídky zákazníkům e-mailem. <button type="button" class="quiet" data-act="resendVerify">Poslat odkaz znovu</button></p></div>` : ''}
+    ${installHint()}
     ${setup.length ? `<div class="hint"><p><b>Dva kroky na začátek</b></p>${setup.map((s) => `<p>${s}</p>`).join('')}</div>` : ''}
     ${S.quotes.length
       ? `<ul class="list">${S.quotes.map(quoteRow).join('')}</ul>`
@@ -383,7 +466,10 @@ async function saveQuote() {
   payload.lines = q.lines.map(({ item_id, kind, name, unit, qty, unit_price }) => ({ item_id, kind, name, unit, qty, unit_price }));
   try {
     const r = await api('PUT', `/api/quotes/${q.id}`, payload);
+    const accepted = r.accepted_at && !q.accepted_at;
     Object.assign(q, r);
+    const sel = $('[data-q=status]'); if (sel && r.status && sel.value !== r.status) sel.value = r.status;
+    if (accepted) toast(`Zákazník nabídku přijal${r.accepted_by ? ` (${r.accepted_by})` : ''}.`);
     setSaved('Uloženo');
   } catch (e) {
     setSaved('Neuloženo');
@@ -685,8 +771,31 @@ async function showDocView(view) {
   const c = quoteTotals().company;
   const warn = !c ? '<p class="plan-note">Na dokumentu chybí dodavatel. Vyberte firmu v Konceptu, případně ji přidejte v záložce Firmy.</p>'
     : !ibanOf(c) ? '<p class="plan-note">QR platba se nezobrazí, protože firma nemá vyplněné číslo účtu ani IBAN. Doplníte ho v záložce Firmy.</p>' : '';
-  dv.innerHTML = `${top}${warn}<div class="paper">${docHtml(view)}</div>`;
+  dv.innerHTML = `${top}${warn}${view === 'quote' ? shareBox() : ''}${inv ? eetNote() : ''}<div class="paper">${docHtml(view)}</div>`;
   window.scrollTo(0, 0);
+}
+
+// Odkaz pro zákazníka: nabídku si prohlédne a přijme tlačítkem, aniž by musel mít účet.
+function shareBox() {
+  const q = S.quote;
+  const url = q.share_token ? `${location.origin}/n/${q.share_token}` : '';
+  const accepted = q.accepted_at
+    ? `<p><b>Zákazník nabídku přijal ${esc(new Date(q.accepted_at).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' }))}</b>${q.accepted_by ? ` (${esc(q.accepted_by)})` : ''}.</p>` : '';
+  return `<section class="section share">
+    <h2>Odkaz pro zákazníka</h2>
+    ${accepted}
+    ${url ? `<p class="muted">Zákazník na odkazu uvidí nabídku a může ji přijmout tlačítkem „Přijímám nabídku“. Přijde vám o tom e-mail.</p>
+      <div class="share-row"><input readonly value="${esc(url)}" aria-label="Odkaz na nabídku" id="shareUrl">
+      <button type="button" data-act="copyShare">Kopírovat</button><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Otevřít</a>
+      <button type="button" class="quiet" data-act="unshare">Zrušit odkaz</button></div>`
+    : `<p class="muted">Vytvořte odkaz, který pošlete zákazníkovi třeba přes SMS nebo WhatsApp. Uvidí na něm nabídku a přijme ji jedním tlačítkem. Při odeslání e-mailem se odkaz přidá sám.</p>
+      <div class="row"><button type="button" data-act="share">Vytvořit odkaz</button></div>`}
+  </section>`;
+}
+
+// EET 2.0 od 1. 1. 2027: platba při osobním kontaktu (hotově, kartou i QR kódem na místě) se eviduje.
+function eetNote() {
+  return `<p class="plan-note small">Od 1. 1. 2027 platí EET 2.0. Když vám zákazník fakturu zaplatí přímo na místě (hotově, kartou nebo QR kódem při předání), může jít o tržbu, kterou je potřeba evidovat. Převod z účtu bez osobního setkání se neeviduje. Zda se vás evidence týká, ověřte s účetní nebo na <a href="https://eet.gov.cz" target="_blank" rel="noopener">eet.gov.cz</a>.</p>`;
 }
 
 async function issueInvoice(btn) {
@@ -748,7 +857,12 @@ async function viewItems() {
 function renderItemsTable() {
   const words = searchWords(S.itemFilter);
   const list = S.items.filter((i) => { const t = fold(`${i.name} ${i.category}`); return words.every((w) => t.includes(w)); });
-  if (!S.items.length) { $('#itemsTable').innerHTML = '<p class="muted">Ceník je prázdný. Nahrajte ho z dokumentu nebo přidejte položky ručně.</p>'; return; }
+  if (!S.items.length) {
+    const tk = settings().tradeKey;
+    $('#itemsTable').innerHTML = `<p class="muted">Ceník je prázdný. Nahrajte ho z dokumentu nebo přidejte položky ručně.</p>
+      ${tk ? '<p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p><p class="muted small">Vloží typické položky bez cen. Ceny pak doplníte sami.</p>' : '<p class="muted small">Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>'}`;
+    return;
+  }
   let cat = null;
   const rows = list.map((i) => {
     const head = i.category !== cat ? `<tr class="cat"><td colspan="7">${esc(i.category || 'Bez kategorie')}</td></tr>` : '';
@@ -989,7 +1103,8 @@ function viewSettings() {
       <h2>Účet a ceny</h2>
       <div class="grid">
         <label>Název účtu<input name="tenantName" value="${esc(S.me.tenant.name)}"></label>
-        <label>Obor<input name="trade" value="${esc(st.trade)}" placeholder="např. ploty a brány"></label>
+        <label>Obor (šablona)<select name="tradeKey" id="setTrade"><option value="">Bez šablony</option>${(S.trades || []).map((t) => `<option value="${esc(t.id)}" ${st.tradeKey === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
+        <label>Obor vlastními slovy<input name="trade" value="${esc(st.trade)}" placeholder="např. ploty a brány"></label>
         <label>Přirážka na práci (%)<input name="markupWork" value="${esc(nf.format(st.markupWork))}" inputmode="decimal"></label>
         <label>Přirážka na materiál (%)<input name="markupMaterial" value="${esc(nf.format(st.markupMaterial))}" inputmode="decimal"></label>
         <label>Sazba DPH (%)<input name="vatRate" value="${esc(nf.format(st.vatRate))}" inputmode="decimal"></label>
@@ -999,7 +1114,16 @@ function viewSettings() {
         <label>Splatnost faktur (dní)<input name="dueDays" value="${esc(st.dueDays)}" inputmode="numeric"></label>
         <label class="wide">Výchozí poznámka (nepovinné)<textarea name="quoteNote" rows="2">${esc(st.quoteNote)}</textarea></label>
       </div>
-      <p class="muted small">Obor pomáhá AI lépe pochopit vaše zakázky. Změna přirážky se projeví u nově přidaných položek, hotové nabídky zůstanou beze změny.</p>
+      <p class="muted small">Obor pomáhá AI lépe pochopit vaše zakázky. Šablona oboru navíc AI řekne, na co se u zakázky ptát, a v Ceníku nabídne vzorové položky. Změna přirážky se projeví u nově přidaných položek, hotové nabídky zůstanou beze změny.</p>
+      <h2 class="sub-h">Připomínky nabídek</h2>
+      <div class="grid">
+        <label>Když zákazník neodpoví<select name="remind">
+          <option value="off" ${st.remind === 'customer' || st.remind === 'me' ? '' : 'selected'}>Nic nedělat</option>
+          <option value="me" ${st.remind === 'me' ? 'selected' : ''}>Připomenout mně e-mailem</option>
+          <option value="customer" ${st.remind === 'customer' ? 'selected' : ''}>Poslat zákazníkovi zdvořilou připomínku</option></select></label>
+        <label>Po kolika dnech<input name="remindDays" value="${esc(st.remindDays || 3)}" inputmode="numeric"></label>
+      </div>
+      <p class="muted small">Připomínka odejde ráno, jen jednou ke každé nabídce, a jen když nabídku zákazník mezitím nepřijal. Zákazníkovi odejde pod vaším jménem s odkazem na nabídku.</p>
       <div class="row"><button class="primary" type="submit">Uložit nastavení</button></div>
     </form>
     ${planSection()}
@@ -1008,7 +1132,8 @@ function viewSettings() {
       <p>${esc(S.me.user.email)}</p>
       <button data-act="logout">Odhlásit se</button>
     </section>
-    <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>`);
+    <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>
+    <section class="section" id="install">${installSection()}</section>`);
   renderTwofa();
 }
 
@@ -1187,6 +1312,8 @@ async function openSendDialog(kind = 'quote') {
     <label>E-mail zákazníka<input name="to" type="email" inputmode="email" autocomplete="off" value="${esc(q.customer_email)}" placeholder="zakaznik@example.cz"></label>
     <label>Zpráva<textarea name="message" rows="7">${esc(defaultMessage(kind))}</textarea></label>
     <label class="check"><input type="checkbox" name="copy" checked> Poslat kopii i mně (${esc(S.me.user.email)})</label>
+    ${kind === 'quote' ? '<label class="check"><input type="checkbox" name="link" checked> Přidat odkaz, kde zákazník nabídku přijme jedním tlačítkem</label>' : ''}
+    ${S.me.user.verified === false ? '<p class="err">Nejdřív potvrďte svůj e-mail, odkaz jsme vám poslali při registraci.</p>' : ''}
     <p class="muted small">Odejde z adresy nabidky@krafto.cz pod vaším jménem, s ${kind === 'invoice' ? 'fakturou' : 'nabídkou'} v PDF. Když zákazník odpoví, odpověď přijde vám.</p>
     <ul class="sent-log" id="sentLog"></ul>
     <div class="row">
@@ -1206,7 +1333,7 @@ async function openSendDialog(kind = 'quote') {
 async function sendQuote(form, self) {
   const btn = self ? $('[data-act=sendSelf]', form) : $('button[type=submit]', form);
   const doc = S.sendKind || 'quote';
-  const body = self ? { self: true, doc } : { to: form.to.value.trim(), message: form.message.value, copy: form.copy.checked, doc };
+  const body = self ? { self: true, doc } : { to: form.to.value.trim(), message: form.message.value, copy: form.copy.checked, link: form.link ? form.link.checked : false, doc };
   if (!self && !body.to) { toast('Vyplňte e-mail zákazníka.'); form.to.focus(); return; }
   busy(btn, true, 'Odesílám…');
   try {
@@ -1216,6 +1343,7 @@ async function sendQuote(form, self) {
     if (!self) {
       if (!S.quote.customer_email) { S.quote.customer_email = body.to; const f = $('[data-q=customer_email]'); if (f) f.value = body.to; scheduleSave(); }
       if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
+      if (r.share_token && !S.quote.share_token) { S.quote.share_token = r.share_token; if (S.docView === 'quote') showDocView('quote'); }
     }
   } catch (e) { toast(e.message); }
   busy(btn, false);
@@ -1599,6 +1727,49 @@ const actions = {
   sendSelf: (el) => sendQuote(el.closest('form'), true),
   closeDlg: (el) => el.closest('dialog').close(),
   orderPack: (el) => orderPack(el),
+  share: async (el) => {
+    busy(el, true, 'Vytvářím…');
+    try {
+      const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/share`);
+      S.quote.share_token = r.url.split('/n/')[1];
+      showDocView('quote');
+    } catch (e) { toast(e.message); busy(el, false); }
+  },
+  copyShare: async () => {
+    const v = $('#shareUrl').value;
+    try { await navigator.clipboard.writeText(v); toast('Odkaz zkopírován.'); } catch { $('#shareUrl').select(); toast('Odkaz označen, zkopírujte ho.'); }
+  },
+  unshare: async () => {
+    if (!confirm('Zrušit odkaz? Zákazník, který ho má, nabídku už neotevře. Nový odkaz můžete kdykoli vytvořit.')) return;
+    try { await api('DELETE', `/api/quotes/${encodeURIComponent(S.quote.id)}/share`); S.quote.share_token = null; showDocView('quote'); toast('Odkaz zrušen.'); } catch (e) { toast(e.message); }
+  },
+  installApp: async () => {
+    if (!S.installPrompt) return;
+    S.installPrompt.prompt();
+    try { await S.installPrompt.userChoice; } catch { /* zrušeno */ }
+    S.installPrompt = null;
+    const box = $('#install'); if (box) box.innerHTML = installSection();
+    const h = $('#installHint'); if (h) h.remove();
+  },
+  hideInstall: () => { try { localStorage.setItem('krafto-install-hint', '0'); } catch { /* nic */ } const h = $('#installHint'); if (h) h.remove(); },
+  resendVerify: async (el) => {
+    busy(el, true, 'Posílám…');
+    try { const r = await api('POST', '/api/auth/resend-verify'); toast(r.verified ? 'E-mail už je potvrzený.' : `Odkaz jsme poslali na ${S.me.user.email}.`); } catch (e) { toast(e.message); }
+    busy(el, false);
+  },
+  tradeItems: async (el) => {
+    const key = settings().tradeKey;
+    if (!key) return;
+    busy(el, true, 'Vkládám…');
+    try {
+      const t = await api('GET', `/api/trades/${encodeURIComponent(key)}`);
+      const have = new Set(S.items.map((i) => fold(i.name)));
+      const items = t.items.filter((i) => !have.has(fold(i.name))).map((i) => ({ ...i, price: 0 }));
+      if (items.length) await api('POST', '/api/items/bulk', { items });
+      toast(`Vloženo ${items.length} vzorových položek. Doplňte k nim ceny.`);
+      await viewItems();
+    } catch (e) { toast(e.message); busy(el, false); }
+  },
   runBackup: async (el) => {
     busy(el, true, 'Zálohuji…');
     try { const r = await api('POST', '/api/admin/backup'); toast(`Záloha hotová: ${r.rows} řádků, ${bytesTxt(r.gzBytes)}.`); viewAdminStatus(); } catch (e) { toast(e.message); busy(el, false); }
@@ -1688,6 +1859,22 @@ document.addEventListener('submit', (e) => {
   if (!kind) return;
   e.preventDefault();
   if (kind === 'login' || kind === 'register') return submitAuth(f, kind);
+  if (kind === 'forgot' || kind === 'reset') {
+    const btn = $('button[type=submit]', f);
+    const data = Object.fromEntries(new FormData(f));
+    busy(btn, true, 'Odesílám…');
+    return api('POST', `/api/auth/${kind}`, data).then(() => {
+      if (kind === 'forgot') {
+        authShell(`<h2>Zkontrolujte e-mail</h2><p>Pokud k adrese <b>${esc(data.email)}</b> existuje účet, poslali jsme na ni odkaz na nové heslo. Platí hodinu. Nevidíte ho? Podívejte se i do spamu.</p>
+          <p class="switch"><a href="#" data-act="authMode" data-mode="login">Zpět na přihlášení</a></p>`);
+      } else {
+        toast('Heslo je změněné. Přihlaste se novým heslem.');
+        location.hash = '';
+        S.me = null;
+        showAuth('login');
+      }
+    }).catch((err) => { $('#authErr').textContent = err.message; busy(btn, false); });
+  }
   if (kind === 'company') return submitCompany(f);
   if (kind === 'settings') return submitSettings(f);
   if (kind === 'sendQuote') return sendQuote(f, false);
@@ -1753,6 +1940,7 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.id === 'regTrade') { $('#regTradeOther').hidden = el.value !== 'jine'; return; }
   if (el.id === 'intakePhotos') { addIntakePhotos([...el.files]); el.value = ''; }
   else if (el.id === 'importFile') {
     const f = el.files[0];
@@ -1773,5 +1961,33 @@ document.addEventListener('change', (e) => {
 });
 
 window.addEventListener('beforeunload', (e) => { if (S.save.timer || S.save.running) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- Aplikace v mobilu (PWA) ----------
+// Service worker drží poslední verzi aplikace pro chvíle bez signálu; data se vždy berou ze serveru.
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installPrompt = e; const box = $('#install'); if (box) box.innerHTML = installSection(); });
+window.addEventListener('appinstalled', () => { S.installPrompt = null; toast('Krafto je nainstalované na ploše.'); });
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isMobile = () => window.matchMedia('(max-width: 720px)').matches || isIos();
+
+function installSection() {
+  if (isStandalone()) return '<h2>Aplikace v mobilu</h2><p>Krafto máte nainstalované jako aplikaci.</p>';
+  const iosSteps = '<ol class="steps"><li>Otevřete krafto.cz v Safari.</li><li>Klepněte na tlačítko Sdílet (čtvereček se šipkou nahoru).</li><li>Vyberte „Přidat na plochu“ a potvrďte.</li></ol>';
+  return `<h2>Aplikace v mobilu</h2>
+    <p>Krafto si můžete dát na plochu telefonu jako aplikaci. Otevře se přes celou obrazovku, bez adresního řádku, a nic se nestahuje z obchodu.</p>
+    ${S.installPrompt ? '<div class="row"><button type="button" class="primary" data-act="installApp">Nainstalovat Krafto</button></div>'
+      : isIos() ? iosSteps
+        : '<p class="muted small">V Chrome nebo Edge otevřete menu prohlížeče a vyberte „Nainstalovat aplikaci“ nebo „Přidat na plochu“.</p>'}`;
+}
+
+function installHint() {
+  let hidden = false;
+  try { hidden = localStorage.getItem('krafto-install-hint') === '0'; } catch { /* bez úložiště nápovědu ukážeme */ }
+  if (hidden || isStandalone() || !isMobile()) return '';
+  return `<div class="hint" id="installHint"><p><b>Krafto jako aplikace v telefonu</b></p>
+    <p>${S.installPrompt ? 'Dejte si Krafto na plochu, otevře se jedním klepnutím.' : isIos() ? 'V Safari klepněte na Sdílet a pak na „Přidat na plochu“.' : 'V menu prohlížeče vyberte „Přidat na plochu“.'}</p>
+    <div class="row">${S.installPrompt ? '<button type="button" class="primary" data-act="installApp">Nainstalovat</button>' : ''}<button type="button" class="quiet" data-act="hideInstall">Už neukazovat</button></div></div>`;
+}
 
 router();

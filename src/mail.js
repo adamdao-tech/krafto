@@ -54,3 +54,7 @@ export function layout(bodyHtml, footer) {
 <p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#5B656B;margin:14px 0 0;">${footer}</p>
 </td></tr></table></body></html>`;
 }
+
+// Tlačítko do e-mailu (tabulka kvůli Outlooku).
+export const mailButton = (url, label) => `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 18px;"><tr><td style="background:#1C2226;border-radius:6px;">
+<a href="${escHtml(url)}" style="display:inline-block;padding:12px 22px;color:#ffffff;text-decoration:none;font-weight:bold;font-family:Arial,Helvetica,sans-serif;">${escHtml(label)}</a></td></tr></table>`;

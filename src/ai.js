@@ -237,7 +237,7 @@ const INTAKE_TOOL = {
   },
 };
 
-export async function proposeLines(env, { text, images, catalog, trade, tenantId, cache = false }) {
+export async function proposeLines(env, { text, images, catalog, trade, tradeHint = '', tenantId, cache = false }) {
   // Položky ceníku dostanou krátká pořadová čísla místo dlouhých ID (šetří zhruba polovinu tokenů).
   // Kategorie se vypisuje jen jako nadpis skupiny, ne u každé položky.
   let cat = null;
@@ -263,7 +263,8 @@ export async function proposeLines(env, { text, images, catalog, trade, tenantId
         'Přidej i příslušenství, které k takové zakázce běžně patří (např. u plotu sloupky, vzpěry do rohů a na konce, napínací drát, beton pod sloupky), ' +
         'i když ho řemeslník nezmínil; množství odhadni podle běžné praxe a do reason napiš „ověřte“ a z čeho odhad vychází. ' +
         'Rozměry z fotek jen odhaduj a označ „ověřte“. ' +
-        'Do questions dej nejvýš 4 nejdůležitější otázky, a to jen na údaje, které výrazně mění množství nebo cenu. Na nic, co jde rozumně odhadnout, se neptej.',
+        'Do questions dej nejvýš 4 nejdůležitější otázky, a to jen na údaje, které výrazně mění množství nebo cenu. Na nic, co jde rozumně odhadnout, se neptej.' +
+        (tradeHint ? `\n\nObor řemeslníka: ${tradeHint}` : ''),
     },
   ];
   const out = await callClaude(env, {
