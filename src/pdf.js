@@ -203,8 +203,13 @@ export async function docPdf(kind, q, c) {
   }
   // Součty vpravo
   let ty = top - 14;
-  if (vatPayer) {
-    for (const [k, v] of [['Základ daně', kc(q.subtotal)], [`DPH ${clean(nf.format(q.vat_rate))} %`, kc(q.vat)]]) {
+  const disc = Number(q.discount) || 0;
+  const sumRows = [
+    ...(disc > 0 ? [['Součet položek', kc(q.subtotal)], [`Sleva ${clean(nf.format(q.discount_pct))} %`, `−${kc(disc)}`]] : []),
+    ...(vatPayer ? [['Základ daně', kc((Number(q.subtotal) || 0) - disc)], [`DPH ${clean(nf.format(q.vat_rate))} %`, kc(q.vat)]] : []),
+  ];
+  if (sumRows.length) {
+    for (const [k, v] of sumRows) {
       text(`${k}: `, right - bold.widthOfTextAtSize(v, 9.5) - reg.widthOfTextAtSize(`${k}: `, 9.5), ty, { color: MUTED });
       text(v, right, ty, { font: bold, align: 'right' });
       ty -= 15;

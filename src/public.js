@@ -45,7 +45,8 @@ export function quoteDocHtml(q, c) {
     <div class="doc-bottom">
       ${qrBox}
       <div class="doc-totals">
-        ${vatPayer ? `<div>Základ daně: <b>${esc(kc(q.subtotal))}</b></div><div>DPH ${nf.format(q.vat_rate)} %: <b>${esc(kc(q.vat))}</b></div>` : ''}
+        ${Number(q.discount) > 0 ? `<div>Součet položek: <b>${esc(kc(q.subtotal))}</b></div><div>Sleva ${nf.format(q.discount_pct)} %: <b>−${esc(kc(q.discount))}</b></div>` : ''}
+        ${vatPayer ? `<div>Základ daně: <b>${esc(kc((Number(q.subtotal) || 0) - (Number(q.discount) || 0)))}</b></div><div>DPH ${nf.format(q.vat_rate)} %: <b>${esc(kc(q.vat))}</b></div>` : ''}
         <div class="big">Cena celkem: <b>${esc(kc(total))}</b></div>
         ${dep ? `<div>Záloha ${nf.format(dep.pct)} %: <b>${esc(kc(dep.amount))}</b></div><div class="muted">Doplatek: <b>${esc(kc(total - dep.amount))}</b></div>` : ''}
       </div>

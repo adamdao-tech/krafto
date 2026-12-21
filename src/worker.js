@@ -677,8 +677,11 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   const vatPayer = company ? company.vat_payer : 0;
   const vatRate = num(q.vat_rate);
   const subtotal = round2(lines.reduce((s, l) => s + l.qty * l.unit_price, 0));
-  const vat = vatPayer ? round2(subtotal * vatRate / 100) : 0;
-  const total = round2(subtotal + vat);
+  // Sleva na celou nabídku: procento zadá řemeslník, částku a součty počítá kód. DPH až ze základu po slevě.
+  const discountPct = Math.min(100, Math.max(0, round2(num(b.discount_pct))));
+  const discount = round2(subtotal * discountPct / 100);
+  const vat = vatPayer ? round2((subtotal - discount) * vatRate / 100) : 0;
+  const total = round2(subtotal - discount + vat);
   // Vystavená faktura je účetní doklad: částky, dodavatel a odběratel se už nesmí měnit.
   if (q.invoice_no && (total !== round2(num(q.total)) || (company ? company.id : null) !== q.company_id || str(b.customer_name, 200) !== (q.customer_name || ''))) {
     throw new HttpError(409, `K nabídce je vystavená faktura ${q.invoice_no}, položky, ceny ani odběratele už nejde měnit. Pro změnu vytvořte novou nabídku.`);
@@ -694,12 +697,13 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
       `UPDATE quotes SET company_id = ?3, status = CASE WHEN accepted_at IS NOT NULL AND status = 'prijata' AND ?4 IN ('koncept', 'odeslana') THEN status ELSE ?4 END, title = ?5, customer_name = ?6, customer_address = ?7, customer_email = ?8,
               customer_phone = ?9, customer_ico = ?10, valid_until = ?11, note = ?12, vat_payer = ?13,
               subtotal = ?14, vat = ?15, total = ?16, updated = ?17, payment_terms = ?18, extra_work = ?19,
-              invoice_issued = COALESCE(?20, invoice_issued), invoice_duzp = COALESCE(?21, invoice_duzp), invoice_due = COALESCE(?22, invoice_due)
+              invoice_issued = COALESCE(?20, invoice_issued), invoice_duzp = COALESCE(?21, invoice_duzp), invoice_due = COALESCE(?22, invoice_due),
+              discount_pct = ?23, discount = ?24
         WHERE id = ?1 AND tenant_id = ?2`
     ).bind(params.id, tenantId, company ? company.id : null, status, text.title, text.customer_name, text.customer_address,
       text.customer_email, text.customer_phone, text.customer_ico, text.valid_until, text.note, vatPayer,
       subtotal, vat, total, now(), text.payment_terms, text.extra_work,
-      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due)),
+      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due), discountPct, discount),
     env.DB.prepare('DELETE FROM quote_lines WHERE tenant_id = ?1 AND quote_id = ?2').bind(tenantId, params.id),
     ...lines.map((l) => env.DB.prepare(
       'INSERT INTO quote_lines (id, tenant_id, quote_id, position, item_id, kind, name, unit, qty, unit_price) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)'
@@ -707,7 +711,7 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   ];
   await env.DB.batch(stmts);
   const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
-  return json({ subtotal, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by });
+  return json({ subtotal, discount, discount_pct: discountPct, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by });
 });
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {

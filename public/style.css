@@ -595,3 +595,10 @@ table.lines tr.zero td.price input { border-color: var(--danger); background: co
 tr.kindhead td { padding: 18px 4px 6px; font-size: 18px; font-weight: 800; border-bottom: 2px solid var(--ink); font-variation-settings: "wdth" 118; }
 table.items tr.kindhead { display: block; } table.items tr.kindhead td { display: block; }
 @media (min-width: 721px) { table.items tr.kindhead { display: table-row; } table.items tr.kindhead td { display: table-cell; } }
+
+/* Pod položkami nabídky: vlastní položka a sleva */
+.lines-foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.lines-foot .discount { flex-direction: column; align-items: flex-end; text-align: right; }
+.lines-foot .pct { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: var(--ink); }
+.lines-foot .pct input { width: 90px; text-align: right; }
+@media (max-width: 720px) { .lines-foot .discount { align-items: flex-start; text-align: left; } .lines-foot > button { width: 100%; } }
