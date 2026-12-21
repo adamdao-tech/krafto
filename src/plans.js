@@ -58,6 +58,10 @@ export function aiLimitFor(plan, aiLimit) {
 
 // Ověří limity a započítá n dotazů na AI (dlouhý ceník = víc dotazů). Volat těsně před dotazem na AI.
 export async function useAi(env, tenant, n = 1) {
+  // Globální denní rozpočet na AI pro celou platformu (ochrana kreditu Claude API před zneužitím).
+  const budget = Number(env.AI_GLOBAL_DAILY_USD) || 10;
+  const spent = await env.DB.prepare('SELECT COALESCE(SUM(cost_uusd), 0) AS u FROM ai_usage WHERE day = ?1').bind(today()).first();
+  if (spent.u >= budget * 1e6) throw new HttpError(503, 'AI je dnes přetížená. Nabídku zatím sestavte ručně z ceníku, zítra AI zase poběží.');
   const u = await getUsage(env, tenant.id);
   const daily = Number(env.AI_DAILY_LIMIT) || 40;
   if (u.aiToday + n > daily) {

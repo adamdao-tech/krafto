@@ -225,6 +225,7 @@ async function viewQuote(id) {
     </div>
 
     <div id="editor"${S.docView && S.docView !== 'edit' ? ' hidden' : ''}>
+    ${qq.invoice_no ? `<p class="plan-note">K nabídce je vystavená faktura ${esc(qq.invoice_no)}. Položky, ceny a odběratele už nejde měnit, upravit jde jen poznámky a data faktury. Pro změnu vytvořte novou nabídku.</p>` : ''}
     <section class="section">
       <h2>Zákazník</h2>
       <div class="grid">
@@ -511,7 +512,8 @@ async function loadCanvas(file, max) {
 async function addIntakePhotos(files) {
   for (const file of files) {
     if (S.intake.images.length >= 6) { toast('Najednou jde poslat max. 6 fotek.'); break; }
-    try { S.intake.images.push((await loadCanvas(file, 1568)).toDataURL('image/jpeg', 0.82)); } catch (e) { toast(e.message); }
+    // 1280 px na delší straně: AI na fotce vidí dost a stojí zhruba o třetinu méně tokenů než 1568 px.
+    try { S.intake.images.push((await loadCanvas(file, 1280)).toDataURL('image/jpeg', 0.82)); } catch (e) { toast(e.message); }
   }
   renderIntake();
 }
@@ -827,6 +829,40 @@ function renderImportKeepText() {
   if (d) d.classList.remove('over');
 }));
 
+// Import s průběhem: server posílá řádky JSON (start, progress, result/error).
+async function importStream(fd, onProgress) {
+  let res;
+  try { res = await fetch('/api/ai/import-pricelist', { method: 'POST', body: fd, credentials: 'same-origin' }); }
+  catch { throw new ApiError(0, 'Nejste připojeni k internetu.'); }
+  if (!(res.headers.get('content-type') || '').includes('ndjson')) {
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { S.me = null; showAuth(); }
+    if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`);
+    return data;
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', result = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += dec.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const ev = JSON.parse(line);
+      if (ev.type === 'progress') onProgress(ev.done, ev.total);
+      else if (ev.type === 'start') onProgress(0, ev.parts);
+      else if (ev.type === 'error') throw new ApiError(ev.status || 500, ev.error);
+      else if (ev.type === 'result') result = ev;
+    }
+    if (done) break;
+  }
+  if (!result) throw new ApiError(0, 'Spojení se přerušilo. Zkuste to znovu.');
+  return result;
+}
+
 async function runImport(btn) {
   const file = S.imp.file;
   const text = $('#importText').value;
@@ -839,9 +875,12 @@ async function runImport(btn) {
   S.imp.from = from; S.imp.to = to;
   if (from) fd.append('from', from);
   if (to) fd.append('to', to);
-  busy(btn, true, file && file.size > 500000 ? 'Čtu ceník… (delší PDF může trvat několik minut)' : 'Čtu ceník… (může to trvat i minutu)');
+  fd.append('stream', '1');
+  busy(btn, true, 'Čtu ceník…');
   try {
-    const r = await api('POST', '/api/ai/import-pricelist', fd);
+    const r = await importStream(fd, (done, total) => {
+      if (total > 1) btn.innerHTML = `<span class="spinner" aria-hidden="true"></span> Čtu ceník… přečteno ${done} z ${total} částí`;
+    });
     r.items.forEach((i) => { i.checked = true; });
     S.imp.result = r;
     S.imp.open = true;

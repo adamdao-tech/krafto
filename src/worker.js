@@ -8,7 +8,7 @@
 import { HttpError, json, uid, now, today, readJson, str, num, round2, bufToBase64 } from './util.js';
 import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
-  checkLoginThrottle, recordFailedLogin, isAdminEmail,
+  checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp,
 } from './auth.js';
 import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz } from './pdf.js';
@@ -73,6 +73,15 @@ route('POST', '/api/auth/register', async ({ env, request, secure }) => {
   const companyName = str(b.companyName, 200) || name || email;
   if (!emailOk(email)) throw new HttpError(400, 'Zadejte platný e-mail.');
   if (password.length < 10) throw new HttpError(400, 'Heslo musí mít aspoň 10 znaků.');
+  if (password.length > 200) throw new HttpError(400, 'Heslo je příliš dlouhé.');
+  // E-mail správce nejde zaregistrovat, dokud to výslovně nepovolíme (jinak by se adminem stal, kdo se
+  // pod tou adresou zaregistruje dřív – e-maily zatím neověřujeme).
+  if (isAdminEmail(env, email) && env.ALLOW_ADMIN_SIGNUP !== '1') throw new HttpError(403, 'Tento e-mail nejde zaregistrovat.');
+  // Proti hromadnému zakládání účtů (každý má AI a e-maily zdarma): z jedné IP 5 účtů za hodinu a 20 za den.
+  const ip = clientIp(request);
+  const perHour = Number(env.REGISTER_PER_HOUR) || 5;
+  await hitLimit(env, `reg1h:${ip}`, perHour, 3600000, 'Z této sítě bylo založeno příliš mnoho účtů. Zkuste to za hodinu.');
+  await hitLimit(env, `reg1d:${ip}`, perHour * 4, 86400000, 'Z této sítě bylo dnes založeno příliš mnoho účtů. Zkuste to zítra.');
   if (await env.DB.prepare('SELECT 1 FROM users WHERE email = ?1').bind(email).first()) {
     throw new HttpError(409, 'Účet s tímto e-mailem už existuje. Přihlaste se.');
   }
@@ -95,13 +104,14 @@ route('POST', '/api/auth/register', async ({ env, request, secure }) => {
 route('POST', '/api/auth/login', async ({ env, request, secure }) => {
   const b = await readJson(request);
   const email = str(b.email, 200).toLowerCase();
-  const password = String(b.password || '');
-  await checkLoginThrottle(env, email);
+  const password = String(b.password || '').slice(0, 200);
+  const ip = clientIp(request);
+  await checkLoginThrottle(env, email, ip);
   const user = await env.DB.prepare('SELECT id, pass_hash, pass_salt FROM users WHERE email = ?1').bind(email).first();
   // I pro neexistující účet spočítáme hash, aby se z doby odpovědi nedalo poznat, které e-maily existují.
   const { hash } = await hashPassword(password, user ? user.pass_salt : 'AAAAAAAAAAAAAAAAAAAAAA==');
   if (!user || !safeEqual(hash, user.pass_hash)) {
-    await recordFailedLogin(env, email);
+    await recordFailedLogin(env, email, ip);
     throw new HttpError(401, 'Špatný e-mail nebo heslo.');
   }
   const m = await env.DB.prepare('SELECT tenant_id FROM memberships WHERE user_id = ?1 ORDER BY created LIMIT 1').bind(user.id).first();
@@ -377,7 +387,7 @@ route('GET', '/api/quotes/:id', async ({ env, session, params }) => {
 route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   const b = await readJson(request);
   const tenantId = session.tenantId;
-  const q = await env.DB.prepare('SELECT id, vat_rate FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+  const q = await env.DB.prepare('SELECT id, vat_rate, invoice_no, total, company_id, customer_name FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
 
   // Firma musí patřit stejnému účtu.
@@ -414,6 +424,10 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   const subtotal = round2(lines.reduce((s, l) => s + l.qty * l.unit_price, 0));
   const vat = vatPayer ? round2(subtotal * vatRate / 100) : 0;
   const total = round2(subtotal + vat);
+  // Vystavená faktura je účetní doklad: částky, dodavatel a odběratel se už nesmí měnit.
+  if (q.invoice_no && (total !== round2(num(q.total)) || (company ? company.id : null) !== q.company_id || str(b.customer_name, 200) !== (q.customer_name || ''))) {
+    throw new HttpError(409, `K nabídce je vystavená faktura ${q.invoice_no}, položky, ceny ani odběratele už nejde měnit. Pro změnu vytvořte novou nabídku.`);
+  }
 
   const text = {};
   for (const [k, max] of Object.entries(QUOTE_TEXT)) text[k] = str(b[k], max);
@@ -459,6 +473,9 @@ route('POST', '/api/quotes/:id/files', async ({ env, request, session, params })
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM files WHERE tenant_id = ?1 AND quote_id = ?2').bind(session.tenantId, params.id).first();
   if (count.n >= 30) throw new HttpError(400, 'K nabídce jde nahrát max. 30 fotek.');
+  const used = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS b FROM files WHERE tenant_id = ?1').bind(session.tenantId).first();
+  const capMb = Number(env.STORAGE_LIMIT_MB) || 2048;
+  if (used.b > capMb * 1048576) throw new HttpError(400, `Úložiště fotek je plné (${capMb} MB). Smažte staré fotky, nebo napište na kontakt@krafto.cz.`);
   const form = await request.formData();
   const file = form.get('file');
   if (!file || typeof file === 'string') throw new HttpError(400, 'Chybí soubor.');
@@ -493,19 +510,34 @@ route('DELETE', '/api/files/:id', async ({ env, session, params }) => {
 const MAX_DOC = 15 * 1024 * 1024;
 
 // Dlouhé PDF čte AI po částech: 4 strany na jedno volání (odpověď se vždy vejde do limitu délky),
-// každých 20 stran = 1 dotaz z limitu účtu.
+// každých 20 stran = 1 dotaz z limitu účtu. Souběžně běží IMPORT_CONCURRENCY částí (výchozí 4).
 const PDF_CHUNK = 4, PAGES_PER_QUERY = 20, MAX_PAGES = 60;
 
-route('POST', '/api/ai/import-pricelist', async ({ env, request, session }) => {
+// Dlouhý text (CSV, vložený ceník) se čte po částech podle řádků, ať se odpověď vejde do limitu délky.
+const TEXT_CHUNK = 12000, CHARS_PER_QUERY = 40000;
+function splitText(text) {
+  const out = [];
+  let cur = '';
+  for (const line of text.split('\n')) {
+    if (cur.length + line.length + 1 > TEXT_CHUNK && cur) { out.push(cur); cur = ''; }
+    cur += (cur ? '\n' : '') + line.slice(0, TEXT_CHUNK);
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx }) => {
   const form = await request.formData();
   const file = form.get('file');
   const text = str(form.get('text'), 200000);
+  const wantStream = form.get('stream') === '1';
   const settings = await getSettings(env, session.tenantId);
   const vatRate = settings.settings.vatRate;
   const tenant = { id: session.tenantId, plan: settings.plan, aiLimit: settings.aiLimit };
-  const blocks = [];
+  // Části ke čtení: { label, blocks, text, size } – size = stran nebo znaků (pro počet dotazů).
+  let parts = [];
+  let pdfInfo = null;
   let fileText = '';
-  let parts = null; // části PDF
   if (file && typeof file !== 'string') {
     if (file.size > MAX_DOC) throw new HttpError(400, 'Soubor je větší než 15 MB.');
     const buf = await file.arrayBuffer();
@@ -524,66 +556,120 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session }) => {
       if (sp.encrypted) {
         // Zabezpečené PDF neumíme rozdělit; krátké pošleme celé a necháme AI zkusit štěstí.
         if (sp.total > PDF_CHUNK || from || to) throw new HttpError(400, 'PDF je zabezpečené, takže ho nejde rozdělit na části. Uložte ho bez ochrany (Tisk → Uložit jako PDF), nebo nahrajte fotky stránek.');
-        parts = [{ from: 1, to: sp.total, block: fileBlock('application/pdf', bufToBase64(buf)) }];
+        parts = [{ from: 1, to: sp.total, blocks: [fileBlock('application/pdf', bufToBase64(buf))] }];
       } else {
-        parts = sp.chunks.map((c) => ({ from: c.from, to: c.to, block: fileBlock('application/pdf', bufToBase64(c.bytes)) }));
+        parts = sp.chunks.map((c) => ({ from: c.from, to: c.to, blocks: [fileBlock('application/pdf', bufToBase64(c.bytes))] }));
       }
-      parts.total = sp.total;
+      pdfInfo = { from: sp.from, to: sp.to, total: sp.total };
     } else {
       const block = fileBlock(file.type, bufToBase64(buf));
-      if (block) blocks.push(block);
+      if (block) parts = [{ blocks: [block] }];
       else if (/^text\/|csv|json/.test(file.type) || /\.(csv|txt|tsv)$/i.test(file.name)) fileText = new TextDecoder().decode(buf).slice(0, 200000);
       else throw new HttpError(400, 'Tento typ souboru neumím přečíst. Nahrajte PDF, fotku nebo CSV (z Excelu: Uložit jako → CSV).');
     }
   }
-  if (!parts && !blocks.length && !fileText && !text) throw new HttpError(400, 'Nahrajte ceník nebo vložte text.');
-
   const extra = [fileText, text].filter(Boolean).join('\n\n');
-  let out;
-  if (!parts) {
-    out = await withAi(env, tenant, () => extractPricelist(env, { blocks, text: extra, vatRate, tenantId: session.tenantId }));
-  } else {
-    const pages = parts[parts.length - 1].to - parts[0].from + 1;
-    const queries = Math.max(1, Math.ceil(pages / PAGES_PER_QUERY));
-    await useAi(env, tenant, queries);
-    // Tři části souběžně, aby to bylo rychlé a zároveň nenarazilo na limit rychlosti Claude API.
+  if (!parts.length && !extra) throw new HttpError(400, 'Nahrajte ceník nebo vložte text.');
+  if (!parts.length) parts = splitText(extra).map((t) => ({ blocks: [], text: t }));
+  else if (extra) parts[0].text = extra; // doplňující text k souboru jde s první částí
+
+  const queries = pdfInfo
+    ? Math.max(1, Math.ceil((pdfInfo.to - pdfInfo.from + 1) / PAGES_PER_QUERY))
+    : Math.max(1, Math.ceil(extra.length / CHARS_PER_QUERY));
+  await useAi(env, tenant, queries);
+
+  // Čtení po částech souběžně; onProgress hlásí průběh (pro postupné zobrazení v aplikaci).
+  const run = async (onProgress) => {
     const results = new Array(parts.length);
-    let next = 0;
+    let next = 0, done = 0;
+    const many = parts.length > 1 || (pdfInfo && (pdfInfo.total > parts[0].to || pdfInfo.from > 1));
     const worker = async () => {
       while (next < parts.length) {
         const i = next++;
         const p = parts[i];
         try {
           results[i] = { ok: true, ...(await extractPricelist(env, {
-            blocks: [p.block], text: i === 0 ? extra : '', vatRate, tenantId: session.tenantId,
-            pages: parts.length > 1 || parts.total > p.to ? `${p.from}–${p.to}` : null,
+            blocks: p.blocks, text: p.text || '', vatRate, tenantId: session.tenantId,
+            pages: pdfInfo && many ? `${p.from}–${p.to}` : null,
           })) };
         } catch (e) { results[i] = { ok: false, error: e }; }
+        done++;
+        await onProgress(done, parts.length);
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    const conc = Math.min(8, Math.max(1, Number(env.IMPORT_CONCURRENCY) || 4));
+    await Promise.all(Array.from({ length: Math.min(conc, parts.length) }, worker));
     const failed = results.filter((r) => !r.ok);
     if (failed.length === results.length) {
       await refundAi(env, session.tenantId, queries);
       throw failed[0].error;
     }
-    // Dotazy za části, které se nepovedly, vrátíme.
-    const failedPages = results.reduce((a, r, i) => a + (r.ok ? 0 : parts[i].to - parts[i].from + 1), 0);
-    const refund = Math.floor(failedPages / PAGES_PER_QUERY);
+    // Dotazy za části, které se nepovedly, vrátíme (poměrně podle počtu částí).
+    const refund = Math.floor((failed.length / results.length) * queries);
     if (refund) await refundAi(env, session.tenantId, refund);
-    out = { items: [], warnings: [] };
+    const out = { items: [], warnings: [] };
     results.forEach((r, i) => {
       if (r.ok) { out.items.push(...r.items); out.warnings.push(...r.warnings); }
-      else out.warnings.unshift(`Strany ${parts[i].from}–${parts[i].to}: ${r.error.message} Zkuste je načíst znovu zvlášť.`);
+      else {
+        const where = parts[i].from ? `Strany ${parts[i].from}–${parts[i].to}` : `Část ${i + 1} z ${parts.length}`;
+        out.warnings.unshift(`${where}: ${r.error.message} Zkuste je načíst znovu zvlášť.`);
+      }
     });
-    out.pages = { from: parts[0].from, to: parts[parts.length - 1].to, total: parts.total, queries: queries - refund };
-  }
-  const items = out.items.slice(0, 3000).map((i) => ({
-    category: str(i.category, 120), name: str(i.name, 300), unit: str(i.unit, 20) || 'ks',
-    price: Math.max(0, round2(num(i.price))), kind: KINDS.includes(i.kind) ? i.kind : 'prace',
-  })).filter((i) => i.name);
-  return json({ items, warnings: out.warnings.slice(0, 30).map((w) => str(w, 400)), pages: out.pages || null });
+    const items = out.items.slice(0, 3000).map((it) => ({
+      category: str(it.category, 120), name: str(it.name, 300), unit: str(it.unit, 20) || 'ks',
+      price: Math.max(0, round2(num(it.price))), kind: KINDS.includes(it.kind) ? it.kind : 'prace',
+    })).filter((it) => it.name);
+    return {
+      items, warnings: out.warnings.slice(0, 30).map((w) => str(w, 400)),
+      pages: pdfInfo ? { ...pdfInfo, queries: queries - refund } : null,
+    };
+  };
+
+  if (!wantStream) return json(await run(async () => {}));
+
+  // Postupná odpověď (NDJSON): aplikace ukazuje „přečteno 3 z 13 částí“.
+  const ts = new TransformStream();
+  const writer = ts.writable.getWriter();
+  const enc = new TextEncoder();
+  const send = (obj) => writer.write(enc.encode(`${JSON.stringify(obj)}\n`));
+  ctx.waitUntil((async () => {
+    try {
+      await send({ type: 'start', parts: parts.length });
+      const result = await run((done, total) => send({ type: 'progress', done, total }));
+      await send({ type: 'result', ...result });
+    } catch (e) {
+      if (!(e instanceof HttpError)) console.error(e);
+      await send({ type: 'error', status: e.status || 500, error: e instanceof HttpError ? e.message : 'Na serveru nastala chyba. Zkuste to znovu.' }).catch(() => {});
+    } finally {
+      await writer.close().catch(() => {});
+    }
+  })());
+  return new Response(ts.readable, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' } });
 });
+
+// Velký ceník: AI dostane jen položky, které souvisejí s popisem zakázky (ušetří tokeny a nic se neusekne).
+// Shoda se hledá bez diakritiky a bez koncovek (branka/branky), doplní se zbytek kategorií se shodou.
+const foldCz = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function pickCatalog(all, text, max) {
+  if (all.length <= max) return all;
+  const words = [...new Set(foldCz(text).split(/[^a-z0-9]+/).filter((w) => w.length >= 3)
+    .map((w) => (w.length >= 5 ? w.slice(0, -1) : w)))];
+  if (!words.length) return all.slice(0, max);
+  const scored = all.map((it, i) => {
+    const hay = foldCz(`${it.name} ${it.category}`);
+    let sc = 0;
+    for (const w of words) if (hay.includes(w)) sc += w.length >= 5 ? 2 : 1;
+    return { it, i, sc };
+  });
+  const hitCats = new Set(scored.filter((x) => x.sc > 0).map((x) => x.it.category));
+  scored.forEach((x) => { if (x.sc === 0 && hitCats.has(x.it.category)) x.sc = 0.5; });
+  const chosen = scored.filter((x) => x.sc > 0).sort((a, b) => b.sc - a.sc || a.i - b.i).slice(0, max);
+  if (chosen.length < max) {
+    const have = new Set(chosen.map((x) => x.i));
+    for (const x of scored) { if (chosen.length >= max) break; if (!have.has(x.i)) chosen.push(x); }
+  }
+  return chosen.sort((a, b) => a.i - b.i).map((x) => x.it);
+}
 
 route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   const b = await readJson(request);
@@ -598,11 +684,18 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   }
   if (!text && !images.length) throw new HttpError(400, 'Popište zakázku nebo přidejte fotku.');
   const { settings, aiLimit, plan } = await getSettings(env, session.tenantId);
-  const { results: catalog } = await env.DB.prepare(
-    'SELECT id, category, name, unit, price, kind, markup FROM price_items WHERE tenant_id = ?1 ORDER BY category, name LIMIT 800'
+  const { results: all } = await env.DB.prepare(
+    'SELECT id, category, name, unit, price, kind, markup FROM price_items WHERE tenant_id = ?1 ORDER BY category, name LIMIT 10000'
   ).bind(session.tenantId).all();
+  const maxCat = Number(env.INTAKE_CATALOG_MAX) || 400;
+  const catalog = pickCatalog(all, text, maxCat);
+  // Cache ceníku u Claude API (zápis je o 25 % dražší než běžné čtení) se vyplatí, jen když se ptá znovu
+  // do 5 minut a posílá se celý stejný ceník. Jinak cache nepoužijeme.
+  const last = await env.DB.prepare('SELECT last_intake_at FROM tenants WHERE id = ?1').bind(session.tenantId).first();
+  const useCache = catalog.length === all.length && catalog.length >= 60 && !!last && last.last_intake_at > now() - 5 * 60000;
   const out = await withAi(env, { id: session.tenantId, plan, aiLimit },
-    () => proposeLines(env, { text, images, catalog, trade: settings.trade, tenantId: session.tenantId }));
+    () => proposeLines(env, { text, images, catalog, trade: settings.trade, tenantId: session.tenantId, cache: useCache }));
+  await env.DB.prepare('UPDATE tenants SET last_intake_at = ?2 WHERE id = ?1').bind(session.tenantId, now()).run();
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
     const item = l.item_id ? byId.get(String(l.item_id)) : null;
@@ -730,6 +823,10 @@ route('GET', '/api/quotes/:id/pdf', async ({ env, session, params, url }) => {
 });
 
 async function checkMailAllowed(env, tenantId, plan) {
+  // Globální denní strop pro celou platformu: ochrana domény krafto.cz před zneužitím k rozesílání.
+  const global = Number(env.MAIL_GLOBAL_DAILY) || 500;
+  const g = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE status = 'sent' AND created >= ?1").bind(now() - 86400000).first();
+  if (g.n >= global) throw new HttpError(503, 'Odesílání e-mailů je dnes přetížené. Nabídku zatím stáhněte jako PDF, nebo to zkuste zítra.');
   if (plan === 'free') {
     const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE tenant_id = ?1 AND status = 'sent'").bind(tenantId).first();
     if (r.n >= MAIL_LIMITS.freeTotal) throw new HttpError(402, `Zkušební verze umožňuje odeslat ${MAIL_LIMITS.freeTotal} e-maily. Další odešlete po předplacení tarifu.`);
@@ -808,6 +905,8 @@ route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) 
 });
 
 route('GET', '/api/quotes/:id/emails', async ({ env, session, params }) => {
+  const own = await env.DB.prepare('SELECT 1 FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
+  if (!own) throw new HttpError(404, 'Nabídka nenalezena.');
   const { results } = await env.DB.prepare(
     'SELECT to_addr, kind, status, created FROM email_log WHERE tenant_id = ?1 AND quote_id = ?2 ORDER BY created DESC LIMIT 20'
   ).bind(session.tenantId, params.id).all();
@@ -858,6 +957,8 @@ route('POST', '/api/billing/order', async ({ env, request, session, ctx }) => {
   const plan = PAID.includes(b.plan) ? b.plan : null;
   const months = MONTHS.includes(Number(b.months)) ? Number(b.months) : null;
   if (!plan || !months) throw new HttpError(400, 'Vyberte tarif a délku předplatného.');
+  // Každá objednávka posílá e-maily zákazníkovi i nám, proto nejvýš 5 objednávek za den.
+  await hitLimit(env, `order:${session.tenantId}`, 5, 86400000, 'Dnes jste vytvořili už 5 objednávek. Pokud potřebujete pomoct, napište na kontakt@krafto.cz.');
   // Nezaplacenou objednávku nahradí nová, ať zákazník nemá víc platebních údajů najednou.
   await env.DB.prepare("UPDATE subscriptions SET status = 'cancelled' WHERE tenant_id = ?1 AND status = 'pending'").bind(session.tenantId).run();
   const sub = { id: uid(), plan, months, amount_czk: PRICES[plan][months], status: 'pending', created: now() };
@@ -1040,7 +1141,17 @@ route('GET', '/api/admin/stats', async ({ env }) => {
 
 const NOTICE_KINDS = ['maintenance', 'incident', 'info'];
 
-route('GET', '/api/status', async ({ env }) => {
+route('GET', '/api/status', async ({ env, request, ctx }) => {
+  // Veřejná stránka: odpověď držíme 30 s v cache Cloudflaru, aby se nedala zahltit databáze.
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const cacheKey = new Request(new URL('/api/status', request.url).toString());
+  if (cache) { const hit = await cache.match(cacheKey); if (hit) return hit; }
+  const resp = await statusResponse(env);
+  if (cache) ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+  return resp;
+}, { auth: false });
+
+async function statusResponse(env) {
   const t = now();
   const components = [];
   const add = (id, name, state, note = '') => components.push({ id, name, state, note });
@@ -1086,7 +1197,7 @@ route('GET', '/api/status', async ({ env }) => {
     : activeMaint ? 'maintenance'
       : core.some((c) => c.state === 'degraded') || rest.some((c) => c.state === 'down' || c.state === 'degraded') ? 'degraded' : 'ok';
   return json({ overall, components, notices, checked: t }, 200, { 'cache-control': 'public, max-age=30' });
-}, { auth: false });
+}
 
 route('GET', '/api/admin/errors', async ({ env }) => {
   const { results } = await env.DB.prepare('SELECT created, path, status, message FROM error_log ORDER BY created DESC LIMIT 50').all();
@@ -1132,6 +1243,9 @@ route('DELETE', '/api/admin/notices/:id', async ({ env, params }) => {
 // Záznam chyby serveru: jen cesta (ID nahrazená), stav a krátký popis, žádná data z požadavku.
 async function logError(env, path, status, message) {
   if (!env.DB) return;
+  // Při záplavě chyb (útok, výpadek) nezapisujeme každou: nejvýš 200 za 5 minut.
+  const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM error_log WHERE created >= ?1').bind(now() - 300000).first();
+  if (recent && recent.n >= 200) return;
   const p = path.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':id').slice(0, 120);
   await env.DB.prepare('INSERT INTO error_log (created, path, status, message) VALUES (?1, ?2, ?3, ?4)')
     .bind(now(), p, status, String(message || '').slice(0, 200)).run();
@@ -1144,10 +1258,17 @@ async function handleApi(request, env, url, ctx) {
   const secure = url.protocol === 'https:';
   if (!env.DB) throw new HttpError(500, 'Chybí databáze D1 (binding DB).');
 
-  // Ochrana proti CSRF: změny přijímáme jen ze stejné domény.
+  // Ochrana proti CSRF: změny přijímáme jen ze stejné domény. Bez hlavičky Origin rozhodne Sec-Fetch-Site.
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     const origin = request.headers.get('origin');
-    if (origin && new URL(origin).host !== url.host) throw new HttpError(403, 'Požadavek z cizí stránky byl odmítnut.');
+    let foreign = false;
+    if (origin) { try { foreign = new URL(origin).host !== url.host; } catch { foreign = true; } }
+    else foreign = request.headers.get('sec-fetch-site') === 'cross-site';
+    if (foreign) throw new HttpError(403, 'Požadavek z cizí stránky byl odmítnut.');
+    // Velikost těla ověříme dřív, než ho Worker načte do paměti.
+    const len = Number(request.headers.get('content-length') || 0);
+    const max = /^\/api\/ai\/intake$/.test(url.pathname) ? 45 : /^\/api\/(ai\/import-pricelist|ai\/transcribe|quotes\/[^/]+\/files)$/.test(url.pathname) ? 16 : 2;
+    if (len > max * 1048576) throw new HttpError(413, 'Požadavek je příliš velký.');
   }
 
   for (const r of routes) {
@@ -1155,7 +1276,7 @@ async function handleApi(request, env, url, ctx) {
     const m = r.re.exec(url.pathname);
     if (!m) continue;
     const params = {};
-    r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+    try { r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); }); } catch { throw new HttpError(404, 'Nenalezeno.'); }
     const session = r.auth ? await requireSession(env, request, { allowInactive: r.allowInactive }) : null;
     if (r.admin && !session.isAdmin) throw new HttpError(404, 'Nenalezeno.');
     return r.handler({ request, env, url, params, session, secure, ctx });

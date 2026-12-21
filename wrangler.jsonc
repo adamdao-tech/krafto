@@ -47,7 +47,14 @@
     // Účet pro platby předplatného ve tvaru 123456789/0800 (prázdný = platební údaje pošleme e-mailem)
     "PAY_ACCOUNT": "",
     // Kurz pro přepočet nákladů na AI v adminu
-    "USD_CZK": "21"
+    "USD_CZK": "21",
+    // Ochrana nákladů a zneužití (audit 12/2026)
+    "AI_GLOBAL_DAILY_USD": "10",
+    "MAIL_GLOBAL_DAILY": "500",
+    "STORAGE_LIMIT_MB": "2048",
+    "IMPORT_CONCURRENCY": "4",
+    "INTAKE_CATALOG_MAX": "400",
+    "REGISTER_PER_HOUR": "5"
   },
 
   "observability": { "enabled": true }
