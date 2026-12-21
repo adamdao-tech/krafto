@@ -45,10 +45,22 @@
     // Odesílací adresa nabídek; jméno odesílatele je vždy řemeslníkovo
     "MAIL_FROM": "nabidky@krafto.cz",
     // Účet pro platby předplatného ve tvaru 123456789/0800 (prázdný = platební údaje pošleme e-mailem)
-    "PAY_ACCOUNT": "",
+    "PAY_ACCOUNT": "6289186033/0800",
     // Kurz pro přepočet nákladů na AI v adminu
-    "USD_CZK": "21"
+    "USD_CZK": "21",
+    // Ochrana nákladů a zneužití (audit 12/2026)
+    "AI_GLOBAL_DAILY_USD": "10",
+    "MAIL_GLOBAL_DAILY": "500",
+    "STORAGE_LIMIT_MB": "2048",
+    "IMPORT_CONCURRENCY": "4",
+    "INTAKE_CATALOG_MAX": "400",
+    "REGISTER_PER_HOUR": "5",
+    // Kam chodí upozornění na útratu AI a nepovedenou zálohu
+    "ALERT_EMAIL": "kontakt@krafto.cz"
   },
+
+  // Noční záloha databáze do R2 (01:17 UTC, v Praze 2:17 v zimě a 3:17 v létě)
+  "triggers": { "crons": ["17 1 * * *"] },
 
   "observability": { "enabled": true }
 

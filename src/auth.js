@@ -73,12 +73,13 @@ export async function getSession(env, request) {
       WHERE s.id = ?1`
   ).bind(await sha256(token)).first();
   if (!row) return null;
+  const sessionId = await sha256(token);
   if (row.expires < now()) {
     await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(await sha256(token)).run();
     return null;
   }
   return {
-    userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name,
+    sessionId, userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name,
     status: row.status || 'active', isAdmin: isAdminEmail(env, row.email),
   };
 }
@@ -99,18 +100,42 @@ export async function requireSession(env, request, { allowInactive = false } = {
   return s;
 }
 
-// Jednoduchá ochrana proti hádání hesla: max. 8 neúspěšných pokusů za 15 minut na e-mail.
-export async function checkLoginThrottle(env, key) {
+// Ochrana proti hádání hesla:
+//  - 8 neúspěšných pokusů za 15 minut na kombinaci e-mail + IP (útočník tak nezamkne cizí účet všem),
+//  - 30 neúspěšných pokusů za 15 minut z jedné IP napříč e-maily (zkoušení uniklých hesel),
+//  - 100 neúspěšných pokusů za 15 minut na jeden e-mail odkudkoli (rozprostřený útok).
+const LIMITS = [['ei', 8], ['ip', 30], ['em', 100]];
+const keysFor = (email, ip) => ({ ei: `l:${email}|${ip}`, ip: `ip:${ip}`, em: `em:${email}` });
+
+export async function checkLoginThrottle(env, email, ip = '') {
   const since = now() - 15 * 60000;
-  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE key = ?1 AND ts > ?2').bind(key, since).first();
-  if (row && row.n >= 8) throw new HttpError(429, 'Příliš mnoho pokusů. Zkuste to znovu za 15 minut.');
+  const k = keysFor(email, ip);
+  const row = await env.DB.prepare(
+    `SELECT SUM(key = ?1) AS ei, SUM(key = ?2) AS ip, SUM(key = ?3) AS em
+       FROM login_attempts WHERE key IN (?1, ?2, ?3) AND ts > ?4`
+  ).bind(k.ei, k.ip, k.em, since).first();
+  for (const [name, max] of LIMITS) {
+    if (row && row[name] >= max) throw new HttpError(429, 'Příliš mnoho pokusů. Zkuste to znovu za 15 minut.');
+  }
 }
 
-export async function recordFailedLogin(env, key) {
+export async function recordFailedLogin(env, email, ip = '') {
+  const k = keysFor(email, ip);
+  const t = now();
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO login_attempts (key, ts) VALUES (?1, ?2)').bind(key, now()),
-    env.DB.prepare('DELETE FROM login_attempts WHERE ts < ?1').bind(now() - 86400000),
+    env.DB.prepare('INSERT INTO login_attempts (key, ts) VALUES (?1, ?4), (?2, ?4), (?3, ?4)').bind(k.ei, k.ip, k.em, t),
+    env.DB.prepare('DELETE FROM login_attempts WHERE ts < ?1').bind(t - 86400000),
   ]);
 }
+
+// Obecný počítadlový limit nad stejnou tabulkou (registrace z jedné IP, objednávky…).
+export async function hitLimit(env, key, max, windowMs, message) {
+  const t = now();
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE key = ?1 AND ts > ?2').bind(key, t - windowMs).first();
+  if (row && row.n >= max) throw new HttpError(429, message);
+  await env.DB.prepare('INSERT INTO login_attempts (key, ts) VALUES (?1, ?2)').bind(key, t).run();
+}
+
+export const clientIp = (request) => request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || 'local';
 
 export { uid };

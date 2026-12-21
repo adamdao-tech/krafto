@@ -54,8 +54,15 @@ function strictSchema(schema) {
   return out;
 }
 
+// Jiná adresa API jen pro lokální testy (127.0.0.1); jinam by se poslal klíč.
+function apiUrl(env) {
+  const u = env.ANTHROPIC_API_URL;
+  if (u && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(u)) return u;
+  return API_URL;
+}
+
 async function postClaude(env, body) {
-  const res = await fetch(env.ANTHROPIC_API_URL || API_URL, {
+  const res = await fetch(apiUrl(env), {
     method: 'POST',
     headers: {
       'x-api-key': env.ANTHROPIC_API_KEY,
@@ -230,7 +237,7 @@ const INTAKE_TOOL = {
   },
 };
 
-export async function proposeLines(env, { text, images, catalog, trade, tenantId }) {
+export async function proposeLines(env, { text, images, catalog, trade, tenantId, cache = false }) {
   // Položky ceníku dostanou krátká pořadová čísla místo dlouhých ID (šetří zhruba polovinu tokenů).
   // Kategorie se vypisuje jen jako nadpis skupiny, ne u každé položky.
   let cat = null;
@@ -240,11 +247,11 @@ export async function proposeLines(env, { text, images, catalog, trade, tenantId
     rows.push(`${n + 1} | ${i.name} | ${i.unit}`);
   });
   const content = [
-    // Ceník je mezi dotazy stejný, proto ho Claude API drží v cache (čtení z cache je 20× levnější).
+    // Při opakovaném dotazu do 5 minut drží Claude API ceník v cache (čtení z cache je 20× levnější).
     {
       type: 'text',
       text: `Ceník řemeslníka (číslo | název | jednotka), seskupený podle kategorií:\n${rows.join('\n') || '(ceník je prázdný)'}`,
-      cache_control: { type: 'ephemeral' },
+      ...(cache ? { cache_control: { type: 'ephemeral' } } : {}),
     },
     ...images,
     {

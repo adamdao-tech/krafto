@@ -485,3 +485,8 @@ span.danger { color: var(--danger); }
 .pages-range { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pages-range input { width: 80px; }
 .pages-range .small { flex-basis: 100%; }
+
+/* Dvoufázové ověření: záložní kódy */
+.codes { list-style: none; padding: 0; margin: 12px 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+.codes code { font-size: 15px; letter-spacing: .04em; }
+#twofa .qr { margin: 8px 0; }

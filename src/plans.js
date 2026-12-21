@@ -1,13 +1,14 @@
 // Tarify Krafto. Placený tarif platí do tenants.plan_until, pak se účet vrátí do zkušební verze.
 // quotes: max. vytvořených nabídek celkem (null = neomezeně), aiTotal: AI dotazů celkem (zkušební verze),
 // aiMonth: AI dotazů za kalendářní měsíc, companies: max. fakturačních firem.
-import { HttpError, today } from './util.js';
+import { HttpError, today, now } from './util.js';
+import { sendMail, mailReady, escHtml } from './mail.js';
 
 export const PLANS = {
   free:   { name: 'Zkušební', quotes: 1, aiTotal: 5, aiMonth: null, companies: 1 },
-  start:  { name: 'Start', price: 249, quotes: null, aiTotal: null, aiMonth: 30, companies: 1 },
+  start:  { name: 'Start', price: 249, quotes: null, aiTotal: null, aiMonth: 50, companies: 1 },
   profi:  { name: 'Profi', price: 449, quotes: null, aiTotal: null, aiMonth: 150, companies: 3 },
-  tym:    { name: 'Tým', price: 849, quotes: null, aiTotal: null, aiMonth: 500, companies: 10 },
+  tym:    { name: 'Tým', price: 849, quotes: null, aiTotal: null, aiMonth: 250, companies: 10 },
   tester: { name: 'Tester (zdarma)', quotes: null, aiTotal: null, aiMonth: 300, companies: 10 },
 };
 
@@ -20,6 +21,17 @@ export const PRICES = {
   tym: { 1: 849, 3: 2419, 6: 4579, 12: 8149 },
 };
 export const PAID = Object.keys(PRICES);
+
+// Dokoupení AI dotazů navíc k tarifu (jen Profi a Tým). Dotazy nepropadají a čerpají se až po vyčerpání
+// měsíčního limitu tarifu. Cena vychází z průměrné ceny dotazu (cca 0,71 Kč, viz Excel s cenami AI)
+// s rezervou na náročné dotazy s fotkami: i kdyby šly všechny dotazy s fotkami (cca 1 Kč), balíček se nedostane do ztráty.
+export const PACKS = {
+  ai100: { name: 'AI balíček 100 dotazů', calls: 100, price: 149 },
+  ai300: { name: 'AI balíček 300 dotazů', calls: 300, price: 399 },
+};
+export const PACK_PLANS = ['profi', 'tym'];
+export const isPack = (k) => Object.prototype.hasOwnProperty.call(PACKS, k);
+export const productName = (k) => (isPack(k) ? PACKS[k].name : PLANS[k] ? PLANS[k].name : k);
 
 // Skutečný tarif účtu: zaplacený tarif po datu plan_until propadne do zkušební verze.
 export function effectivePlan(plan, until) {
@@ -56,8 +68,34 @@ export function aiLimitFor(plan, aiLimit) {
   return { limit: aiLimit != null ? Number(aiLimit) : base, period: p.aiTotal != null ? 'total' : 'month' };
 }
 
+// Jednou za den pošle správci upozornění (kind: ai50 = útrata přešla polovinu denního rozpočtu, ai100 = vyčerpán).
+async function budgetAlert(env, kind, spentUsd, budget) {
+  try {
+    if (!mailReady(env)) return;
+    const res = await env.DB.prepare('INSERT OR IGNORE INTO sys_flags (key, created) VALUES (?1, ?2)').bind(`${kind}:${today()}`, now()).run();
+    if (!res.meta.changes) return;
+    const to = String(env.ALERT_EMAIL || 'kontakt@krafto.cz').trim();
+    const what = kind === 'ai100'
+      ? `Denní rozpočet AI (${budget} USD) je vyčerpaný. Do půlnoci UTC AI zákazníkům nepoběží.`
+      : `Útrata za AI dnes přešla polovinu denního rozpočtu: ${spentUsd.toFixed(2)} z ${budget} USD.`;
+    const html = `<p>${escHtml(what)}</p><p>Kdo AI používá nejvíc, najdete v adminu v části Účty. Rozpočet mění proměnná AI_GLOBAL_DAILY_USD ve wrangler.jsonc.</p>`;
+    await sendMail(env, { to: [to], fromName: 'Krafto', subject: kind === 'ai100' ? 'Krafto: denní rozpočet AI vyčerpán' : 'Krafto: útrata AI přešla 50 % denního stropu', html, text: `${what}\nKdo AI používá nejvíc, najdete v adminu v části Účty.` });
+  } catch (e) {
+    console.error('budget alert', e);
+  }
+}
+
 // Ověří limity a započítá n dotazů na AI (dlouhý ceník = víc dotazů). Volat těsně před dotazem na AI.
+// Po vyčerpání měsíčního limitu tarifu se čerpají dokoupené dotazy (tenants.ai_extra).
 export async function useAi(env, tenant, n = 1) {
+  // Globální denní rozpočet na AI pro celou platformu (ochrana kreditu Claude API před zneužitím).
+  const budget = Number(env.AI_GLOBAL_DAILY_USD) || 10;
+  const spent = await env.DB.prepare('SELECT COALESCE(SUM(cost_uusd), 0) AS u FROM ai_usage WHERE day = ?1').bind(today()).first();
+  if (spent.u >= budget * 1e6) {
+    await budgetAlert(env, 'ai100', spent.u / 1e6, budget);
+    throw new HttpError(503, 'AI je dnes přetížená. Nabídku zatím sestavte ručně z ceníku, zítra AI zase poběží.');
+  }
+  if (spent.u >= budget * 0.5e6) await budgetAlert(env, 'ai50', spent.u / 1e6, budget);
   const u = await getUsage(env, tenant.id);
   const daily = Number(env.AI_DAILY_LIMIT) || 40;
   if (u.aiToday + n > daily) {
@@ -68,12 +106,27 @@ export async function useAi(env, tenant, n = 1) {
   const { limit, period } = aiLimitFor(tenant.plan, tenant.aiLimit);
   const used = period === 'total' ? u.aiTotal : u.aiMonth;
   if (used + n > limit) {
-    if (used < limit) {
-      throw new HttpError(402, `Na tohle je potřeba ${n} dotazů na AI, zbývá vám ${limit - used}. Vyberte menší rozsah stran.`);
+    // Část dotazů nad limit tarifu se zkusí vzít z dokoupených (atomicky, jen když jich je dost).
+    const over = Math.min(n, used + n - limit);
+    let covered = false;
+    if (period === 'month') {
+      const r = await env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra - ?2 WHERE id = ?1 AND ai_extra >= ?2').bind(tenant.id, over).run();
+      covered = r.meta.changes > 0;
     }
-    throw new HttpError(402, period === 'total'
-      ? `Zkušební verze obsahuje ${limit} AI dotazů a ty jsou vyčerpané. ${UPGRADE}`
-      : `Tento měsíc jste využili všech ${limit} AI dotazů z tarifu. Další měsíc se obnoví, nebo přejděte na vyšší tarif.`);
+    if (!covered) {
+      const ex = period === 'month' ? await env.DB.prepare('SELECT ai_extra FROM tenants WHERE id = ?1').bind(tenant.id).first() : null;
+      const extra = ex ? ex.ai_extra || 0 : 0;
+      const left = Math.max(0, limit - used) + extra;
+      const canBuy = PACK_PLANS.includes(planKey(tenant.plan));
+      if (left > 0) {
+        throw new HttpError(402, `Na tohle je potřeba ${n} dotazů na AI, zbývá vám ${left}. Vyberte menší rozsah stran${canBuy ? ', nebo si v Předplatném dokupte dotazy' : ''}.`);
+      }
+      throw new HttpError(402, period === 'total'
+        ? `Zkušební verze obsahuje ${limit} AI dotazů a ty jsou vyčerpané. ${UPGRADE}`
+        : canBuy
+          ? `Tento měsíc jste využili všech ${limit} AI dotazů z tarifu. Další dotazy si můžete dokoupit v Předplatném, nebo počkejte na další měsíc.`
+          : `Tento měsíc jste využili všech ${limit} AI dotazů z tarifu. Další měsíc se obnoví, nebo přejděte na vyšší tarif.`);
+    }
   }
   await env.DB.prepare(
     `INSERT INTO ai_usage (tenant_id, day, calls) VALUES (?1, ?2, ?3)
@@ -81,11 +134,20 @@ export async function useAi(env, tenant, n = 1) {
   ).bind(tenant.id, today(), n).run();
 }
 
-// Vrátí dotazy, které kvůli chybě AI neproběhly.
+// Vrátí dotazy, které kvůli chybě AI neproběhly. Pokud šly nad limit tarifu, vrátí je mezi dokoupené.
 export async function refundAi(env, tenantId, n = 1) {
   if (n <= 0) return;
-  await env.DB.prepare('UPDATE ai_usage SET calls = MAX(calls - ?3, 0) WHERE tenant_id = ?1 AND day = ?2')
-    .bind(tenantId, today(), n).run();
+  const t = await env.DB.prepare('SELECT plan, plan_until, ai_limit FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const stmts = [env.DB.prepare('UPDATE ai_usage SET calls = MAX(calls - ?3, 0) WHERE tenant_id = ?1 AND day = ?2').bind(tenantId, today(), n)];
+  if (t) {
+    const { limit, period } = aiLimitFor(effectivePlan(t.plan, t.plan_until).plan, t.ai_limit);
+    if (period === 'month') {
+      const u = await getUsage(env, tenantId);
+      const back = Math.min(n, Math.max(0, u.aiMonth - limit));
+      if (back > 0) stmts.push(env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra + ?2 WHERE id = ?1').bind(tenantId, back));
+    }
+  }
+  await env.DB.batch(stmts);
 }
 
 // Spustí dotaz na AI se započtením do limitu. Když AI selže, dotaz se uživateli vrátí,

@@ -138,7 +138,17 @@ async function submitAuth(form, kind) {
   const btn = $('button[type=submit]', form);
   busy(btn, true, kind === 'register' ? 'Zakládám účet…' : 'Přihlašuji…');
   try {
-    await api('POST', `/api/auth/${kind}`, data);
+    const r = await api('POST', `/api/auth/${kind}`, data);
+    if (r && r.twofa) {
+      // Heslo sedí, ještě kód z aplikace. Pole s kódem přidáme do stejného formuláře.
+      if (!$('input[name=code]', form)) {
+        $('#authErr').insertAdjacentHTML('beforebegin', '<label>Kód z ověřovací aplikace<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456"></label><p class="muted small">Pokud nemáte telefon po ruce, zadejte jeden ze záložních kódů.</p>');
+      }
+      $('#authErr').textContent = '';
+      busy(btn, false);
+      $('input[name=code]', form).focus();
+      return;
+    }
     S.me = await api('GET', '/api/me');
     const target = kind === 'register' ? '#/firmy/nova' : '#/nabidky';
     if (location.hash === target) router(); else location.hash = target;
@@ -225,6 +235,7 @@ async function viewQuote(id) {
     </div>
 
     <div id="editor"${S.docView && S.docView !== 'edit' ? ' hidden' : ''}>
+    ${qq.invoice_no ? `<p class="plan-note">K nabídce je vystavená faktura ${esc(qq.invoice_no)}. Položky, ceny a odběratele už nejde měnit, upravit jde jen poznámky a data faktury. Pro změnu vytvořte novou nabídku.</p>` : ''}
     <section class="section">
       <h2>Zákazník</h2>
       <div class="grid">
@@ -511,7 +522,8 @@ async function loadCanvas(file, max) {
 async function addIntakePhotos(files) {
   for (const file of files) {
     if (S.intake.images.length >= 6) { toast('Najednou jde poslat max. 6 fotek.'); break; }
-    try { S.intake.images.push((await loadCanvas(file, 1568)).toDataURL('image/jpeg', 0.82)); } catch (e) { toast(e.message); }
+    // 1280 px na delší straně: AI na fotce vidí dost a stojí zhruba o třetinu méně tokenů než 1568 px.
+    try { S.intake.images.push((await loadCanvas(file, 1280)).toDataURL('image/jpeg', 0.82)); } catch (e) { toast(e.message); }
   }
   renderIntake();
 }
@@ -827,6 +839,40 @@ function renderImportKeepText() {
   if (d) d.classList.remove('over');
 }));
 
+// Import s průběhem: server posílá řádky JSON (start, progress, result/error).
+async function importStream(fd, onProgress) {
+  let res;
+  try { res = await fetch('/api/ai/import-pricelist', { method: 'POST', body: fd, credentials: 'same-origin' }); }
+  catch { throw new ApiError(0, 'Nejste připojeni k internetu.'); }
+  if (!(res.headers.get('content-type') || '').includes('ndjson')) {
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { S.me = null; showAuth(); }
+    if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`);
+    return data;
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', result = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += dec.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const ev = JSON.parse(line);
+      if (ev.type === 'progress') onProgress(ev.done, ev.total);
+      else if (ev.type === 'start') onProgress(0, ev.parts);
+      else if (ev.type === 'error') throw new ApiError(ev.status || 500, ev.error);
+      else if (ev.type === 'result') result = ev;
+    }
+    if (done) break;
+  }
+  if (!result) throw new ApiError(0, 'Spojení se přerušilo. Zkuste to znovu.');
+  return result;
+}
+
 async function runImport(btn) {
   const file = S.imp.file;
   const text = $('#importText').value;
@@ -839,9 +885,12 @@ async function runImport(btn) {
   S.imp.from = from; S.imp.to = to;
   if (from) fd.append('from', from);
   if (to) fd.append('to', to);
-  busy(btn, true, file && file.size > 500000 ? 'Čtu ceník… (delší PDF může trvat několik minut)' : 'Čtu ceník… (může to trvat i minutu)');
+  fd.append('stream', '1');
+  busy(btn, true, 'Čtu ceník…');
   try {
-    const r = await api('POST', '/api/ai/import-pricelist', fd);
+    const r = await importStream(fd, (done, total) => {
+      if (total > 1) btn.innerHTML = `<span class="spinner" aria-hidden="true"></span> Čtu ceník… přečteno ${done} z ${total} částí`;
+    });
     r.items.forEach((i) => { i.checked = true; });
     S.imp.result = r;
     S.imp.open = true;
@@ -953,7 +1002,49 @@ function viewSettings() {
       <h2>Přihlášení</h2>
       <p>${esc(S.me.user.email)}</p>
       <button data-act="logout">Odhlásit se</button>
-    </section>`);
+    </section>
+    <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>`);
+  renderTwofa();
+}
+
+// Dvoufázové ověření v Nastavení: zapnutí přes QR kód v ověřovací aplikaci, vypnutí heslem a kódem.
+async function renderTwofa(setup, recovery) {
+  const box = $('#twofa');
+  if (!box) return;
+  let st;
+  try { st = await api('GET', '/api/2fa'); } catch (e) { box.innerHTML = `<h2>Dvoufázové ověření</h2><p class="err">${esc(e.message)}</p>`; return; }
+  if (recovery) {
+    box.innerHTML = `<h2>Dvoufázové ověření je zapnuté</h2>
+      <p><b>Uložte si záložní kódy.</b> Každý jde použít jednou, když nebudete mít telefon. Znovu je už neuvidíte.</p>
+      <ul class="codes">${recovery.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ul>
+      <div class="row"><button type="button" data-act="twofaDone">Mám je uložené</button></div>`;
+    return;
+  }
+  if (st.enabled) {
+    box.innerHTML = `<h2>Dvoufázové ověření</h2>
+      <p>Zapnuto. Při přihlášení zadáte kromě hesla i kód z aplikace. Zbývá ${st.recoveryLeft} záložních kódů.</p>
+      <form data-form="twofaOff" class="grid">
+        <label>Heslo<input name="password" type="password" autocomplete="current-password" required></label>
+        <label>Kód z aplikace<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <div class="row wide"><button type="submit" class="quiet">Vypnout dvoufázové ověření</button></div>
+      </form>`;
+    return;
+  }
+  if (setup) {
+    box.innerHTML = `<h2>Zapnout dvoufázové ověření</h2>
+      <p>1. V telefonu otevřete ověřovací aplikaci (Google Authenticator, Microsoft Authenticator, 1Password…) a naskenujte QR kód.</p>
+      <div class="qr" id="qr" aria-label="QR kód pro ověřovací aplikaci"></div>
+      <p class="muted small">Nejde naskenovat? Zadejte klíč ručně: <code>${esc(setup.secret.replace(/(.{4})/g, '$1 ').trim())}</code></p>
+      <form data-form="twofaOn" class="grid">
+        <label>2. Opište šestimístný kód z aplikace<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <div class="row wide"><button type="submit" class="primary">Zapnout</button></div>
+      </form>`;
+    drawQr(setup.uri);
+    return;
+  }
+  box.innerHTML = `<h2>Dvoufázové ověření</h2>
+    <p>Kromě hesla budete při přihlášení zadávat kód z aplikace v telefonu. Ani ukradené heslo pak nikomu nestačí.</p>
+    <div class="row"><button type="button" data-act="twofaSetup">Zapnout dvoufázové ověření</button></div>`;
 }
 
 function planSection() {
@@ -968,6 +1059,7 @@ function planSection() {
     <h2>Tarif: ${esc(p.name)}</h2>
     <div class="usage">
       ${box(p.aiPeriod === 'total' ? 'AI dotazy celkem' : 'AI dotazy tento měsíc', ai, p.aiLimit)}
+      ${p.aiExtra ? box('Dokoupené AI dotazy', p.aiExtra, null, 'nepropadají') : ''}
       ${box('Vytvořené nabídky', u.quotesCreated, p.quotes)}
       ${box('Firmy', u.companies, p.companies)}
     </div>
@@ -1028,7 +1120,7 @@ async function viewAdminAccounts() {
           <br><button type="button" class="tester-toggle ${x.plan === 'tester' ? 'on' : ''}" data-act="adminTester" aria-pressed="${x.plan === 'tester'}">${x.plan === 'tester' ? 'Testovací účet, vše zdarma' : 'Označit jako testovací'}</button></td>
         <td><span class="status ${x.status === 'active' ? 'prijata' : x.status === 'blocked' ? 'zamitnuta' : ''}">${TENANT_STATUS[x.status] || x.status}</span></td>
         <td class="right num">${x.quotes}</td><td class="right num">${x.items}</td><td class="right num">${mb(x.file_bytes)}</td>
-        <td class="right num">${x.ai_today || 0} / ${x.ai_month || 0}</td>
+        <td class="right num">${x.ai_today || 0} / ${x.ai_month || 0}${x.ai_extra ? `<br><span class="muted small">+${x.ai_extra} dokoupeno</span>` : ''}</td>
         <td class="right num">${costTxt(x.ai_cost_month_uusd)}</td>
         <td><select data-plan aria-label="Tarif účtu">${Object.entries(r.plans).map(([k, p]) => `<option value="${k}" ${x.plan === k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
           ${x.plan_until ? `<br><span class="small ${x.plan_until < new Date().toISOString().slice(0, 10) ? 'danger' : 'muted'}">do ${dateCz(x.plan_until)}</span>` : ''}</td>
@@ -1154,7 +1246,7 @@ function renderBilling() {
         ? '<div class="plan-note"><p><b>Máte testovací účet, vše je zdarma.</b> Děkujeme, že Krafto zkoušíte.</p></div>'
         : `<div class="plan-note"><p><b>Tarif ${esc(cur.name)}</b>${cur.until ? ` předplacený do ${dateCz(cur.until)}` : ''}. Prodloužit můžete kdykoli, nové období navazuje na to stávající.</p></div>`;
   render(`
-    <div class="head"><div><h1>Předplatné</h1><p class="muted">AI dotazy tento měsíc: ${p.aiPeriod === 'month' ? `${p.usage.aiMonth} z ${p.aiLimit}` : `${p.usage.aiTotal} z ${p.aiLimit} (zkušební)`}</p></div></div>
+    <div class="head"><div><h1>Předplatné</h1><p class="muted">AI dotazy tento měsíc: ${p.aiPeriod === 'month' ? `${p.usage.aiMonth} z ${p.aiLimit}` : `${p.usage.aiTotal} z ${p.aiLimit} (zkušební)`}${cur.aiExtra ? `, k tomu ${cur.aiExtra} dokoupených` : ''}</p></div></div>
     ${status}
     ${pend ? payBox(pend) : ''}
     <section class="section">
@@ -1176,8 +1268,15 @@ function renderBilling() {
       </div>
       <p class="muted small">Platí se převodem nebo QR kódem z bankovní aplikace. Tarif zapneme, jakmile platba dorazí na účet. Platbu kartou, Apple Pay a Google Pay připravujeme. Dotazy na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>
     </section>
-    ${b.orders.filter((o) => o.status === 'paid').length ? `<section class="section"><h2>Zaplacené období</h2><ul class="list plain">
-      ${b.orders.filter((o) => o.status === 'paid').map((o) => `<li>${esc(o.planName)}, ${monthsCz(o.months)}: ${dateCz(o.period_from)} až ${dateCz(o.period_to)}, ${kc(o.amount)}</li>`).join('')}
+    ${b.canBuyPacks && !cur.expired ? `<section class="section">
+      <h2>Dokoupit AI dotazy</h2>
+      <p class="muted">Dokoupené dotazy se čerpají až po vyčerpání měsíčního limitu tarifu a nepropadají.${cur.aiExtra ? ` Teď máte ${cur.aiExtra} dokoupených.` : ''}</p>
+      <div class="row">${b.packs.map((k) => `<button type="button" data-act="orderPack" data-pack="${esc(k.id)}">${k.calls} dotazů za ${kc(k.price)}</button>`).join('')}</div>
+    </section>` : ''}
+    ${b.orders.filter((o) => o.status === 'paid').length ? `<section class="section"><h2>Zaplacené platby</h2><ul class="list plain">
+      ${b.orders.filter((o) => o.status === 'paid').map((o) => o.pack
+        ? `<li>${esc(o.planName)}, zaplaceno ${dateCz(o.paid_at)}, ${kc(o.amount)}</li>`
+        : `<li>${esc(o.planName)}, ${monthsCz(o.months)}: ${dateCz(o.period_from)} až ${dateCz(o.period_to)}, ${kc(o.amount)}</li>`).join('')}
     </ul></section>` : ''}
   `);
   if (pend && pend.payment.spayd) drawQr(pend.payment.spayd);
@@ -1189,7 +1288,7 @@ function payBox(o) {
   const pay = o.payment;
   return `<section class="section" id="payBox">
     <h2>Objednávka čeká na platbu</h2>
-    <p>${esc(o.planName)} na ${monthsCz(o.months)}. ${pay.configured ? 'Zaplaťte převodem nebo naskenujte QR kód v bankovní aplikaci.' : 'Platební údaje vám pošleme e-mailem, variabilní symbol je níže.'}</p>
+    <p>${esc(o.planName)}${o.pack ? '' : ` na ${monthsCz(o.months)}`}. ${pay.configured ? 'Zaplaťte převodem nebo naskenujte QR kód v bankovní aplikaci.' : 'Platební údaje vám pošleme e-mailem, variabilní symbol je níže.'}</p>
     <div class="pay">
       <dl>
         <dt>Částka</dt><dd>${kc(o.amount)}</dd>
@@ -1211,6 +1310,18 @@ async function drawQr(text) {
     const box = $('#qr');
     if (box) box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true, alt: 'QR platba' });
   } catch { const box = $('#qr'); if (box) box.remove(); }
+}
+
+async function orderPack(btn) {
+  const k = S.billing.packs.find((x) => x.id === btn.dataset.pack);
+  if (!confirm(`Dokoupit ${k.calls} AI dotazů za ${kc(k.price)}?`)) return;
+  busy(btn, true, 'Objednávám…');
+  try {
+    await api('POST', '/api/billing/order', { pack: k.id });
+    await viewBilling();
+    const box = $('#payBox'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    toast('Objednávka vytvořena. Dotazy přičteme, jakmile platba dorazí.');
+  } catch (e) { toast(e.message); busy(btn, false); }
 }
 
 async function orderPlan(btn) {
@@ -1273,7 +1384,7 @@ async function viewAdminBilling() {
       <thead><tr><th>Účet</th><th>Tarif</th><th class="right">Částka</th><th>VS</th><th>Stav</th><th>Období</th><th></th></tr></thead>
       <tbody>${r.subscriptions.length ? r.subscriptions.map((x) => `<tr>
         <td><b>${esc(x.tenant_name)}</b><br><span class="muted small">${esc(x.email || '')}, ${dateCz(x.created)}</span></td>
-        <td>${esc(x.planName)}, ${monthsCz(x.months)}</td>
+        <td>${esc(x.planName)}${x.pack ? '' : `, ${monthsCz(x.months)}`}</td>
         <td class="right num">${kc(x.amount)}</td>
         <td class="num">${esc(x.vs)}</td>
         <td><span class="status ${x.status === 'paid' ? 'prijata' : x.status === 'cancelled' ? 'zamitnuta' : ''}">${st[x.status]}</span>${x.source === 'manual' ? '<br><span class="muted small">zadáno ručně</span>' : ''}</td>
@@ -1409,8 +1520,25 @@ document.addEventListener('focusout', () => { const t = $('#tip'); if (t) t.hidd
 const NOTICE_KIND = { maintenance: 'Plánovaná údržba', incident: 'Výpadek nebo potíže', info: 'Informace' };
 const STATE_TXT = { ok: 'Funguje', degraded: 'Potíže', down: 'Nefunguje', off: 'Vypnuto', maintenance: 'Údržba' };
 
+// Velikost databáze a fotek, zálohy a kolik z toho je v ceně Workers Paid.
+const bytesTxt = (b) => (b == null ? '–' : b < 1048576 ? `${nf.format(Math.round(b / 102.4) / 10)} kB` : b < 1073741824 ? `${nf.format(Math.round(b / 104857.6) / 10)} MB` : `${nf.format(Math.round(b / 107374182.4) / 10)} GB`);
+function storageSection(s, when) {
+  const pct = (a, b) => (a == null || !b ? 0 : Math.max(1, Math.round((a / b) * 100)));
+  const bk = { daily: 'Denní záloha', weekly: 'Týdenní záloha' };
+  return `<section class="section">
+    <h2>Úložiště a zálohy</h2>
+    <div class="usage">
+      <div><span class="muted small">Databáze (D1), v ceně 5 GB</span><b>${bytesTxt(s.dbBytes)}</b><div class="meter"><i style="width:${pct(s.dbBytes, s.included.dbBytes)}%"></i></div></div>
+      <div><span class="muted small">Fotky (R2), ${s.filesCount} souborů, v ceně 10 GB</span><b>${bytesTxt(s.filesBytes)}</b><div class="meter"><i style="width:${pct(s.filesBytes, s.included.r2Bytes)}%"></i></div></div>
+    </div>
+    <ul class="list plain">${s.backups.map((b) => `<li><b>${bk[b.kind]}</b> <span class="muted">${b.size == null ? 'zatím není' : `${when(b.uploaded)}, ${bytesTxt(b.size)} (${esc(b.meta.rows || '?')} řádků)`}</span></li>`).join('')}</ul>
+    <p class="muted small">Zálohy běží každou noc. Denní se přepíše každý den, týdenní jednou za 7 dní. D1 navíc umí vrátit databázi k libovolnému okamžiku za posledních 30 dní.</p>
+    <div class="row"><button type="button" data-act="runBackup">Zálohovat teď</button></div>
+  </section>`;
+}
+
 async function viewAdminStatus() {
-  const [st, n, er] = await Promise.all([fetch('/api/status').then((x) => x.json()), api('GET', '/api/admin/notices'), api('GET', '/api/admin/errors')]);
+  const [st, n, er, sto] = await Promise.all([fetch('/api/status').then((x) => x.json()), api('GET', '/api/admin/notices'), api('GET', '/api/admin/errors'), api('GET', '/api/admin/storage').catch(() => null)]);
   const when = (t) => new Date(t).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' });
   const local = (d) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16); };
   render(`
@@ -1420,6 +1548,7 @@ async function viewAdminStatus() {
       <h2>Teď</h2>
       <ul class="list plain">${st.components.map((c) => `<li><span class="state ${c.state}">${esc(c.name)}</span> <span class="muted">${STATE_TXT[c.state]}${c.note ? `, ${esc(c.note)}` : ''}</span></li>`).join('')}</ul>
     </section>
+    ${sto ? storageSection(sto, when) : ''}
     <section class="section">
       <h2>Poslední chyby serveru</h2>
       ${er.errors.length ? `<div class="table-wrap"><table><thead><tr><th>Kdy</th><th>Kde</th><th>Kód</th><th>Popis</th></tr></thead><tbody>
@@ -1464,6 +1593,13 @@ const actions = {
   issueInvoice: (el) => issueInvoice(el),
   sendSelf: (el) => sendQuote(el.closest('form'), true),
   closeDlg: (el) => el.closest('dialog').close(),
+  orderPack: (el) => orderPack(el),
+  runBackup: async (el) => {
+    busy(el, true, 'Zálohuji…');
+    try { const r = await api('POST', '/api/admin/backup'); toast(`Záloha hotová: ${r.rows} řádků, ${bytesTxt(r.gzBytes)}.`); viewAdminStatus(); } catch (e) { toast(e.message); busy(el, false); }
+  },
+  twofaSetup: async () => { try { renderTwofa(await api('POST', '/api/2fa/setup')); } catch (e) { toast(e.message); } },
+  twofaDone: () => renderTwofa(),
   billPeriod: (el) => { S.billing.period = Number(el.dataset.m); renderBilling(); },
   orderPlan: (el) => orderPlan(el),
   cancelOrder: async (el) => {
@@ -1550,6 +1686,13 @@ document.addEventListener('submit', (e) => {
   if (kind === 'company') return submitCompany(f);
   if (kind === 'settings') return submitSettings(f);
   if (kind === 'sendQuote') return sendQuote(f, false);
+  if (kind === 'twofaOn' || kind === 'twofaOff') {
+    const btn = $('button[type=submit]', f);
+    busy(btn, true, 'Ověřuji…');
+    return api('POST', kind === 'twofaOn' ? '/api/2fa/enable' : '/api/2fa/disable', Object.fromEntries(new FormData(f)))
+      .then((r) => { toast(kind === 'twofaOn' ? 'Dvoufázové ověření je zapnuté.' : 'Dvoufázové ověření je vypnuté.'); renderTwofa(null, r.recovery); })
+      .catch((err) => { toast(err.message); busy(btn, false); });
+  }
   if (kind === 'manualSub') {
     const btn = $('button[type=submit]', f);
     busy(btn, true, 'Ukládám…');
