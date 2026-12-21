@@ -14,7 +14,7 @@ import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
-import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
+import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
@@ -106,6 +106,9 @@ async function checkTurnstile(env, token, ip) {
 
 // Veřejná nastavení pro prohlížeč (nic tajného).
 route('GET', '/api/config', async ({ env }) => json({ turnstileSiteKey: env.TURNSTILE_SECRET ? str(env.TURNSTILE_SITEKEY, 100) : '' }), { auth: false });
+
+// Veřejný ceník tarifů pro úvodní stránku (zdroj: src/plans.js). Bez přihlášení, nic z databáze.
+route('GET', '/api/plans', async () => json(publicPlans(), 200, { 'cache-control': 'public, max-age=300' }), { auth: false });
 
 route('POST', '/api/auth/register', async ({ env, request, secure, ctx }) => {
   const b = await readJson(request);
