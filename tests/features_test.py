@@ -149,6 +149,18 @@ except Exception as e:
     ok(False, f'obnova zálohy: {e}')
 ok(ADM.get(B + '/api/files/..%2Fsys%2Fbackup%2Fdenni.sql.gz').status_code == 404, 'záloha nejde stáhnout přes API souborů')
 
+print('--- 5. Veřejný ceník tarifů (/api/plans)')
+r = requests.get(B + '/api/plans')
+ok(r.status_code == 200, '/api/plans odpoví bez přihlášení')
+pl = r.json() if r.status_code == 200 else {}
+ids = [p['id'] for p in pl.get('plans', [])]
+ok(all(x in ids for x in ('start', 'profi', 'tym')), f'ceník obsahuje start, profi a tym ({ids})')
+ok('tester' not in r.text, 'ceník neobsahuje tarif tester')
+ok(set(pl) == {'trial', 'plans', 'packs'} and all(set(p) <= {'id', 'name', 'aiMonth', 'companies', 'packs', 'prices'} for p in pl.get('plans', [])),
+   'ceník vrací jen veřejné údaje o tarifech')
+ok(pl.get('trial') == {'days': 14, 'quotes': 3, 'ai': 15}, f"zkušební verze v ceníku: {pl.get('trial')}")
+ok('max-age=300' in r.headers.get('cache-control', '') and 'public' in r.headers.get('cache-control', ''), f"ceník jde cachovat ({r.headers.get('cache-control')})")
+
 print()
 if FAILS:
     print(f'NEPROŠLO {len(FAILS)} TESTŮ'); sys.exit(1)

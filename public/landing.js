@@ -1,26 +1,60 @@
-// Úvodní stránka: přepínání délky předplatného v ceníku a odkaz do aplikace pro přihlášené.
+// Úvodní stránka: ceník tarifů z /api/plans (zdroj je src/plans.js), přepínání délky předplatného
+// a odkaz do aplikace pro přihlášené. Čísla v index.html jsou výchozí text pro případ, že API neodpoví.
 'use strict';
 
 // Staré odkazy na aplikaci (krafto.cz/#/nabidky…) přesměrujeme na /app.
 if (location.hash.startsWith('#/')) location.replace('/app' + location.hash);
 
-// Celkové ceny za období (Kč). Musí odpovídat src/plans.js a podmínkám.
-const PRICES = {
-  start: { 1: 249, 3: 709, 6: 1349, 12: 2390 },
-  profi: { 1: 449, 3: 1279, 6: 2419, 12: 4290 },
-  tym: { 1: 849, 3: 2419, 6: 4579, 12: 8149 },
-};
 const PERIOD_TEXT = { 1: '', 3: 'za 3 měsíce', 6: 'za 6 měsíců', 12: 'za rok' };
 const fmt = (n) => new Intl.NumberFormat('cs-CZ').format(n) + ' Kč';
+// České tvary podle počtu: 1 nabídka, 2–4 nabídky, 5 a víc nabídek.
+const plural = (n, one, few, many) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+
+let PLANS = null; // { trial, plans, packs } z /api/plans
+let period = 1;
 
 function setPeriod(m) {
+  period = m;
   document.querySelectorAll('.period button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.period === String(m))));
+  if (!PLANS) return; // ceny ještě nedorazily, doplní se po načtení
   document.querySelectorAll('.price-row td[data-plan]').forEach((td) => {
-    const total = PRICES[td.dataset.plan][m];
+    const plan = PLANS.plans.find((p) => p.id === td.dataset.plan);
+    const total = plan && plan.prices[m];
+    if (!total) return;
     td.querySelector('.price').textContent = fmt(Math.round(total / m));
     td.querySelector('.per').textContent = 'měsíčně';
     td.querySelector('.total').textContent = m === 1 ? '' : `${fmt(total)} ${PERIOD_TEXT[m]}`;
   });
+}
+
+function fillPlans(data) {
+  const set = (sel, text) => document.querySelectorAll(sel).forEach((el) => { el.textContent = text; });
+  const packs = data.packs.map((k) => `${k.calls} za ${fmt(k.price)}`).join(', ');
+  data.plans.forEach((p) => {
+    set(`[data-plan-ai="${p.id}"]`, `${p.aiMonth} měsíčně`);
+    set(`[data-plan-companies="${p.id}"]`, String(p.companies));
+    set(`[data-plan-packs="${p.id}"]`, p.packs && packs ? packs : '–');
+  });
+  const t = data.trial;
+  set('[data-trial="days"]', plural(t.days, 'den', 'dny', 'dní'));
+  set('[data-trial="quotes"]', plural(t.quotes, 'nabídka', 'nabídky', 'nabídek'));
+  set('[data-trial="ai"]', plural(t.ai, 'dotaz', 'dotazy', 'dotazů'));
+  PLANS = data;
+  setPeriod(period);
+}
+
+function loadPlans() {
+  fetch('/api/plans').then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((data) => {
+      if (!data || !Array.isArray(data.plans) || !Array.isArray(data.packs) || !data.trial) throw new Error('Neplatná data');
+      fillPlans(data);
+    })
+    .catch(() => {
+      // Bez ceníku z API zůstanou výchozí měsíční ceny z HTML; delší období bez dat přepnout nejde.
+      const sw = document.querySelector('.period');
+      if (sw) sw.hidden = true;
+      setPeriod(1);
+    });
 }
 
 document.addEventListener('click', (e) => {
@@ -30,6 +64,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('DOMContentLoaded', () => {
   setPeriod(1);
+  loadPlans();
   // Přihlášenému uživateli nabídneme rovnou aplikaci.
   fetch('/api/me', { credentials: 'same-origin' }).then((r) => {
     if (!r.ok) return;
