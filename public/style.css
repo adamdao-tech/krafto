@@ -102,7 +102,19 @@ h3 { font-size: 16px; font-weight: 700; }
 .wordmark { display: flex; align-items: center; height: 40px; }
 .wordmark img { height: 28px; width: auto; display: block; }
 .tabs { display: flex; gap: 4px; }
-.bar .theme-toggle { margin-left: auto; color: var(--bar-ink); }
+/* Vpravo v liště: stav služeb, vzhled a odhlášení (vždy po ruce). */
+.bar .svc { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--bar-ink) 30%, transparent); color: var(--bar-ink); text-decoration: none; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.bar .svc:hover { border-color: var(--bar-ink); }
+.svc .dot { width: 10px; height: 10px; border-radius: 50%; background: #9AA4A9; flex: none; }
+.svc .dot.ok { background: #3DBB6E; }
+.svc .dot.degraded, .svc .dot.maintenance { background: #E3A008; }
+.svc .dot.down { background: #F05A4F; }
+.bar-right { display: flex; align-items: center; gap: 6px; }
+.bar .theme-toggle { color: var(--bar-ink); }
+.bar .logout { min-height: 36px; padding: 0 12px; gap: 6px; font-size: 14px; color: var(--bar-ink); border-color: color-mix(in srgb, var(--bar-ink) 30%, transparent); border-radius: 999px; }
+.bar .logout:hover { border-color: var(--bar-ink); }
+.bar .logout svg { width: 18px; height: 18px; }
 .tabs a {
   display: inline-flex; align-items: center; height: 40px; padding: 0 14px;
   text-decoration: none; color: var(--bar-ink); opacity: .75; border-radius: var(--radius); font-weight: 600;
@@ -112,7 +124,10 @@ h3 { font-size: 16px; font-weight: 700; }
 
 @media (max-width: 720px) {
   .bar { justify-content: center; }
-  .bar .theme-toggle { position: absolute; right: 8px; }
+  .bar .bar-right { position: absolute; right: 6px; gap: 2px; }
+  .bar .svc { position: absolute; left: 8px; margin: 0; padding: 0 10px; height: 34px; font-size: 13px; }
+  .bar .logout { min-width: 40px; padding: 0; border-color: transparent; }
+  .bar .logout span { display: none; }
   .tabs {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
     background: var(--bar); border-top: 1px solid var(--line); padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
@@ -517,3 +532,10 @@ body.pub main { max-width: 860px; }
 .pub-box label { max-width: 360px; }
 .pub-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .pub-foot { text-align: center; }
+
+/* Užší obrazovky: u stavu služeb jen tečka, u odhlášení jen ikona, ať se lišta vejde. */
+@media (min-width: 721px) and (max-width: 1060px) {
+  .bar .svc { padding: 0 10px; }
+  .bar .svc span, .bar .logout span { display: none; }
+  .bar .logout { min-width: 40px; padding: 0; }
+}

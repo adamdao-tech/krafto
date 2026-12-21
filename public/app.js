@@ -86,6 +86,7 @@ async function router() {
   document.body.classList.toggle('admin', isAdmin);
   if (S.me.tenant.status !== 'active' && !isAdmin) return viewInactive();
   const [, view, id] = (location.hash.slice(1) || '/nabidky').split('/');
+  if (view === 'registrace' || view === 'prihlaseni') return viewSignedIn(view);
   setTab(view);
   window.scrollTo(0, 0);
   try {
@@ -1214,6 +1215,17 @@ async function submitSettings(form) {
   busy(btn, false);
 }
 
+// Přihlášený uživatel otevřel odkaz na registraci nebo přihlášení (např. „Vyzkoušet zdarma“ na webu).
+function viewSignedIn(view) {
+  setTab('');
+  render(`<div class="section empty">
+    <h1>${view === 'registrace' ? 'Chcete založit nový účet?' : 'Už jste přihlášeni'}</h1>
+    <p>Teď jste přihlášeni jako <b>${esc(S.me.user.email)}</b>.${view === 'registrace' ? ' Pro nový účet se nejdřív odhlaste, pak se otevře registrace.' : ''}</p>
+    <div class="row">${view === 'registrace' ? '<button class="primary" data-act="logoutRegister">Odhlásit a založit nový účet</button>' : ''}
+      <a class="btn" href="#/nabidky">Pokračovat do aplikace</a></div>
+  </div>`);
+}
+
 // ---------- Neaktivní účet ----------
 function viewInactive() {
   const pending = S.me.tenant.status === 'pending';
@@ -1478,6 +1490,10 @@ async function loadNotice() {
   S.noticeLoaded = true;
   try {
     const r = await fetch('/api/status', { credentials: 'same-origin' }).then((x) => x.json());
+    // Tečka u odkazu „Stav služeb“ v liště: zelená = vše funguje, oranžová = údržba nebo omezení, červená = výpadek.
+    const dot = $('#svcLink .dot'), txt = $('#svcText');
+    if (dot) dot.className = `dot ${r.overall || ''}`;
+    if (txt) txt.textContent = { ok: 'Vše funguje', degraded: 'Omezení', maintenance: 'Údržba', down: 'Výpadek' }[r.overall] || 'Stav služeb';
     const soon = Date.now() + 48 * 3600000;
     const n = r.notices.find((x) => x.phase === 'active' && x.kind !== 'info')
       || r.notices.find((x) => x.phase === 'upcoming' && x.kind === 'maintenance' && x.starts <= soon);
@@ -1845,6 +1861,7 @@ const actions = {
     if (await adminUpdate(tr, { status: el.dataset.status })) { toast('Účet upraven.'); viewAdminAccounts(); }
   },
   logout: async () => { await api('POST', '/api/auth/logout'); S.me = null; $('#tabs').hidden = false; location.hash = ''; showAuth('login'); },
+  logoutRegister: async () => { await api('POST', '/api/auth/logout'); S.me = null; $('#tabs').hidden = false; location.hash = '#/registrace'; showAuth('register'); },
 };
 
 document.addEventListener('click', (e) => {
