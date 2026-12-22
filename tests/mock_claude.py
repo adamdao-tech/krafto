@@ -17,6 +17,11 @@ class H(BaseHTTPRequestHandler):
             time.sleep(DELAY)
         if 'Ceník řemeslníka' in texts:
             data = {'summary': 'Plot', 'lines': [{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': 2, 'reason': 'r'}], 'questions': []}
+        elif 'DPH 12 %' in texts:
+            # Ceník s cenami vč. 12 % DPH: AI ceny jen opíše, převod dělá aplikace.
+            data = {'groups': [{'c': 'Sanita', 'k': 'prace', 'rows': [{'n': 'Výměna WC', 'u': 'ks', 'p': 1790}]}], 'vat': 's', 'vat_rate': 12, 'warnings': []}
+        elif 'včetně DPH' in texts:
+            data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': 'Panel', 'u': 'ks', 'p': 121}, {'n': 'Brána', 'u': 'ks', 'p': 21790}]}], 'vat': 's', 'vat_rate': 0, 'warnings': []}
         else:
             data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': f'Panel {rng[0]}-{rng[1]}', 'u': 'ks', 'p': 100}]}], 'warnings': []}
         out = {'content': [{'type': 'text', 'text': json.dumps(data)}], 'stop_reason': 'end_turn',

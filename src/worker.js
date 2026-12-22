@@ -10,7 +10,7 @@ import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
   checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, newShareToken,
 } from './auth.js';
-import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
+import { extractPricelist, applyVat, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
@@ -903,7 +903,7 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
     // Dotazy za části, které se nepovedly, vrátíme (poměrně podle počtu částí).
     const refund = Math.floor((failed.length / results.length) * queries);
     if (refund) await refundAi(env, session.tenantId, refund);
-    const out = { items: [], warnings: [] };
+    const out = { items: [], warnings: applyVat(results.filter((r) => r.ok), vatRate) };
     results.forEach((r, i) => {
       if (r.ok) { out.items.push(...r.items); out.warnings.push(...r.warnings); }
       else {
