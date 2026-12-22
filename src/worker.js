@@ -23,6 +23,8 @@ import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parse
 import { runBackup, backupList, dbSize, scheduledBackup, checkBackupAge } from './backup.js';
 import { listAccounts, accountDetail, grant, outreach, aiToday } from './accounts.js';
 import { exportZip, deleteAccount, purgeFiles, purgePending, unpaidInvoices } from './account.js';
+import { listPayments, addPayment, deletePayment, invoiceOverview, invoiceState, accountantZip, platformZip } from './income.js';
+import { tenantScope, platformScope, storageUsed, listExpenses, saveExpense, deleteExpense, expenseFile } from './expenses.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
 // ---------- Nastavení účtu ----------
@@ -694,10 +696,12 @@ function withTerms(q, settings) {
 
 route('GET', '/api/quotes', async ({ env, session }) => {
   const { results } = await env.DB.prepare(
-    `SELECT id, number, status, title, customer_name, total, vat_payer, invoice_no, created, updated
+    `SELECT id, number, status, title, customer_name, total, vat_payer, invoice_no, invoice_due, created, updated,
+            CASE WHEN invoice_no IS NULL THEN 0 ELSE (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.tenant_id = ?1 AND p.quote_id = quotes.id) END AS paid
        FROM quotes WHERE tenant_id = ?1 ORDER BY created DESC LIMIT 500`
   ).bind(session.tenantId).all();
-  return json({ quotes: results });
+  const day = pragueDate(now());
+  return json({ quotes: results.map(({ invoice_due, paid, ...q }) => ({ ...q, pay: q.invoice_no ? invoiceState(q.total, paid, invoice_due, day) : null })) });
 });
 
 route('POST', '/api/quotes', async ({ env, session }) => {
@@ -723,8 +727,8 @@ route('POST', '/api/quotes', async ({ env, session }) => {
 });
 
 route('GET', '/api/quotes/:id', async ({ env, session, params }) => {
-  const [q, { settings }] = await Promise.all([loadQuote(env, session.tenantId, params.id), getSettings(env, session.tenantId)]);
-  return json({ quote: withTerms(q, settings) });
+  const [q, { settings }, payments] = await Promise.all([loadQuote(env, session.tenantId, params.id), getSettings(env, session.tenantId), listPayments(env, session.tenantId, params.id)]);
+  return json({ quote: { ...withTerms(q, settings), payments } });
 });
 
 route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
@@ -824,7 +828,7 @@ route('POST', '/api/quotes/:id/files', async ({ env, request, session, params })
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM files WHERE tenant_id = ?1 AND quote_id = ?2').bind(session.tenantId, params.id).first();
   if (count.n >= 30) throw new HttpError(400, 'K nabídce jde nahrát max. 30 fotek.');
-  const used = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS b FROM files WHERE tenant_id = ?1').bind(session.tenantId).first();
+  const used = { b: await storageUsed(env, session.tenantId) };
   const capMb = Number(env.STORAGE_LIMIT_MB) || 2048;
   if (used.b > capMb * 1048576) throw new HttpError(400, `Úložiště fotek je plné (${capMb} MB). Smažte staré fotky, nebo napište na kontakt@krafto.cz.`);
   const form = await request.formData();
@@ -1223,6 +1227,36 @@ route('POST', '/api/quotes/:id/invoice', async ({ env, request, session, params 
   ).bind(params.id, session.tenantId, number, issued, duzp, due, now()).run();
   return json({ invoice_no: number, invoice_issued: issued, invoice_duzp: duzp, invoice_due: due, status: 'fakturovana' });
 });
+
+// ---------- Faktury: platby, přehled a podklady pro účetní ----------
+
+route('POST', '/api/quotes/:id/payments', async ({ env, request, session, params }) =>
+  json({ payments: await addPayment(env, session.tenantId, params.id, await readJson(request)) }, 201));
+
+route('DELETE', '/api/payments/:id', async ({ env, session, params }) => json({ payments: await deletePayment(env, session.tenantId, params.id) }));
+
+route('GET', '/api/invoices', async ({ env, session }) => json(await invoiceOverview(env, session.tenantId)));
+
+const packResponse = (body, url) => new Response(body, { headers: {
+  'content-type': 'application/zip', 'content-disposition': `attachment; filename="podklady-${url.searchParams.get('from')}-${url.searchParams.get('to')}.zip"`,
+  'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+} });
+
+route('GET', '/api/invoices/export', async ({ env, session, url }) => {
+  await hitLimit(env, `accexp:${session.tenantId}`, 20, 3600000, 'Podklady jde stáhnout nejvýš 20× za hodinu.');
+  return packResponse(await accountantZip(env, session.tenantId, url.searchParams), url);
+});
+
+route('GET', '/api/admin/accountant', async ({ env, url }) => packResponse(await platformZip(env, url.searchParams), url), { admin: true });
+
+// Výdaje: stejné cesty pro řemeslníka (/api/expenses) a pro provozovatele Krafta (/api/admin/expenses, jen správce).
+for (const [base, scope, opt] of [['/api/expenses', (s) => tenantScope(s.tenantId), {}], ['/api/admin/expenses', () => platformScope, { admin: true }]]) {
+  route('GET', base, async ({ env, session }) => json(await listExpenses(env, scope(session))), opt);
+  route('POST', base, async ({ env, session, request }) => json(await saveExpense(env, scope(session), request), 201), opt);
+  route('PUT', `${base}/:id`, async ({ env, session, request, params }) => json(await saveExpense(env, scope(session), request, params.id)), opt);
+  route('DELETE', `${base}/:id`, async ({ env, session, params }) => { await deleteExpense(env, scope(session), params.id); return json({ ok: true }); }, opt);
+  route('GET', `${base}/:id/file`, async ({ env, session, params }) => expenseFile(env, scope(session), params.id), opt);
+}
 
 route('GET', '/api/quotes/:id/pdf', async ({ env, session, params, url }) => {
   const kind = docKind(url.searchParams.get('doc'));
@@ -1837,7 +1871,7 @@ async function saveTicketFile(env, tenantId, ticketId, file) {
   if (!env.FILES) throw new HttpError(503, 'Úložiště souborů (R2) není nastavené.');
   if (!PHOTO_TYPES.includes(file.type)) throw new HttpError(400, 'Přiložit jde jen obrázek (JPG, PNG, WebP).');
   if (file.size > MAX_PHOTO) throw new HttpError(400, 'Obrázek je větší než 10 MB.');
-  const used = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS b FROM files WHERE tenant_id = ?1').bind(tenantId).first();
+  const used = { b: await storageUsed(env, tenantId) };
   const capMb = Number(env.STORAGE_LIMIT_MB) || 2048;
   if (used.b > capMb * 1048576) throw new HttpError(400, `Úložiště je plné (${capMb} MB). Pošlete tiket bez obrázku.`);
   const id = uid();
@@ -2000,7 +2034,7 @@ route('POST', '/api/admin/tickets/:id/status', async ({ env, request, params }) 
 // ---------- Admin: úložiště a zálohy ----------
 
 route('GET', '/api/admin/storage', async ({ env }) => {
-  const [f, ai] = await Promise.all([env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM files').first(), aiToday(env)]);
+  const [f, ai] = await Promise.all([env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM (SELECT size FROM files UNION ALL SELECT file_size FROM expenses WHERE file_key IS NOT NULL UNION ALL SELECT file_size FROM platform_expenses WHERE file_key IS NOT NULL)').first(), aiToday(env)]);
   return json({
     aiToday: ai,
     dbBytes: await dbSize(env), filesBytes: f.b, filesCount: f.n,
@@ -2225,7 +2259,7 @@ async function handleApi(request, env, url, ctx) {
     if (foreign) throw new HttpError(403, 'Požadavek z cizí stránky byl odmítnut.');
     // Velikost těla ověříme dřív, než ho Worker načte do paměti.
     const len = Number(request.headers.get('content-length') || 0);
-    const max = /^\/api\/ai\/intake$/.test(url.pathname) ? 45 : /^\/api\/(ai\/import-pricelist|ai\/transcribe|quotes\/[^/]+\/files|tickets|tickets\/[^/]+\/messages)$/.test(url.pathname) ? 16 : 2;
+    const max = /^\/api\/ai\/intake$/.test(url.pathname) ? 45 : /^\/api\/(ai\/import-pricelist|ai\/transcribe|quotes\/[^/]+\/files|(?:admin\/)?expenses|(?:admin\/)?expenses\/[^/]+|tickets|tickets\/[^/]+\/messages)$/.test(url.pathname) ? 16 : 2;
     if (len > max * 1048576) throw new HttpError(413, 'Požadavek je příliš velký.');
   }
 

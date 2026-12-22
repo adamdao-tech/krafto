@@ -81,7 +81,7 @@ for m, p, body in [
     ('GET', f'/api/quotes/{QID}', None), ('PUT', f'/api/quotes/{QID}', {**base, 'lines': []}), ('DELETE', f'/api/quotes/{QID}', None),
     ('GET', f'/api/quotes/{QID}/pdf', None), ('GET', f'/api/quotes/{QID}/pdf?doc=invoice', None),
     ('POST', f'/api/quotes/{QID}/send', {'to': 'x@y.cz'}), ('GET', f'/api/quotes/{QID}/emails', None),
-    ('POST', f'/api/quotes/{QID}/invoice', {}), ('GET', f'/api/files/{FID}', None), ('DELETE', f'/api/files/{FID}', None),
+    ('POST', f'/api/quotes/{QID}/invoice', {}), ('POST', f'/api/quotes/{QID}/payments', {'method': 'hotove', 'paid_on': '2026-01-01', 'amount': 1}), ('GET', f'/api/files/{FID}', None), ('DELETE', f'/api/files/{FID}', None),
     ('PUT', f'/api/companies/{comp["id"]}', {'name': 'Hack'}), ('DELETE', f'/api/companies/{comp["id"]}', None),
     ('PUT', f'/api/items/{item["id"]}', {'name': 'Hack', 'price': 1}), ('DELETE', f'/api/items/{item["id"]}', None),
 ]:

@@ -16,6 +16,7 @@ python3 tests/ai_test.py         # převod cen s DPH při importu ceníku počí
 python3 tests/kits_test.py       # sady položek pod zkratkou: výpočet, izolace účtů, AI, výměna ceníku
 python3 tests/photos_test.py     # fotky z rychlého zadání se uloží k nabídce (potřebuje Playwright s Chromiem)
 python3 tests/account_test.py    # správa účtů, prodloužení zkušební verze, export a smazání účtu
+python3 tests/income_test.py     # faktury, platby a podklady pro účetní
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:

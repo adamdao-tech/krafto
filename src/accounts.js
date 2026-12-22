@@ -87,7 +87,7 @@ export async function accountDetail(env, id) {
   if (!t) throw new HttpError(404, 'Účet nenalezen.');
   const [[full], files, usage, contact, paid] = await Promise.all([
     withCounts(env, [t]),
-    env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM files WHERE tenant_id = ?1').bind(id).first(),
+    env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM (SELECT size FROM files WHERE tenant_id = ?1 UNION ALL SELECT file_size FROM expenses WHERE tenant_id = ?1 AND file_key IS NOT NULL)').bind(id).first(),
     getUsage(env, id),
     env.DB.prepare('SELECT phone FROM companies WHERE tenant_id = ?1 AND phone <> \'\' ORDER BY is_default DESC, created LIMIT 1').bind(id).first(),
     env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount_czk), 0) AS czk FROM subscriptions WHERE tenant_id = ?1 AND status = 'paid'").bind(id).first(),

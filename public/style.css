@@ -711,3 +711,16 @@ form[data-form=kit] > p:first-child { margin-top: 0; }
   .acc-table th:nth-child(3), .acc-table td:nth-child(3), .acc-table th:nth-child(4), .acc-table td:nth-child(4), .acc-table th:nth-child(6), .acc-table td:nth-child(6) { display: none; }
 }
 [data-form='accDelete'] .row { margin-top: 14px; }
+.tile.bad b { color: var(--danger); }
+#invList { margin-bottom: 20px; }
+#payBoxInv .list.plain { margin-bottom: 14px; }
+#payBoxInv form .row { margin-top: 14px; }
+@media (max-width: 420px) { .tile { padding: 12px; } .tile b { font-size: 21px; } }
+.exp-list.section { padding: 4px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.exp-list li { display: grid; grid-template-columns: 1fr auto auto; gap: 6px 18px; align-items: center; }
+.exp-list .row { margin-top: 0; }
+@media (max-width: 600px) { .exp-list li { grid-template-columns: 1fr auto; } .exp-list .row { grid-column: 1 / 3; } }
+[data-form='accountant'] .row, [data-form='expense'] .row { margin-top: 16px; }
+[data-form='expense'] .err:empty { display: none; }
+[data-form='expense'] .err { margin: 14px 0 0; }
+#expList { margin-bottom: 20px; }
