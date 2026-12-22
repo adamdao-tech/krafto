@@ -1975,6 +1975,13 @@ async function viewSupport(id) {
         <span class="no">#${t.number}</span><span class="who">${esc(t.subject)}</span><span class="sum">${tkStatus(t.status, r.statuses)}</span>
         <span class="meta">aktualizováno ${tkWhen(t.updated)}, odpověď na ${esc(t.email)}</span></a></li>`).join('')}</ul>`
         : '<p class="muted">Zatím jste nám nepsali.</p>'}
+    </section>
+    <section class="section faq">
+      <h2>Časté otázky</h2>
+      <details id="eet">
+        <summary>Musím platby z Krafta evidovat v EET 2.0?</summary>
+        <p>Od 1. 1. 2027 se v EET 2.0 evidují platby, které zákazník zaplatí při osobním kontaktu: hotově, kartou nebo QR kódem přímo na místě. Fakturu, kterou zákazník zaplatí převodem později, třeba z domova, evidovat nemusíte. Když ale QR kód z faktury naskenuje přímo u vás na zakázce, jde o evidovanou tržbu. Krafto tržby do EET neposílá, zaevidujete je pokladnou nebo státní aplikací MOJE EET. Živnostníci v 1. pásmu paušální daně s příjmy do 1 milionu Kč si mohou zvolit režim EET OFF a tržby neevidovat. Leden 2027 je zkušební měsíc. Zda se vás EET týká, ověřte s účetní nebo na <a href="https://eet.gov.cz" target="_blank" rel="noopener">eet.gov.cz</a>.</p>
+      </details>
     </section>`);
 }
 
