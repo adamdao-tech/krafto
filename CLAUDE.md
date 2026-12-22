@@ -26,6 +26,7 @@ Krafto je aplikace na cenové nabídky pro řemeslníky. Běží na ní skutečn
 ## Volání Claude API (`src/ai.js`)
 
 - Návrh položek má dvě úrovně podle tarifu (`aiModelFor` v `src/plans.js`): Přesnější AI (`CLAUDE_MODEL`, `CLAUDE_EFFORT`) a Běžná AI pro Start (`CLAUDE_MODEL_BASIC`, `CLAUDE_EFFORT_BASIC`). V aplikaci se používají tyhle názvy, ne názvy modelů. Čtení ceníků je pro všechny stejné: `CLAUDE_MODEL_IMPORT`, `CLAUDE_EFFORT_IMPORT`. Všechno je ve `wrangler.jsonc`, zvlášť pro ostrý web a pro `env.dev`.
+- Ceník nad `INTAKE_CATALOG_MAX` položek se AI neposílá celý: levný model sepíše, co hledat (`planNeeds`), a `src/catalog.js` vybere položky z celého ceníku.
 - Modely 5.6 vrací chybu 400 na `temperature`, `top_p`, `top_k`, vypnuté přemýšlení, vynucený nástroj a předvyplněnou odpověď. Neposílej je; když má model přemýšlet míň, sniž effort.
 - `max_tokens` zahrnuje i přemýšlení, nech ho s rezervou. JSON čti jen při `stop_reason` `end_turn`.
 - Nový model přidej i do tabulky `PRICES`, počítá se z ní denní strop útraty.

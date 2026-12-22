@@ -68,6 +68,21 @@ for plan, want in (('start', basic), ('profi', better), ('tym', better), ('teste
 pl = {p['id']: p['ai'] for p in A.get(B + '/api/plans').json()['plans']}
 ok(pl == {'start': 'Běžná AI', 'profi': 'Přesnější AI', 'tym': 'Přesnější AI'} and 'claude' not in A.get(B + '/api/plans').text, f'veřejný ceník uvádí úrovně, ne modely ({pl})')
 
+print('--- 7. Velký ceník (2 000 položek)')
+V = client(f'{net}.9')
+V.post(B + '/api/auth/register', json={'email': f'velky{run}@x.cz', 'password': PW})
+big = [{'name': f'{t} výška {1000 + h * 10} mm {c}', 'category': t, 'unit': 'ks', 'price': 100 + h, 'kind': 'material'}
+       for t in ('Plotový panel 3D', 'Plotový panel 2D', 'Sloupek 60×40', 'Sloupek 80×60', 'Branka') for h in range(100) for c in ('pozink', 'RAL 6005', 'RAL 7016', 'RAL 8017')]
+big += [{'name': n, 'category': 'Ostatní', 'unit': u, 'price': 50, 'kind': k} for n, u, k in (('Montáž plotu', 'bm', 'prace'), ('Beton pytel 25 kg', 'pytel', 'beton'), ('Doprava', 'km', 'doprava'))]
+ok(V.post(B + '/api/items/bulk', json={'items': big}).status_code == 201, f'ceník s {len(big)} položkami')
+ask = lambda t: V.post(B + '/api/ai/intake', json={'text': t, 'images': []}).json()['lines']
+want = 'Plotový panel 3D výška 1530 mm RAL 7016;Montáž plotu;Beton pytel 25 kg;Doprava'
+l = ask(f'plot 30 m\nnajdi: {want}')
+ok([x['name'] for x in l] == want.split(';'), f"AI dostane správný panel i práci, beton a dopravu ({[x['name'] for x in l]})")
+ok(l[0]['qty'] <= 160, f"do AI jde nejvýš 160 položek ({l[0]['qty']})")
+l = ask('selze-hledani, plotový panel 3D 1530 RAL 7016\nnajdi: ' + want)
+ok(all(x['item_id'] for x in l), 'když první krok selže, hledá se podle popisu')
+
 if FAILS:
     print(f'\n{len(FAILS)} TESTŮ SELHALO'); sys.exit(1)
 print('\nVŠECHNY TESTY AI PROŠLY')
