@@ -34,12 +34,12 @@
   "rules": [{ "type": "Data", "globs": ["**/*.ttf"], "fallthrough": true }],
 
   "vars": {
-    "CLAUDE_MODEL": "claude-sonnet-5-5",
-    // Čtení ceníků (přepis tabulek) běží na levnějším modelu, zhruba 20× levnějším než Sonnet
+    "CLAUDE_MODEL": "claude-opus-5-6",
+    // Čtení ceníků (přepis tabulek) běží na levnějším modelu, zhruba 40× levnějším než Opus
     "CLAUDE_MODEL_IMPORT": "claude-haiku-5-5",
     // Kolik model přemýšlí: low | medium | high | xhigh | max. Vyšší = dražší a pomalejší.
     // Sonnet 5.5 nech na high: s medium v testu 22. 12. 2026 navrhl 343 pytlů lepidla místo 6. Modely 5.6 stačí na medium.
-    "CLAUDE_EFFORT": "high",
+    "CLAUDE_EFFORT": "medium",
     "CLAUDE_EFFORT_IMPORT": "medium",
     "AI_DAILY_LIMIT": "40",
     // open = kdokoli se zaregistruje; approval = nový účet čeká na schválení v adminu
