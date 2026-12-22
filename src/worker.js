@@ -1547,7 +1547,7 @@ route('GET', '/api/billing', async ({ env, session }) => {
   ).bind(session.tenantId).all();
   const pending = results.find((s) => s.status === 'pending');
   return json({
-    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, prices: PRICES[k] })),
+    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, packs: PACK_PLANS.includes(k), prices: PRICES[k] })),
     current: { id: plan, name: PLANS[plan].name, until: planInfo.until, expired: planInfo.expired, stored: planInfo.stored, aiExtra },
     packs: Object.entries(PACKS).map(([id, x]) => ({ id, name: x.name, calls: x.calls, price: x.price })),
     canBuyPacks: PACK_PLANS.includes(plan),
