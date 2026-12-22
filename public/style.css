@@ -649,3 +649,41 @@ details.inv-pay ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 .faq details { border-top: 1px solid var(--line); padding: 4px 0; }
 .faq summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
 .faq details p { margin: 0 0 12px; max-width: 760px; line-height: 1.55; }
+
+/* Ceník: panely, rozbalovací kategorie a sady */
+.panel-tabs { margin-bottom: 16px; }
+.panel-tabs a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 999px; font-weight: 700; color: var(--ink); text-decoration: none; }
+.panel-tabs a span { color: var(--muted); font-weight: 500; margin-left: 6px; }
+.panel-tabs a[aria-current] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.panel-tabs a[aria-current] span { color: inherit; opacity: .75; }
+.add-item { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 16px; margin-bottom: 18px; }
+.add-item h3, .kit-row + .picker, form[data-form=kit] h3 { margin-top: 0; }
+form[data-form=kit] h3 { margin: 24px 0 10px; }
+.add-item .row { margin-top: 14px; }
+.kind-h { margin: 22px 0 6px; font-size: 18px; font-weight: 800; }
+.cat-box { border-top: 1px solid var(--line); }
+.cat-box > summary { cursor: pointer; padding: 12px 4px; min-height: 44px; }
+.cat-box > summary .muted { margin-left: 6px; }
+.cat-body { padding-bottom: 12px; }
+.kit-li { justify-content: space-between; align-items: flex-start; flex-wrap: nowrap; gap: 16px; }
+.kit-li > :last-child { flex: none; margin-top: 0; }
+.kit-code { display: inline-block; padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 6px; margin-right: 4px; }
+.kit-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px 110px 150px auto; gap: 12px; align-items: end; padding: 12px 0; border-top: 1px solid var(--line); }
+.kit-row .kit-item { align-self: center; min-width: 0; overflow-wrap: anywhere; }
+.kit-row .check { align-self: center; font-size: 14px; }
+.kit-row.todo { border-left: 3px solid var(--danger); padding-left: 12px; }
+.kit-row .picker { margin-top: 6px; }
+#kitRows { margin-bottom: 12px; }
+.kit-try { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.kit-try input { width: 90px; }
+.kit-prev { width: 100%; max-width: 640px; }
+.kit-prev .sum td { font-weight: 800; border-top: 2px solid var(--ink); }
+@media (max-width: 720px) {
+  .kit-row { grid-template-columns: 1fr 1fr auto; }
+  .kit-row .kit-item { grid-column: 1 / 3; grid-row: 1; }
+  .kit-row > .icon { grid-column: 3; grid-row: 1; align-self: start; }
+  .kit-row .check { grid-column: 1 / 4; }
+  .kit-li { flex-wrap: wrap; }
+}
+.kit-lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+form[data-form=kit] > p:first-child { margin-top: 0; }

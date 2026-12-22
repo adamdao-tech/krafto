@@ -13,6 +13,7 @@ python3 tests/flows_test.py
 python3 tests/billing_test.py    # limity požadavků (Rate Limiting) a fakturace Krafta v adminu
 python3 tests/support_test.py    # zkušební verze na 14 dní a podpora s tikety
 python3 tests/ai_test.py         # převod cen s DPH při importu ceníku počítá aplikace
+python3 tests/kits_test.py       # sady položek pod zkratkou: výpočet, izolace účtů, AI, výměna ceníku
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:
