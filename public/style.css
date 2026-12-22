@@ -431,6 +431,11 @@ dialog.dlg::backdrop { background: rgba(23, 28, 31, 0.55); }
 dialog.dlg form { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 dialog.dlg h2 { margin: 0; }
 dialog.dlg .row { justify-content: flex-end; }
+.dlg form[hidden], .own-box[hidden], .own-ask[hidden] { display: none !important; }
+.own-offer { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 10px; justify-items: start; }
+.own-offer p, .own-box p { margin: 0; }
+.own-box { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.own-ask { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 10px; }
 .sent-log { margin: 0; padding: 0; list-style: none; font-size: 14px; color: var(--muted); }
 .sent-log li { padding: 4px 0; border-top: 1px solid var(--line); }
 
