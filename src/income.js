@@ -1,14 +1,14 @@
 // Faktury řemeslníka, přijaté platby a balíček pro účetní. Součty počítá jen tenhle soubor.
 // Vše se čte a zapisuje jen pro tenantId ze session.
 import { HttpError, uid, now, num, round2, str } from './util.js';
-import { pragueDate } from './invoicing.js';
-import { docPdf, dateCz } from './pdf.js';
+import { pragueDate, parseInvoice, invoicesCsv } from './invoicing.js';
+import { docPdf, platformInvoicePdf, dateCz } from './pdf.js';
 import { csv } from './csv.js';
 import { zipStream } from './zip.js';
+import { isDay, tenantScope, platformScope, expensesIn, expenseFiles } from './expenses.js';
 
 export const METHODS = { prevod: 'Převodem', hotove: 'Hotově', karta: 'Kartou na místě', qr: 'QR kódem na místě' };
 const onSite = (m) => m !== 'prevod';
-const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(`${v}T12:00:00Z`)) && new Date(`${v}T12:00:00Z`).toISOString().slice(0, 10) === v;
 const MAX_PDF = 150; // tolik PDF faktur se spolehlivě vejde do jednoho stažení
 
 // Zbývá méně než koruna = zaplaceno (hotovost se zaokrouhluje na celé koruny).
@@ -80,7 +80,7 @@ export async function invoiceOverview(env, tenantId) {
 
 const companyFields = ['name', 'ico', 'dic', 'street', 'city', 'zip', 'bank_account', 'iban', 'email', 'phone', 'vat_payer'];
 
-async function* accountantFiles(env, tenantId, inv, pays, pdfs, from, to) {
+async function* accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to) {
   const by = new Map(inv.map((x) => [x.id, x]));
   const total = round2(pays.reduce((s, p) => s + p.amount, 0));
   yield { name: 'Čtěte.txt', data: new TextEncoder().encode([
@@ -89,13 +89,15 @@ async function* accountantFiles(env, tenantId, inv, pays, pdfs, from, to) {
     'vystavene-faktury.csv: faktury vystavené v období a kolik z nich je dosud zaplaceno.',
     'faktury: PDF faktur vystavených nebo zaplacených v období.', '',
     'Platby „při osobním setkání“ mohou podléhat evidenci tržeb (EET 2.0). Krafto je do EET neposílá.',
-    'Výdaje v podkladech nejsou, Krafto je nevede.', ''].join('\r\n')) };
+    spent.length ? `vydaje.csv a složka uctenky: výdaje zapsané v období (${spent.length}) a jejich účtenky.` : 'Výdaje v tomhle období v Kraftu zapsané nejsou.', ''].join('\r\n')) };
   yield { name: 'prijate-platby.csv', data: csv(['Datum platby', 'Číslo faktury', 'Odběratel', 'IČO odběratele', 'Způsob platby', 'Při osobním setkání', 'Částka Kč', 'Dodavatel', 'IČO dodavatele'],
     [...pays.map((p) => { const q = by.get(p.quote_id) || {}; return [dateCz(p.paid_on), q.invoice_no, q.customer_name, q.customer_ico, METHODS[p.method], onSite(p.method) ? 'ano' : 'ne', p.amount, q.company, q.company_ico]; }),
       ['Celkem', '', '', '', '', '', total, '', '']]) };
   yield { name: 'vystavene-faktury.csv', data: csv(['Číslo faktury', 'Vystaveno', 'DUZP', 'Splatnost', 'Odběratel', 'IČO odběratele', 'Adresa odběratele', 'Předmět', 'Základ Kč', 'Sazba DPH %', 'DPH Kč', 'Celkem Kč', 'Zaplaceno Kč', 'Zbývá Kč', 'Dodavatel', 'IČO dodavatele'],
     inv.filter((q) => q.invoice_issued >= from && q.invoice_issued <= to).reverse().map((q) => [q.invoice_no, dateCz(q.invoice_issued), dateCz(q.invoice_duzp), dateCz(q.invoice_due), q.customer_name, q.customer_ico, q.customer_address, q.title,
       round2(q.subtotal - q.discount), q.vat_payer ? q.vat_rate : '', q.vat, q.total, q.paid, q.left, q.company, q.company_ico])) };
+  const { results: firms } = await env.DB.prepare('SELECT id, name FROM companies WHERE tenant_id = ?1').bind(tenantId).all();
+  yield* expenseFiles(env, tenantScope(tenantId), spent, new Map(firms.map((c) => [c.id, c.name])));
   const companies = new Map();
   for (const x of pdfs) {
     if (x.company_id && !companies.has(x.company_id)) {
@@ -115,8 +117,9 @@ export async function accountantZip(env, tenantId, params) {
   const from = params.get('from'), to = params.get('to');
   if (!isDay(from) || !isDay(to) || from > to) throw new HttpError(400, 'Vyberte platné období.');
   const company = str(params.get('company'), 60);
-  const [all, { results: rawPays }] = await Promise.all([
+  const [all, spent, { results: rawPays }] = await Promise.all([
     invoices(env, tenantId),
+    expensesIn(env, tenantScope(tenantId), from, to, company),
     env.DB.prepare('SELECT quote_id, paid_on, amount, method FROM payments WHERE tenant_id = ?1 AND paid_on >= ?2 AND paid_on <= ?3 ORDER BY paid_on, created').bind(tenantId, from, to).all(),
   ]);
   const inv = company ? all.filter((x) => x.company_id === company) : all;
@@ -124,7 +127,30 @@ export async function accountantZip(env, tenantId, params) {
   const pays = rawPays.filter((p) => ids.has(p.quote_id));
   const paidIds = new Set(pays.map((p) => p.quote_id));
   const pdfs = inv.filter((x) => (x.invoice_issued >= from && x.invoice_issued <= to) || paidIds.has(x.id)).reverse();
-  if (!pdfs.length) throw new HttpError(404, 'V tomhle období není žádná faktura ani platba.');
+  if (!pdfs.length && !spent.length) throw new HttpError(404, 'V tomhle období není žádná faktura, platba ani výdaj.');
   if (pdfs.length > MAX_PDF) throw new HttpError(400, `V období je ${pdfs.length} faktur, najednou jich jde stáhnout ${MAX_PDF}. Vyberte kratší období.`);
-  return zipStream(accountantFiles(env, tenantId, inv, pays, pdfs, from, to));
+  return zipStream(accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to));
+}
+
+// Totéž pro provozovatele Krafta: faktury za předplatné a výdaje platformy.
+async function* platformFiles(env, invs, spent, from, to) {
+  yield { name: 'Čtěte.txt', data: new TextEncoder().encode([
+    `Podklady pro účetní za období ${dateCz(from)} až ${dateCz(to)}, provozovatel aplikace Krafto.`, '',
+    `faktury.csv a složka faktury: vystavené a zaplacené faktury (${invs.length}).`,
+    `vydaje.csv a složka uctenky: výdaje zapsané v období (${spent.length}).`, ''].join('\r\n')) };
+  yield { name: 'faktury.csv', data: new TextEncoder().encode(invoicesCsv(invs)) };
+  yield* expenseFiles(env, platformScope, spent);
+  for (const x of invs) yield { name: `faktury/Krafto-faktura-${x.number}.pdf`, data: new Uint8Array(await platformInvoicePdf(x)) };
+}
+
+export async function platformZip(env, params) {
+  const from = params.get('from'), to = params.get('to');
+  if (!isDay(from) || !isDay(to) || from > to) throw new HttpError(400, 'Vyberte platné období.');
+  const [{ results }, spent] = await Promise.all([
+    env.DB.prepare('SELECT * FROM platform_invoices WHERE paid >= ?1 AND paid <= ?2 ORDER BY number').bind(from, to).all(),
+    expensesIn(env, platformScope, from, to),
+  ]);
+  if (!results.length && !spent.length) throw new HttpError(404, 'V tomhle období není žádná faktura ani výdaj.');
+  if (results.length > MAX_PDF) throw new HttpError(400, `V období je ${results.length} faktur, najednou jich jde stáhnout ${MAX_PDF}. Vyberte kratší období.`);
+  return zipStream(platformFiles(env, results.map(parseInvoice), spent, from, to));
 }

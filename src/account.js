@@ -8,7 +8,7 @@ const enc = new TextEncoder();
 
 // Tabulky s daty účtu. Nová tabulka s tenant_id patří i sem (hlídá to tests/account_test.py).
 // Pořadí je pořadí mazání: nejdřív to, co na ostatní odkazuje.
-export const TENANT_TABLES = ['payments', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'companies', 'email_log', 'subscriptions'];
+export const TENANT_TABLES = ['payments', 'expenses', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'companies', 'email_log', 'subscriptions'];
 
 // ---------- Export ----------
 
@@ -26,18 +26,22 @@ async function* exportFiles(env, tenantId) {
     'SELECT u.email, u.name, u.created, u.last_login FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ?1').bind(tenantId).all();
   const files = rows.files;
   const no = new Map(rows.quotes.map((q) => [q.id, q.number]));
-  yield { name: 'Čtěte.txt', data: enc.encode('Export dat z aplikace Krafto (krafto.cz).\r\n\r\ncenik.csv a nabidky.csv otevřete v Excelu.\r\ndata.json obsahuje všechna data účtu pro převod do jiného programu.\r\nVe složce fotky jsou fotky podle čísla nabídky.\r\n') };
+  yield { name: 'Čtěte.txt', data: enc.encode('Export dat z aplikace Krafto (krafto.cz).\r\n\r\ncenik.csv a nabidky.csv otevřete v Excelu.\r\ndata.json obsahuje všechna data účtu pro převod do jiného programu.\r\nVe složce fotky jsou fotky podle čísla nabídky, ve složce uctenky účtenky k výdajům.\r\n') };
   yield { name: 'cenik.csv', data: csv(['Druh', 'Kategorie', 'Název', 'Jednotka', 'Cena bez DPH', 'Vlastní přirážka %'], rows.price_items.map((i) => [i.kind, i.category, i.name, i.unit, i.price, i.markup])) };
   yield { name: 'nabidky.csv', data: csv(['Číslo', 'Stav', 'Předmět', 'Zákazník', 'E-mail', 'Telefon', 'Adresa', 'Bez DPH', 'DPH', 'Celkem', 'Faktura', 'Vytvořeno'],
     rows.quotes.map((q) => [q.number, q.status, q.title, q.customer_name, q.customer_email, q.customer_phone, q.customer_address, q.subtotal, q.vat, q.total, q.invoice_no, day(q.created)])) };
   yield { name: 'data.json', data: enc.encode(JSON.stringify({
-    exportovano: new Date().toISOString(), ucet: tenant, uzivatele: users, ...rows, files: files.map(({ r2_key, ...f }) => f),
+    exportovano: new Date().toISOString(), ucet: tenant, uzivatele: users, ...rows, files: files.map(({ r2_key, ...f }) => f), expenses: rows.expenses.map(({ file_key, ...e }) => e),
   }, null, 1)) };
   let n = 0;
   for (const f of files) {
     const obj = env.FILES ? await env.FILES.get(f.r2_key) : null;
     if (!obj) continue;
     yield { name: `fotky/${safe(f.quote_id ? no.get(f.quote_id) : 'podpora')}/${++n}-${safe(f.name)}`, data: new Uint8Array(await obj.arrayBuffer()) };
+  }
+  for (const e of rows.expenses) {
+    const obj = e.file_key && env.FILES ? await env.FILES.get(e.file_key) : null;
+    if (obj) yield { name: `uctenky/${e.spent_on}-${++n}-${safe(e.file_name)}`, data: new Uint8Array(await obj.arrayBuffer()) };
   }
 }
 
