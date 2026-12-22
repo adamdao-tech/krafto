@@ -120,7 +120,7 @@
         "PAY_ACCOUNT": "6289186033/0800",
         "USD_CZK": "21",
         // Nižší denní strop na AI, testování nemá žrát kredit
-        "AI_GLOBAL_DAILY_USD": "3",
+        "AI_GLOBAL_DAILY_USD": "5",
         "MAIL_GLOBAL_DAILY": "100",
         "STORAGE_LIMIT_MB": "512",
         "IMPORT_CONCURRENCY": "4",
