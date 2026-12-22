@@ -31,7 +31,7 @@ function fillPlans(data) {
   const set = (sel, text) => document.querySelectorAll(sel).forEach((el) => { el.textContent = text; });
   const packs = data.packs.map((k) => `${k.calls} za ${fmt(k.price)}`).join(', ');
   data.plans.forEach((p) => {
-    set(`[data-plan-ai="${p.id}"]`, `${p.aiMonth} měsíčně`);
+    set(`[data-plan-ai="${p.id}"]`, plural(p.aiMonth, 'dotaz', 'dotazy', 'dotazů'));
     set(`[data-plan-companies="${p.id}"]`, String(p.companies));
   });
   if (packs) set('[data-packs]', packs);
