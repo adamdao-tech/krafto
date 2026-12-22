@@ -134,49 +134,51 @@
   </section>
 
   <section class="pricing" id="cenik">
-    <h2>Ceník</h2>
-    <p class="lead">Začněte zdarma. Zkušební verze na <span data-trial="days">14 dní</span> obsahuje <span data-trial="quotes">3 nabídky</span> a <span data-trial="ai">15 dotazů</span> na AI, bez platební karty. Pak si vyberete tarif.</p>
-
-    <div class="period" role="radiogroup" aria-label="Délka předplatného">
-      <button type="button" role="radio" aria-checked="true" data-period="1">Měsíčně</button>
-      <button type="button" role="radio" aria-checked="false" data-period="3">3 měsíce <span>−5 %</span></button>
-      <button type="button" role="radio" aria-checked="false" data-period="6">6 měsíců <span>−10 %</span></button>
-      <button type="button" role="radio" aria-checked="false" data-period="12">Ročně <span>−20 %</span></button>
+    <div class="pricing-head">
+      <h2>Ceník</h2>
+      <div class="period" role="radiogroup" aria-label="Délka předplatného">
+        <button type="button" role="radio" aria-checked="true" data-period="1">Měsíčně</button>
+        <button type="button" role="radio" aria-checked="false" data-period="3">3 měsíce <span>−5 %</span></button>
+        <button type="button" role="radio" aria-checked="false" data-period="6">6 měsíců <span>−10 %</span></button>
+        <button type="button" role="radio" aria-checked="false" data-period="12">Ročně <span>−20 %</span></button>
+      </div>
     </div>
+    <p class="pricing-lead">Prvních <span data-trial="days">14 dní</span> zdarma: <span data-trial="quotes">3 nabídky</span> a <span data-trial="ai">15 dotazů</span> na AI, bez platební karty. Pak si vyberete tarif.</p>
 
-    <div class="table-wrap">
-      <table class="plans">
-        <thead>
-          <tr>
-            <th scope="col"><span class="visually-hidden">Tarif</span></th>
-            <th scope="col"><span class="plan-name">Start</span><span class="plan-for">jen pár zakázek měsíčně</span></th>
-            <th scope="col" class="featured"><span class="plan-name">Profi</span><span class="plan-for">řemeslník na plný úvazek</span></th>
-            <th scope="col"><span class="plan-name">Tým</span><span class="plan-for">parta nebo menší firma</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr class="price-row">
-            <th scope="row">Cena</th>
-            <td data-plan="start"><b class="price">249 Kč</b><span class="per">měsíčně</span><span class="total"></span></td>
-            <td data-plan="profi" class="featured"><b class="price">449 Kč</b><span class="per">měsíčně</span><span class="total"></span></td>
-            <td data-plan="tym"><b class="price">849 Kč</b><span class="per">měsíčně</span><span class="total"></span></td>
-          </tr>
-          <tr><th scope="row">Cenové nabídky</th><td>neomezeně</td><td class="featured">neomezeně</td><td>neomezeně</td></tr>
-          <tr><th scope="row">Dotazy na AI (fotka, hlas, text, import ceníku)</th><td data-plan-ai="start">50 měsíčně</td><td class="featured" data-plan-ai="profi">150 měsíčně</td><td data-plan-ai="tym">250 měsíčně</td></tr>
-          <tr><th scope="row">Dokoupení dotazů na AI</th><td data-plan-packs="start">–</td><td class="featured" data-plan-packs="profi">100 za 149 Kč, 300 za 399 Kč</td><td data-plan-packs="tym">100 za 149 Kč, 300 za 399 Kč</td></tr>
-          <tr><th scope="row">Firmy (IČO) na nabídkách</th><td data-plan-companies="start">1</td><td class="featured" data-plan-companies="profi">3</td><td data-plan-companies="tym">10</td></tr>
-          <tr><th scope="row">Vlastní ceník a přirážky</th><td>ano</td><td class="featured">ano</td><td>ano</td></tr>
-          <tr><th scope="row">Fotky k nabídkám</th><td>ano</td><td class="featured">ano</td><td>ano</td></tr>
-          <tr class="cta-row">
-            <th scope="row"><span class="visually-hidden">Začít</span></th>
-            <td><a class="btn" href="/app#/registrace">Vyzkoušet zdarma</a></td>
-            <td class="featured"><a class="btn primary" href="/app#/registrace">Vyzkoušet zdarma</a></td>
-            <td><a class="btn" href="/app#/registrace">Vyzkoušet zdarma</a></td>
-          </tr>
-        </tbody>
-      </table>
+    <div class="plans">
+      <article class="plan" data-plan="start">
+        <h3>Start</h3>
+        <p class="plan-for">Pár zakázek měsíčně</p>
+        <p class="plan-price"><b class="price">249 Kč</b> <span class="per">měsíčně</span><span class="total"></span></p>
+        <dl>
+          <div><dt>Dotazy na AI</dt><dd data-plan-ai="start">50 měsíčně</dd></div>
+          <div><dt>Firmy (IČO)</dt><dd data-plan-companies="start">1</dd></div>
+        </dl>
+        <a class="btn" href="/app#/registrace">Vyzkoušet zdarma</a>
+      </article>
+      <article class="plan featured" data-plan="profi">
+        <h3>Profi</h3>
+        <p class="plan-for">Řemeslník na plný úvazek</p>
+        <p class="plan-price"><b class="price">449 Kč</b> <span class="per">měsíčně</span><span class="total"></span></p>
+        <dl>
+          <div><dt>Dotazy na AI</dt><dd data-plan-ai="profi">150 měsíčně</dd></div>
+          <div><dt>Firmy (IČO)</dt><dd data-plan-companies="profi">3</dd></div>
+        </dl>
+        <a class="btn primary" href="/app#/registrace">Vyzkoušet zdarma</a>
+      </article>
+      <article class="plan" data-plan="tym">
+        <h3>Tým</h3>
+        <p class="plan-for">Parta nebo menší firma</p>
+        <p class="plan-price"><b class="price">849 Kč</b> <span class="per">měsíčně</span><span class="total"></span></p>
+        <dl>
+          <div><dt>Dotazy na AI</dt><dd data-plan-ai="tym">250 měsíčně</dd></div>
+          <div><dt>Firmy (IČO)</dt><dd data-plan-companies="tym">10</dd></div>
+        </dl>
+        <a class="btn" href="/app#/registrace">Vyzkoušet zdarma</a>
+      </article>
     </div>
-    <p class="muted small">Předplatné objednáte přímo v aplikaci v části Předplatné a zaplatíte převodem nebo QR kódem z bankovní aplikace. Platbu kartou připravujeme.</p>
+    <p class="plans-all"><b>V každém tarifu:</b> neomezené nabídky, vlastní ceník a přirážky, fotky k nabídkám.</p>
+    <p class="muted small">K tarifům Profi a Tým si můžete dokoupit dotazy na AI: <span data-packs>100 za 149 Kč, 300 za 399 Kč</span>. Dotaz je fotka, hlas, text nebo import ceníku. Platí se převodem nebo QR kódem v aplikaci, kartu připravujeme.</p>
   </section>
 
   <section class="faq" id="otazky">

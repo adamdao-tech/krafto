@@ -118,48 +118,48 @@
 @media (max-width: 860px) { .why { grid-template-columns: 1fr; gap: 24px; } }
 
 /* ---------- Ceník ---------- */
-.pricing .lead { margin: 0 0 24px; }
-.period { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 999px; margin-bottom: 24px; background: var(--surface); }
+.site .pricing { padding: 56px 0; scroll-margin-top: 20px; }
+.pricing-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 28px; margin-bottom: 10px; }
+.pricing-head h2 { margin: 0; }
+.site .pricing-lead { max-width: none; margin: 0 0 20px; font-size: 17px; }
+.period { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); }
 .period[hidden] { display: none; }
 .period button { min-height: 40px; border: 0; border-radius: 999px; font-weight: 600; padding: 0 16px; }
 .period button span { color: var(--muted); font-weight: 700; margin-left: 4px; }
 .period button[aria-checked="true"] { background: var(--ink); color: var(--paper); }
 .period button[aria-checked="true"] span { color: var(--signal); }
 
-.plans { min-width: 680px; border-collapse: separate; border-spacing: 0; }
-.plans th, .plans td { padding: 14px 16px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-size: 16px; }
-.plans thead th { border-bottom: 2px solid var(--ink); vertical-align: bottom; }
-.plans tbody th { color: var(--muted); font-weight: 500; width: 34%; }
-.plan-name { display: block; font-size: 22px; font-weight: 800; color: var(--ink); font-variation-settings: "wdth" 112; }
-.plan-for { display: block; font-size: 14px; color: var(--muted); font-weight: 500; }
-.plans .featured { background: var(--surface); }
-.plans thead .featured { border-top: 4px solid var(--signal); }
-.price-row td { padding-top: 18px; padding-bottom: 18px; }
-.price { display: block; font-size: 30px; font-weight: 850; font-variation-settings: "wdth" 112; font-variant-numeric: tabular-nums; }
-.per { color: var(--muted); font-size: 14px; }
-.total { display: block; color: var(--muted); font-size: 14px; min-height: 1.4em; }
-.cta-row td, .cta-row th { border-bottom: 0; }
-.pricing > .muted { margin-top: 16px; }
+.plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.plan { display: flex; flex-direction: column; padding: 20px 22px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); }
+.plan.featured { border: 2px solid var(--ink); padding: 19px 21px; }
+.plan h3 { margin: 0; font-size: 22px; font-weight: 800; }
+.plan p { margin: 0; }
+.plan-for { font-size: 15px; color: var(--muted); }
+.plan .plan-price { margin: 10px 0 8px; }
+.price { font-size: 34px; line-height: 1.15; font-weight: 850; font-variation-settings: "wdth" 112; font-variant-numeric: tabular-nums; }
+.per, .total { color: var(--muted); font-size: 14px; }
+.total { display: block; min-height: 1.5em; }
+.plan dl { margin: 0 0 16px; }
+.plan dl div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+.plan dt { color: var(--muted); }
+.plan dd { margin: 0; font-weight: 700; text-align: right; }
+.plan .btn { margin-top: auto; }
+.site .plans-all { max-width: none; margin: 18px 0 6px; }
+.site .pricing > .muted { max-width: none; margin: 0; }
 
-/* Na mobilu tarify pod sebou */
 @media (max-width: 720px) {
-  .table-wrap { overflow: visible; }
-  .plans { min-width: 0; display: block; width: 100%; }
-  .plans thead { display: none; }
-  .plans tbody { display: block; }
-  .plans tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .plans tbody th { grid-column: 1 / -1; width: auto; padding: 14px 0 4px; border: 0; font-size: 14px; }
-  .plans td { padding: 4px 6px 12px; font-size: 15px; }
-  /* Název tarifu jen nad cenou, sloupce pod ním drží stejné pořadí */
-  .price-row td::before { display: block; font-weight: 800; font-size: 15px; color: var(--ink); margin-bottom: 2px; }
-  .price-row td[data-plan="start"]::before { content: "Start"; }
-  .price-row td[data-plan="profi"]::before { content: "Profi"; }
-  .price-row td[data-plan="tym"]::before { content: "Tým"; }
-  .price-row th { display: none; }
   .period { display: grid; grid-template-columns: 1fr 1fr; border-radius: 14px; width: 100%; }
-  .period button { border-radius: 10px; }
-  .cta-row .btn { width: 100%; padding: 0 6px; font-size: 14px; }
-  .price { font-size: 22px; }
+  .period button { border-radius: 10px; padding: 0 8px; }
+  .plans { grid-template-columns: 1fr; gap: 10px; }
+  .plan, .plan.featured { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding: 14px 16px; }
+  .plan h3 { font-size: 20px; }
+  .plan-for { grid-column: 1; grid-row: 2; }
+  .plan .plan-price { grid-column: 2; grid-row: 1 / 3; margin: 0; text-align: right; }
+  .price { display: block; font-size: 27px; }
+  .total { min-height: 0; }
+  .plan dl { grid-column: 1 / -1; margin: 8px 0 12px; }
+  .plan dl div { padding: 6px 0; }
+  .plan .btn { grid-column: 1 / -1; }
 }
 
 /* ---------- Otázky ---------- */
