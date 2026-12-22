@@ -27,6 +27,7 @@ function kindMarkup(kind, st) {
 }
 
 const S = {
+  nav: 0, itemsV: '',
   me: null, items: [], companies: [], quotes: [], quote: null,
   intake: { text: '', images: [], result: null, busy: false },
   imp: { result: null, files: [] },
@@ -46,9 +47,33 @@ async function api(method, path, body) {
   const data = await res.json().catch(() => ({}));
   // Odhlášení uprostřed práce vrátí na přihlášení. Když už přihlašovací obrazovka svítí, znovu ji nevykreslujeme
   // (jinak by se formulář při každém dotazu bez přihlášení překreslil a nešlo by do něj psát).
-  if (res.status === 401 && !path.startsWith('/api/auth/')) { S.me = null; if (!S.authShown) showAuth(); throw new ApiError(401, data.error || 'Přihlaste se.'); }
+  if (res.status === 401 && !path.startsWith('/api/auth/')) { forget(); if (!S.authShown) showAuth(); throw new ApiError(401, data.error || 'Přihlaste se.'); }
   if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`);
   return data;
+}
+
+// Když uživatel mezitím přejde jinam, výsledek staré obrazovky se zahodí a nepřepíše tu novou.
+class Stale extends Error {}
+async function fresh(promise) {
+  const n = S.nav;
+  let r;
+  try { r = await promise; } catch (e) { throw n === S.nav ? e : new Stale(); }
+  if (n !== S.nav) throw new Stale();
+  return r;
+}
+window.addEventListener('unhandledrejection', (e) => { if (e.reason instanceof Stale) e.preventDefault(); });
+
+// Proužek nahoře ukáže, že se načítá. Při rychlé odpovědi se vůbec neobjeví.
+const loadbar = (on) => {
+  clearTimeout(loadbar.timer);
+  if (on) loadbar.timer = setTimeout(() => $('#loadbar').classList.add('on'), 120);
+  else $('#loadbar').classList.remove('on');
+};
+
+// Ceník se drží v paměti a znovu se stáhne, jen když se na serveru změnil.
+async function loadItems() {
+  const r = await api('GET', `/api/items${S.itemsV ? `?v=${encodeURIComponent(S.itemsV)}` : ''}`);
+  if (!r.same) { S.items = r.items; S.sources = r.sources || []; S.itemsV = r.v; }
 }
 
 function toast(msg) {
@@ -81,13 +106,19 @@ function setTab(view) {
 }
 
 async function router() {
+  const nav = ++S.nav;
+  loadbar(true);
+  try { await route(); } catch (e) { if (!(e instanceof Stale)) throw e; } finally { if (nav === S.nav) loadbar(false); }
+}
+
+async function route() {
   const [, v0, t0] = (location.hash.slice(1) || '').split('/');
   if (v0 === 'overit' && t0) return verifyEmail(t0);
   if (v0 === 'heslo' && t0) return showReset(t0);
   if (v0 === 'qr' && t0) return deviceLogin(t0, (location.hash.slice(1) || '').split('/')[3]);
   if (!S.me) {
-    try { S.me = await api('GET', '/api/me'); }
-    catch (e) { if (e.status === 401) return; return renderError(e); }
+    try { S.me = await fresh(api('GET', '/api/me')); }
+    catch (e) { if (e instanceof Stale || e.status === 401) return; return renderError(e); }
   }
   S.authShown = false;
   document.body.classList.add('authed');
@@ -109,14 +140,15 @@ async function router() {
   if (S.me.tenant.status !== 'active' && !isAdmin && view !== 'podpora') return viewInactive();
   if (view === 'registrace' || view === 'prihlaseni') { hideSetupBar(); return viewSignedIn(view); }
   setTab(view);
-  refreshSetup(view, id);
+  // Nabídky a Ceník si průvodce načtou samy spolu s obsahem.
+  if (view && view !== 'nabidky' && view !== 'cenik') refreshSetup(view, id); else hideSetupBar();
   window.scrollTo(0, 0);
   try {
     if (view === 'nabidka' && id) return await viewQuote(id);
     if (view === 'cenik') return await viewItems();
     if (view === 'firmy') return await viewCompanies(id);
     if (view === 'nastaveni') {
-      const [me, tr] = await Promise.all([api('GET', '/api/me'), S.trades ? null : api('GET', '/api/trades').catch(() => null)]);
+      const [me, tr] = await fresh(Promise.all([api('GET', '/api/me'), S.trades ? null : api('GET', '/api/trades').catch(() => null)]));
       S.me = me; if (tr) S.trades = tr.trades;
       return viewSettings();
     }
@@ -125,15 +157,21 @@ async function router() {
     if (view === 'podpora') return await viewSupport(id);
     return await viewQuotes();
   } catch (e) {
-    if (e.status !== 401) renderError(e);
+    if (!(e instanceof Stale) && e.status !== 401) renderError(e);
   }
+}
+
+// Po odhlášení nesmí v paměti zůstat data předchozího účtu.
+function forget() {
+  Object.assign(S, { me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null });
+  $('#tabs').hidden = false;
 }
 
 function renderError(e) {
   render(`<div class="section"><h2>Stránku se nepodařilo načíst</h2><p>${esc(e.message)}</p><button data-act="reload">Načíst znovu</button></div>`);
 }
 
-window.addEventListener('hashchange', async () => { await flushSave(); stopDictation(); router(); });
+window.addEventListener('hashchange', async () => { loadbar(true); await flushSave(); stopDictation(); router(); });
 
 // ---------- Přihlášení ----------
 function authShell(inner) {
@@ -275,7 +313,7 @@ function planNote() {
   if (p.expired) return `<div class="plan-note"><p>Předplatné ${esc(p.expiredPlan || '')} skončilo ${dateCz(p.until)}. <a href="#/predplatne">Prodloužit předplatné</a></p></div>`;
   if (p.id === 'free') {
     if (p.trialOver) return `<div class="plan-note"><p>Zkušební verze ${p.trialUntil ? `skončila ${dateCz(p.trialUntil)}` : 'skončila'}. Hotové nabídky zůstaly, nové vytvoříte s tarifem. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
-    const left = Math.max(0, p.aiLimit - p.usage.aiTotal);
+    const left = Math.max(0, p.aiLimit - p.usage.aiTotal) + (p.aiExtra || 0);
     const q = Math.max(0, p.quotes - p.usage.quotesCreated);
     return `<div class="plan-note"><p>Zkušební verze${p.trialUntil ? ` do ${dateCz(p.trialUntil)}` : ''}: ${q > 1 && q < 5 ? 'zbývají' : 'zbývá'} ${q} ${q === 1 ? 'nabídka' : q > 1 && q < 5 ? 'nabídky' : 'nabídek'} a ${left} ${left === 1 ? 'dotaz' : left > 1 && left < 5 ? 'dotazy' : 'dotazů'} na AI. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
   }
@@ -287,8 +325,8 @@ function planNote() {
 }
 
 async function viewQuotes() {
-  const [q, c, it, su] = await Promise.all([api('GET', '/api/quotes'), api('GET', '/api/companies'), api('GET', '/api/items'), api('GET', '/api/setup').catch(() => null)]);
-  S.quotes = q.quotes; S.companies = c.companies; S.items = it.items;
+  const [q, su] = await fresh(Promise.all([api('GET', '/api/quotes'), api('GET', '/api/setup').catch(() => null)]));
+  S.quotes = q.quotes;
   if (su) S.setup = su;
   render(`
     <div class="head">
@@ -329,9 +367,15 @@ async function newQuote(btn) {
 }
 
 // ---------- Nabídka: editor ----------
+const pickHint = () => (S.items.length || !S.itemsV) ? (S.kits.length ? `Hledat v ceníku, nebo zkratka sady (např. ${S.kits[0].code} 25)` : 'Hledat v ceníku a přidat…') : 'Ceník je prázdný – nahrajte ho v záložce Ceník';
+
 async function viewQuote(id) {
-  const [q, c, it, ki] = await Promise.all([api('GET', `/api/quotes/${encodeURIComponent(id)}`), api('GET', '/api/companies'), api('GET', '/api/items'), api('GET', '/api/kits')]);
-  S.quote = q.quote; S.companies = c.companies; S.items = it.items; S.kits = ki.kits;
+  // Na ceník se nečeká: nabídka se ukáže hned a hledání v ceníku se doplní, jakmile dorazí.
+  const items = loadItems();
+  items.catch(() => {});
+  const [q, c, ki] = await fresh(Promise.all([api('GET', `/api/quotes/${encodeURIComponent(id)}`), api('GET', '/api/companies'), api('GET', '/api/kits')]));
+  S.quote = q.quote; S.companies = c.companies; S.kits = ki.kits;
+  fresh(items).then(() => { const p = $('#pickq'); if (p) { p.placeholder = pickHint(); if (p.value.trim()) renderPicker(p.value); } }, (e) => { if (!(e instanceof Stale) && e.status !== 401) toast(`Ceník se nenačetl: ${e.message}`); });
   if (S.intake.quoteId !== id) { S.intake = { quoteId: id, text: '', images: [], result: null, busy: false }; S.docView = 'edit'; }
   const qq = S.quote;
   const f = (key, label, attrs = '') => `<label>${label}<input data-q="${key}" value="${esc(qq[key])}" ${attrs}></label>`;
@@ -366,7 +410,7 @@ async function viewQuote(id) {
     <section class="section">
       <h2>Položky</h2>
       <div class="picker">
-        <input id="pickq" placeholder="${S.items.length ? (S.kits.length ? `Hledat v ceníku, nebo zkratka sady (např. ${esc(S.kits[0].code)} 25)` : 'Hledat v ceníku a přidat…') : 'Ceník je prázdný – nahrajte ho v záložce Ceník'}" autocomplete="off" aria-label="Hledat v ceníku">
+        <input id="pickq" placeholder="${esc(pickHint())}" autocomplete="off" aria-label="Hledat v ceníku">
         <div class="picker-results" id="pickres" hidden></div>
       </div>
       <div id="lines"></div>
@@ -614,6 +658,7 @@ function renderIntake() {
               <span class="num">${l.item_id ? kc(l.qty * l.unit_price) : '<span class="warn">není v ceníku</span>'}</span>
               <span class="why">${esc(l.reason)}</span>
             </div>`).join('')}
+          ${it.images.length ? `<label class="check"><input type="checkbox" data-keepphotos ${it.keepPhotos === false ? '' : 'checked'}> Uložit k nabídce i fotky (uvidíte je jen vy)</label>` : ''}
           <div class="row" style="margin-top:12px"><button class="primary" data-act="applyIntake">Přidat vybrané do nabídky</button><button class="quiet" data-act="clearIntake">Zahodit návrh</button></div>`
           : '<p class="muted">Z popisu se nepodařilo poskládat žádné položky. Doplňte rozměry nebo typ práce a zkuste to znovu.</p>'}
       </div>` : ''}
@@ -638,7 +683,8 @@ async function runIntake(btn) {
 }
 
 function applyIntake() {
-  const res = S.intake.result;
+  const it = S.intake;
+  const res = it.result;
   const chosen = res.lines.filter((l) => l.checked);
   chosen.forEach(({ item_id, kind, name, unit, qty, unit_price }) => S.quote.lines.push({ item_id, kind, name, unit, qty, unit_price }));
   S.intake.result = null;
@@ -648,6 +694,20 @@ function applyIntake() {
   scheduleSave();
   const missing = chosen.filter((l) => !l.item_id).length;
   toast(missing ? `Přidáno ${chosen.length} položek. U ${missing} doplňte cenu.` : `Přidáno ${chosen.length} položek.`);
+  if (it.images.length && it.keepPhotos !== false) saveIntakePhotos(it);
+}
+
+// Fotky z rychlého zadání se uloží k nabídce, aby je řemeslník nemusel nahrávat podruhé.
+async function saveIntakePhotos(it) {
+  it.saved = it.saved || new Set();
+  const fresh = it.images.filter((src) => !it.saved.has(src));
+  if (!fresh.length) return;
+  const { ok, error } = await storePhotos(it.quoteId, fresh.map((src, i) => () => {
+    it.saved.add(src);
+    const bin = atob(src.slice(src.indexOf(',') + 1));
+    return { blob: new Blob([Uint8Array.from(bin, (c) => c.charCodeAt(0))], { type: 'image/jpeg' }), name: `zadani-${i + 1}.jpg`, undo: () => it.saved.delete(src) };
+  }));
+  if (error) toast(`Uloženo fotek: ${ok} z ${fresh.length}. ${error}`);
 }
 
 // Diktování: rozpoznávání řeči v prohlížeči (zdarma), jinak nahrávka a přepis na serveru.
@@ -730,23 +790,37 @@ function renderFiles() {
     : '<p class="muted">Fotky z místa zakázky se uloží jen k této nabídce.</p>';
 }
 
-async function uploadQuotePhotos(files) {
-  let ok = 0;
-  setSaved('Nahrávám fotky…');
-  for (const file of files) {
+// Uloží fotky k nabídce. Při přechodu na jinou nabídku se dál ukládají k té původní.
+async function storePhotos(quoteId, makers) {
+  const here = () => S.quote && S.quote.id === quoteId;
+  let ok = 0, error = '';
+  if (here()) setSaved('Nahrávám fotky…');
+  for (const make of makers) {
+    let p = null;
     try {
-      const cv = await loadCanvas(file, 2000);
-      const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+      p = await make();
       const fd = new FormData();
-      fd.append('file', blob, (file.name || 'foto').replace(/\.\w+$/, '') + '.jpg');
-      await api('POST', `/api/quotes/${S.quote.id}/files`, fd);
+      fd.append('file', p.blob, p.name);
+      await api('POST', `/api/quotes/${quoteId}/files`, fd);
       ok++;
-    } catch (e) { toast(e.message); }
+    } catch (e) { error = e.message; if (p && p.undo) p.undo(); }
   }
-  const r = await api('GET', `/api/quotes/${S.quote.id}`);
-  S.quote.files = r.quote.files;
-  renderFiles();
-  setSaved(ok ? `Nahráno fotek: ${ok}` : '');
+  const r = await api('GET', `/api/quotes/${quoteId}`).catch(() => null);
+  if (r && here()) {
+    S.quote.files = r.quote.files;
+    if ($('#files')) renderFiles();
+    setSaved(ok ? `Nahráno fotek: ${ok}` : '');
+  }
+  return { ok, error };
+}
+
+async function uploadQuotePhotos(files) {
+  const { error } = await storePhotos(S.quote.id, [...files].map((file) => async () => {
+    const cv = await loadCanvas(file, 2000);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+    return { blob, name: (file.name || 'foto').replace(/\.\w+$/, '') + '.jpg' };
+  }));
+  if (error) toast(error);
 }
 
 // ---------- Dokumenty: náhled, tisk, PDF ----------
@@ -940,10 +1014,8 @@ function cenikPanel() {
 }
 
 async function viewItems() {
-  const [r, k] = await Promise.all([api('GET', '/api/items'), api('GET', '/api/kits')]);
+  const [, k] = await fresh(Promise.all([loadItems(), api('GET', '/api/kits')]));
   if (!location.hash.startsWith('#/cenik')) return; // mezitím odešel jinam
-  S.items = r.items;
-  S.sources = r.sources || [];
   S.kits = k.kits; S.kitTips = k.recommended; S.kitTrade = k.trade;
   const st = settings();
   const panel = cenikPanel();
@@ -1509,7 +1581,7 @@ const COMPANY_FIELDS = [
 ];
 
 async function viewCompanies(id) {
-  S.companies = (await api('GET', '/api/companies')).companies;
+  S.companies = (await fresh(api('GET', '/api/companies'))).companies;
   if (id) return companyForm(id === 'nova' ? null : S.companies.find((c) => c.id === id));
   render(`
     <div class="head"><div><h1>Firmy</h1><p class="muted">Dodavatel, který se zobrazí na nabídkách. Můžete jich mít víc, třeba s. r. o. a živnost.</p></div>
@@ -1608,7 +1680,13 @@ function viewSettings() {
       <div class="row">${isMobile() || isStandalone() ? '' : '<button data-act="phoneQr">Přihlásit telefon QR kódem</button>'}<button class="quiet" data-act="logout">Odhlásit se</button></div>
     </section>
     <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>
-    <section class="section" id="install">${installSection()}</section>`);
+    <section class="section" id="install">${installSection()}</section>
+    <section class="section" id="mydata">
+      <h2>Vaše data</h2>
+      <p>Stáhnete si ZIP s ceníkem a nabídkami pro Excel, s fotkami a se všemi daty účtu.</p>
+      <div class="row"><a class="btn" href="/api/account/export" download>Stáhnout moje data</a>
+        ${S.me.user.isAdmin || S.me.user.role !== 'owner' ? '' : '<button type="button" class="quiet" data-act="deleteAccount">Smazat účet</button>'}</div>
+    </section>`);
   renderTwofa();
 }
 
@@ -1652,6 +1730,38 @@ async function renderTwofa(setup, recovery) {
     <div class="row"><button type="button" data-act="twofaSetup">Zapnout dvoufázové ověření</button></div>`;
 }
 
+async function openDeleteDialog() {
+  const tf = await api('GET', '/api/2fa').catch(() => ({ enabled: false }));
+  let dlg = $('#delDlg');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'delDlg'; dlg.className = 'dlg'; document.body.appendChild(dlg); }
+  const p = S.me.plan;
+  dlg.innerHTML = `<form data-form="deleteAccount" method="dialog" novalidate>
+    <h2>Smazat účet natrvalo</h2>
+    <p>Smaže se ceník, nabídky, faktury, firmy i fotky a odkazy na nabídky přestanou zákazníkům fungovat. Nejde to vrátit.</p>
+    <p>Faktury, které jste vystavili, musíte podle zákona uchovat. <a href="/api/account/export" download>Nejdřív si stáhněte svoje data</a>.</p>
+    ${p.until && !p.expired ? `<p class="err">Máte zaplacený tarif ${esc(p.name)} do ${dateCz(p.until)}. Smazáním o něj přijdete.</p>` : ''}
+    <p class="muted small">Ze záloh data zmizí nejpozději do 30 dnů. Uchováme jen faktury za předplatné.</p>
+    <label>Vaše heslo<input name="password" type="password" autocomplete="current-password" required></label>
+    ${tf.enabled ? '<label>Kód z ověřovací aplikace<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>' : ''}
+    <p class="err" id="delErr" role="alert"></p>
+    <div class="row"><button type="button" class="quiet" data-act="closeDel">Zrušit</button><button class="danger" type="submit">Smazat účet</button></div>
+  </form>`;
+  dlg.showModal();
+}
+
+async function submitDelete(f) {
+  const btn = $('button[type=submit]', f);
+  busy(btn, true, 'Mažu…');
+  try {
+    await api('POST', '/api/account/delete', Object.fromEntries(new FormData(f)));
+    $('#delDlg').close();
+    forget();
+    location.hash = '#/prihlaseni';
+    showAuth('login');
+    toast('Účet je smazaný. Potvrzení posíláme e-mailem.');
+  } catch (e) { $('#delErr').textContent = e.message; busy(btn, false); }
+}
+
 function planSection() {
   const p = S.me.plan;
   if (!p) return '';
@@ -1664,7 +1774,7 @@ function planSection() {
     <h2>Tarif: ${esc(p.name)}</h2>
     <div class="usage">
       ${box(p.aiPeriod === 'total' ? 'AI dotazy celkem' : 'AI dotazy tento měsíc', ai, p.aiLimit)}
-      ${p.aiExtra ? box('Dokoupené AI dotazy', p.aiExtra, null, 'nepropadají') : ''}
+      ${p.aiExtra ? box('AI dotazy navíc', p.aiExtra, null, 'nepropadají') : ''}
       ${box('Vytvořené nabídky', u.quotesCreated, p.quotes)}
       ${box('Firmy', u.companies, p.companies)}
     </div>
@@ -1790,49 +1900,150 @@ function viewInactive() {
 // ---------- Správa platformy (admin) ----------
 const TENANT_STATUS = { active: 'Aktivní', pending: 'Čeká na schválení', blocked: 'Zablokovaný' };
 
-async function viewAdminAccounts() {
-  const r = await api('GET', '/api/admin/tenants');
-  S.admin = r;
-  const t = r.tenants;
-  const mb = (b) => nf.format(Math.round((b || 0) / 104857.6) / 10);
-  const pending = t.filter((x) => x.status === 'pending').length;
-  const usd = (u) => (u || 0) / 1e6;
-  const costTxt = (u) => `${usd(u).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
-  const monthTotal = t.reduce((sum, x) => sum + (x.ai_cost_month_uusd || 0), 0);
-  render(`
-    ${adminTabs('ucty')}
-    <div class="head"><div><h1>Účty</h1>
-      <p class="muted">${t.length} účtů${pending ? `, ${pending} čeká na schválení` : ''}. Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. AI limit podle tarifu (zkušební celkem, ostatní za měsíc), bezpečnostní strop ${r.dailyAiLimit} dotazů denně. Tarif „Tester“ je zdarma pro řemeslníky, kteří aplikaci testují. Náklady na AI tento měsíc: <b>${costTxt(monthTotal)}</b> (odhad podle ceníku Claude API).</p></div></div>
-    <section class="section"><div class="table-wrap"><table class="admin-table">
-      <thead><tr><th>Účet</th><th>Stav</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">Fotky MB</th><th class="right">AI dnes/měsíc</th><th class="right">Náklad AI</th><th>Tarif</th><th class="right">Vlastní limit</th><th>Přihlášení</th><th></th></tr></thead>
-      <tbody>${t.map((x) => `<tr data-tenant="${esc(x.id)}">
-        <td><b>${esc(x.name)}</b><br><span class="muted small">${esc(x.email || '')}, od ${dateCz(x.created)}</span>
-          <br><button type="button" class="tester-toggle ${x.plan === 'tester' ? 'on' : ''}" data-act="adminTester" aria-pressed="${x.plan === 'tester'}">${x.plan === 'tester' ? 'Testovací účet, vše zdarma' : 'Označit jako testovací'}</button></td>
-        <td><span class="status ${x.status === 'active' ? 'prijata' : x.status === 'blocked' ? 'zamitnuta' : ''}">${TENANT_STATUS[x.status] || x.status}</span></td>
-        <td class="right num">${x.quotes}</td><td class="right num">${x.items}</td><td class="right num">${mb(x.file_bytes)}</td>
-        <td class="right num">${x.ai_today || 0} / ${x.ai_month || 0}${x.ai_extra ? `<br><span class="muted small">+${x.ai_extra} dokoupeno</span>` : ''}</td>
-        <td class="right num">${costTxt(x.ai_cost_month_uusd)}</td>
-        <td><select data-plan aria-label="Tarif účtu">${Object.entries(r.plans).map(([k, p]) => `<option value="${k}" ${x.plan === k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
-          ${x.plan_until ? `<br><span class="small ${x.plan_until < new Date().toISOString().slice(0, 10) ? 'danger' : 'muted'}">do ${dateCz(x.plan_until)}</span>` : ''}</td>
-        <td class="qty"><input data-ailimit value="${x.ai_limit == null ? '' : esc(x.ai_limit)}" placeholder="${(r.plans[x.plan] || r.plans.free).ai}" inputmode="numeric" aria-label="Vlastní limit AI dotazů"></td>
-        <td class="small">${x.last_login ? dateCz(x.last_login) : '–'}</td>
-        <td><div class="row">
-          ${x.status !== 'active' ? `<button data-act="adminStatus" data-status="active">${x.status === 'pending' ? 'Schválit' : 'Odblokovat'}</button>` : ''}
-          ${x.status !== 'blocked' && x.email !== S.me.user.email ? '<button class="quiet" data-act="adminStatus" data-status="blocked">Zablokovat</button>' : ''}
-        </div></td>
-      </tr>`).join('')}</tbody></table></div></section>`);
+const usdTxt = (u) => `${(u || 0).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
+const GROUPS = [['', 'Všechny', 'all'], ['paying', 'Platící'], ['trial', 'Zkušební'], ['ended', 'Bez tarifu'], ['tester', 'Testeři'], ['pending', 'Ke schválení'], ['blocked', 'Zablokované']];
+const GROUP_TXT = { paying: 'Platící', trial: 'Zkušební verze', ended: 'Bez tarifu', tester: 'Tester', pending: 'Čeká na schválení', blocked: 'Zablokovaný' };
+const GROUP_CLS = { paying: 'prijata', trial: 'odeslana', blocked: 'zamitnuta' };
+const daysTo = (d) => Math.round((new Date(`${d}T12:00:00`) - new Date().setHours(12, 0, 0, 0)) / 86400000);
+const planTxt = (x, plans) => (x.group === 'ended' ? (x.expired ? `${plans[x.plan].name} skončil` : 'Zkušební skončila') : plans[x.effective].name.replace(' (zdarma)', ''));
+
+// Dnešní útrata AI proti dennímu stropu. Po jeho vyčerpání AI do půlnoci UTC neběží nikomu.
+function aiBudget(a) {
+  const pct = Math.round((a.usd / a.budget) * 100);
+  return `<div class="budget${pct >= 100 ? ' over' : pct >= 50 ? ' warn' : ''}">
+    <p><b>AI dnes: ${usdTxt(a.usd)} z ${usdTxt(a.budget)}</b> <span class="muted">${pct} % denního stropu, ${cz0.format(a.calls)} dotazů</span></p>
+    <div class="meter"><i style="width:${Math.min(100, Math.max(a.usd > 0 ? 1 : 0, pct))}%"></i></div>
+    ${pct >= 100 ? '<p class="err">Strop je vyčerpaný, AI teď zákazníkům neběží. Obnoví se o půlnoci UTC.</p>' : pct >= 50 ? '<p class="small">Po dosažení stropu přestane AI fungovat všem zákazníkům až do půlnoci UTC.</p>' : ''}</div>`;
 }
 
-async function adminUpdate(tr, patch) {
-  const x = S.admin.tenants.find((t) => t.id === tr.dataset.tenant);
+async function viewAdminAccounts() {
+  S.adm = S.adm || { q: '', group: '', sort: 'new', page: 1 };
+  const r = await fresh(loadAccounts());
+  render(`
+    ${adminTabs('ucty')}
+    <div class="head"><div><h1>Účty</h1><p class="muted">Registrace: ${r.registrationMode === 'approval' ? 'se schválením' : 'otevřená'}. Náklady na AI tento měsíc: ${usdTxt(r.aiMonthUusd / 1e6)}.</p></div></div>
+    ${aiBudget(r.aiToday)}
+    <section class="section">
+      <div class="acc-find">
+        <input id="accQ" type="search" placeholder="Hledat podle názvu, jména nebo e-mailu" value="${esc(S.adm.q)}" aria-label="Hledat účet">
+        <select id="accSort" aria-label="Řazení">${[['new', 'Od nejnovějších'], ['login', 'Naposledy přihlášení'], ['ends', 'Nejdřív končící'], ['ai', 'Nejvyšší náklad na AI'], ['name', 'Podle názvu']].map(([k, l]) => `<option value="${k}" ${S.adm.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      </div>
+      <div id="accList"></div>
+    </section>`);
+  renderAccounts(r);
+}
+
+const loadAccounts = () => api('GET', `/api/admin/tenants?${new URLSearchParams(S.adm)}`);
+
+function renderAccounts(r) {
+  const box = $('#accList');
+  if (!box) return;
+  box.innerHTML = `
+    <div class="kind-tabs" role="group" aria-label="Skupina účtů">${GROUPS.filter(([k, , c]) => c || r.counts[k] || S.adm.group === k).map(([k, l, c]) => `<button type="button" data-act="accGroup" data-g="${k}" aria-pressed="${S.adm.group === k}">${l} <span>${r.counts[c || k]}</span></button>`).join('')}</div>
+    ${r.tenants.length ? `<div class="table-wrap"><table class="admin-table acc-table">
+      <thead><tr><th>Účet</th><th>Tarif</th><th class="right">Nabídky</th><th class="right">Ceník</th><th class="right">AI tento měsíc</th><th class="right">Přihlášení</th></tr></thead>
+      <tbody>${r.tenants.map((x) => `<tr>
+        <td><a href="#/admin/ucet/${esc(x.id)}"><b>${esc(x.name)}</b></a><br><span class="muted small">${esc(x.email || '')}</span></td>
+        <td><span class="status ${GROUP_CLS[x.group] || ''}">${['blocked', 'pending'].includes(x.group) ? GROUP_TXT[x.group] : esc(planTxt(x, r.plans))}</span>${x.ends ? `<br><span class="small muted">${x.group === 'ended' ? '' : 'do '}${dateCz(x.ends)}</span>` : ''}</td>
+        <td class="right num">${x.quotes}</td><td class="right num">${x.items}</td>
+        <td class="right num">${x.ai_month}<br><span class="muted small">${usdTxt(x.ai_cost_month_uusd / 1e6)}</span></td>
+        <td class="right small">${dateCz(x.last_login)}</td></tr>`).join('')}</tbody></table></div>
+      ${r.pages > 1 ? `<div class="row pager"><button type="button" data-act="accPage" data-p="${r.page - 1}" ${r.page < 2 ? 'disabled' : ''}>Předchozí</button><span class="muted">Strana ${r.page} z ${r.pages}</span><button type="button" data-act="accPage" data-p="${r.page + 1}" ${r.page >= r.pages ? 'disabled' : ''}>Další</button></div>` : ''}`
+      : '<p class="muted">Žádný účet neodpovídá.</p>'}`;
+}
+
+// Hledání a filtry překreslí jen seznam, takže pole neztratí kurzor. Pomalejší starší odpověď se zahodí.
+async function refreshAccounts(patch) {
+  Object.assign(S.adm, { page: 1 }, patch);
+  const seq = S.accSeq = (S.accSeq || 0) + 1;
+  const box = $('#accList');
+  if (box) box.setAttribute('aria-busy', 'true');
+  try {
+    const r = await fresh(loadAccounts());
+    if (seq === S.accSeq) renderAccounts(r);
+  } catch (e) { if (!(e instanceof Stale)) toast(e.message); }
+  if (seq === S.accSeq && $('#accList')) $('#accList').removeAttribute('aria-busy');
+}
+
+async function viewAdminAccount(id) {
+  const r = await fresh(api('GET', `/api/admin/tenants/${encodeURIComponent(id)}`));
+  const x = S.acc = r.tenant;
+  const free = x.effective === 'free';
+  const tile = (label, value, note) => `<div class="tile"><span>${label}</span><b>${value}</b>${note ? `<small>${note}</small>` : ''}</div>`;
+  render(`
+    ${adminTabs('ucty')}
+    <p><a href="#/admin">← Všechny účty</a></p>
+    <div class="head"><div><h1>${esc(x.name)}</h1>
+      <p class="muted"><a href="mailto:${esc(encodeURIComponent(x.email || '').replace('%40', '@'))}">${esc(x.email || '')}</a>${x.phone ? `, <a href="tel:${esc(x.phone.replace(/[^\d+]/g, ''))}">${esc(x.phone)}</a>` : ''}, registrace ${dateCz(x.created)}, naposledy přihlášen ${dateCz(x.last_login)}${x.email_verified ? '' : ', e-mail neověřený'}</p></div>
+      <div class="row">${x.status !== 'active' ? `<button data-act="adminStatus" data-status="active">${x.status === 'pending' ? 'Schválit' : 'Odblokovat'}</button>` : ''}
+        ${x.status !== 'blocked' && !x.is_admin ? '<button class="quiet" data-act="adminStatus" data-status="blocked">Zablokovat</button>' : ''}</div></div>
+    <div class="tiles">
+      ${tile('Tarif', esc(planTxt(x, r.plans)), x.ends ? `${x.group === 'ended' ? '' : 'do '}${dateCz(x.ends)}` : '')}
+      ${tile('Nabídky', x.quotes_max == null ? cz0.format(x.quotes) : `${x.quotes_used} z ${x.quotes_max}`)}
+      ${tile('AI dotazy', `${x.ai_used} z ${x.ai_max}`, `${x.ai_period === 'total' ? 'celkem' : 'tento měsíc'}${x.ai_extra ? `, navíc ${x.ai_extra}` : ''}, za měsíc ${usdTxt(x.ai_cost_month_uusd / 1e6)}`)}
+      ${tile('Ceník', cz0.format(x.items), 'položek')}
+      ${tile('Fotky', bytesTxt(x.file_bytes), `${cz0.format(x.files)} souborů`)}
+      ${tile('Zaplatil', kc(x.paid_czk), `${x.paid_count} plateb`)}
+    </div>
+    <form class="section" data-form="accGrant">
+      <h2>${free ? 'Prodloužit zkušební verzi' : 'Přidat AI dotazy'}</h2>
+      <div class="grid">
+        ${free ? '<label>Dní<input name="days" inputmode="numeric" value="14"></label><label>Nabídek navíc<input name="quotes" inputmode="numeric" value="3"></label>' : ''}
+        <label>AI dotazů navíc<input name="ai" inputmode="numeric" value="${free ? 15 : 50}"></label>
+      </div>
+      <p class="muted small">${free ? 'Dny se přičtou k dnešku, nebo ke konci zkušební verze, pokud ještě běží. ' : ''}Dotazy navíc se čerpají až po vyčerpání limitu a nepropadají.</p>
+      <div class="row"><button class="primary" type="submit">${free ? 'Prodloužit' : 'Přidat dotazy'}</button></div>
+    </form>
+    <section class="section">
+      <h2>Tarif a limit</h2>
+      <div class="grid">
+        <label>Tarif<select id="accPlan">${Object.entries(r.plans).map(([k, p]) => `<option value="${k}" ${x.plan === k ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <label>Vlastní limit AI dotazů<input id="accLimit" value="${x.ai_limit == null ? '' : esc(x.ai_limit)}" placeholder="podle tarifu (${x.ai_period === 'total' ? 'celkem' : 'měsíčně'} ${r.plans[x.effective].ai})" inputmode="numeric"></label>
+      </div>
+      <p class="muted small">Uloží se hned po změně. Ručně nastavený tarif nemá konec, zaplacený zadejte v části Předplatné. Tester má vše zdarma. Bezpečnostní strop je ${r.dailyAiLimit} dotazů denně na účet.</p>
+    </section>
+    ${x.is_admin ? '' : `<form class="section" data-form="accDelete">
+      <h2>Smazat účet</h2>
+      <p>Smaže ceník, nabídky, faktury řemeslníka, fotky i přihlášení. Nejde to vrátit. Zůstanou jen vystavené faktury za předplatné. Než účet smažete, ať si řemeslník stáhne data v Nastavení, správce k jejich obsahu přístup nemá.</p>
+      <label>Pro potvrzení opište e-mail účtu<input name="email" type="email" autocomplete="off" placeholder="${esc(x.email || '')}"></label>
+      <div class="row"><button class="danger" type="submit">Smazat účet natrvalo</button></div>
+    </form>`}`);
+}
+
+async function adminUpdate(patch) {
+  const x = S.acc;
   const body = { status: x.status, ai_limit: x.ai_limit, plan: x.plan, ...patch };
   try {
     await api('PUT', `/api/admin/tenants/${x.id}`, body);
-    Object.assign(x, body);
+    await viewAdminAccount(x.id);
     return true;
-  } catch (e) { toast(e.message); return false; }
+  } catch (e) { if (!(e instanceof Stale)) toast(e.message); return false; }
 }
 
+// ---------- Admin: komu se ozvat ----------
+const OUTREACH = {
+  plan: ['Končí nebo skončilo předplatné', 'Předplatné Krafta', (x) => `vaše předplatné Krafta ${daysTo(x.ends) < 0 ? 'skončilo' : 'končí'} ${dateCz(x.ends)}. Prodloužit ho můžete v aplikaci v části Předplatné. Kdyby vám v Kraftu něco chybělo, napište mi, rád to s vámi projdu.`],
+  trial: ['Končí nebo skončila zkušební verze', 'Jak se vám pracuje s Kraftem?', (x) => `vaše zkušební verze Krafta ${daysTo(x.ends) < 0 ? 'skončila' : 'končí'} ${dateCz(x.ends)}. Jak se vám s ním pracovalo? Pokud jste nestihli všechno vyzkoušet, rád vám ji prodloužím, stačí odpovědět na tenhle e-mail.`],
+  idle: ['Zaregistrovali se, ale nemají žádnou nabídku', 'Pomůžu vám s první nabídkou v Kraftu', (x) => `zaregistrovali jste se do Krafta, ale zatím jste nevytvořili žádnou nabídku. ${x.items ? 'Ceník už máte, takže stačí popsat zakázku a položky se navrhnou samy.' : 'Pokud máte ceník v PDF nebo v Excelu, pošlete mi ho a pomůžu vám ho nahrát.'} Zasekli jste se na něčem?`],
+};
+
+async function viewAdminOutreach() {
+  const { people } = await fresh(api('GET', '/api/admin/outreach'));
+  const when = (x) => { const d = daysTo(x.ends); return d < 0 ? `skončilo ${dateCz(x.ends)}` : d === 0 ? 'končí dnes' : d === 1 ? 'končí zítra' : `končí za ${d} ${d < 5 ? 'dny' : 'dní'}`; };
+  render(`
+    ${adminTabs('ozvat')}
+    <div class="head"><div><h1>Komu se ozvat</h1><p class="muted">E-mail se otevře předvyplněný ve vaší poště, nic neodejde samo. Koho označíte jako hotového, ten se na 14 dní schová.</p></div></div>
+    ${Object.entries(OUTREACH).map(([why, [title, subject, text]]) => {
+      const list = people.filter((x) => x.why === why);
+      return list.length ? `<section class="section"><h2>${title} (${list.length})</h2><ul class="list plain">${list.map((x) => {
+        const body = `Dobrý den,\n\n${text(x)}\n\nDao, Krafto`;
+        return `<li class="person"><div><a href="#/admin/ucet/${esc(x.id)}"><b>${esc(x.name)}</b></a> <span class="muted">${why === 'idle' ? `registrace ${dateCz(x.created)}` : when(x)}</span>
+          <br><span class="muted small">${esc(x.email || '')}${x.phone ? `, ${esc(x.phone)}` : ''}. Nabídky ${x.quotes}, ceník ${polozek(x.items)}, naposledy přihlášen ${dateCz(x.last_login)}.</span></div>
+          <div class="row"><a class="btn" href="mailto:${esc(encodeURIComponent(x.email || '').replace('%40', '@'))}?subject=${encodeURIComponent(subject)}&amp;body=${encodeURIComponent(body).replace(/'/g, '%27')}">Napsat e-mail</a>
+          <button type="button" class="quiet" data-act="contacted" data-id="${esc(x.id)}">Hotovo</button></div></li>`;
+      }).join('')}</ul></section>` : '';
+    }).join('') || '<section class="section empty"><h2>Teď nikdo</h2><p>Nikomu brzy nekončí tarif ani zkušební verze a každý, kdo se zaregistroval, už má nabídku.</p></section>'}`);
+}
 
 // ---------- PDF a odeslání e-mailem ----------
 const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
@@ -1922,7 +2133,7 @@ function loadQrLib() {
 }
 
 async function viewBilling() {
-  S.billing = await api('GET', '/api/billing');
+  S.billing = await fresh(api('GET', '/api/billing'));
   S.billing.period = S.billing.period || 12;
   renderBilling();
 }
@@ -2064,7 +2275,7 @@ async function loadNotice() {
 // ---------- Admin: záložky ----------
 function adminTabs(active) {
   const pending = S.adminPending || 0;
-  const tabs = [['ucty', 'Účty', '#/admin'], ['predplatne', 'Předplatné', '#/admin/predplatne'], ['fakturace', 'Fakturace', '#/admin/fakturace'], ['podpora', 'Podpora', '#/admin/podpora'], ['grafy', 'Grafy', '#/admin/grafy'], ['stav', 'Stav služby', '#/admin/stav']];
+  const tabs = [['ucty', 'Účty', '#/admin'], ['ozvat', 'Komu se ozvat', '#/admin/ozvat'], ['predplatne', 'Předplatné', '#/admin/predplatne'], ['fakturace', 'Fakturace', '#/admin/fakturace'], ['podpora', 'Podpora', '#/admin/podpora'], ['grafy', 'Grafy', '#/admin/grafy'], ['stav', 'Stav služby', '#/admin/stav']];
   return `<nav class="subtabs" aria-label="Správa">${tabs.map(([k, l, h]) => `<a href="${h}" ${k === active ? 'aria-current="page"' : ''}>${l}${k === 'predplatne' && pending ? `<span class="count">${pending}</span>` : ''}${k === 'podpora' && S.me.openTickets ? `<span class="count">${S.me.openTickets}</span>` : ''}</a>`).join('')}</nav>`;
 }
 
@@ -2074,11 +2285,13 @@ async function viewAdmin(sub, id) {
   if (sub === 'fakturace') return viewAdminInvoicing();
   if (sub === 'grafy') return viewAdminStats();
   if (sub === 'stav') return viewAdminStatus();
+  if (sub === 'ozvat') return viewAdminOutreach();
+  if (sub === 'ucet' && id) return viewAdminAccount(id);
   return viewAdminAccounts();
 }
 
 async function viewAdminBilling() {
-  const [r, t] = await Promise.all([api('GET', '/api/admin/subscriptions'), api('GET', '/api/admin/tenants')]);
+  const [r, t] = await fresh(Promise.all([api('GET', '/api/admin/subscriptions'), api('GET', '/api/admin/tenant-names')]));
   S.adminSubs = r;
   S.adminPending = r.subscriptions.filter((x) => x.status === 'pending').length;
   const st = { pending: 'Čeká na platbu', paid: 'Zaplaceno', cancelled: 'Zrušeno' };
@@ -2112,7 +2325,7 @@ async function viewAdminBilling() {
 const MONTHS_CZ = ['led', 'úno', 'bře', 'dub', 'kvě', 'čer', 'čvc', 'srp', 'zář', 'říj', 'lis', 'pro'];
 
 async function viewAdminInvoicing(year) {
-  const r = await api('GET', `/api/admin/invoicing${year ? `?year=${encodeURIComponent(year)}` : ''}`);
+  const r = await fresh(api('GET', `/api/admin/invoicing${year ? `?year=${encodeURIComponent(year)}` : ''}`));
   S.adminInv = r;
   const sup = r.supplier;
   const inc = r.income;
@@ -2318,7 +2531,7 @@ async function submitTicket(f, kind) {
 
 // ---------- Admin: podpora ----------
 async function viewAdminTickets() {
-  const r = await api('GET', '/api/admin/tickets');
+  const r = await fresh(api('GET', '/api/admin/tickets'));
   S.me.openTickets = r.tickets.filter((t) => t.status === 'nova').length;
   render(`
     ${adminTabs('podpora')}
@@ -2330,7 +2543,7 @@ async function viewAdminTickets() {
 }
 
 async function viewAdminTicket(id) {
-  const r = await api('GET', `/api/admin/tickets/${encodeURIComponent(id)}`);
+  const r = await fresh(api('GET', `/api/admin/tickets/${encodeURIComponent(id)}`));
   const t = r.ticket;
   render(`
     ${adminTabs('podpora')}
@@ -2404,7 +2617,7 @@ function barChart({ labels, series, unit = '', fmt = (v) => cz0.format(v) }) {
 }
 
 async function viewAdminStats() {
-  const r = await api('GET', '/api/admin/stats');
+  const r = await fresh(api('GET', '/api/admin/stats'));
   const t = r.totals;
   S.adminPending = t.pendingOrders;
   const wk = r.weeks.map((d) => { const x = new Date(`${d}T12:00:00`); return `${x.getDate()}. ${x.getMonth() + 1}.`; });
@@ -2483,7 +2696,7 @@ function storageSection(s, when) {
 }
 
 async function viewAdminStatus() {
-  const [st, n, er, sto] = await Promise.all([fetch('/api/status').then((x) => x.json()), api('GET', '/api/admin/notices'), api('GET', '/api/admin/errors'), api('GET', '/api/admin/storage').catch(() => null)]);
+  const [st, n, er, sto] = await fresh(Promise.all([fetch('/api/status').then((x) => x.json()), api('GET', '/api/admin/notices'), api('GET', '/api/admin/errors'), api('GET', '/api/admin/storage').catch(() => null)]));
   const when = (t) => new Date(t).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' });
   const local = (d) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 16); };
   render(`
@@ -2493,7 +2706,7 @@ async function viewAdminStatus() {
       <h2>Teď</h2>
       <ul class="list plain">${st.components.map((c) => `<li><span class="state ${c.state}">${esc(c.name)}</span> <span class="muted">${STATE_TXT[c.state]}${c.note ? `, ${esc(c.note)}` : ''}</span></li>`).join('')}</ul>
     </section>
-    ${sto ? storageSection(sto, when) : ''}
+    ${sto ? aiBudget(sto.aiToday) + storageSection(sto, when) : ''}
     <section class="section">
       <h2>Poslední chyby serveru</h2>
       ${er.errors.length ? `<div class="table-wrap"><table><thead><tr><th>Kdy</th><th>Kde</th><th>Kód</th><th>Popis</th></tr></thead><tbody>
@@ -2687,23 +2900,20 @@ const actions = {
     if (!confirm('Smazat firmu? Na hotových nabídkách zůstane prázdný dodavatel.')) return;
     try { await api('DELETE', `/api/companies/${id}`); location.hash = '#/firmy'; } catch (e) { toast(e.message); }
   },
-  adminTester: async (el) => {
-    const tr = el.closest('tr');
-    const x = S.admin.tenants.find((t) => t.id === tr.dataset.tenant);
-    const on = x.plan !== 'tester';
-    if (await adminUpdate(tr, { plan: on ? 'tester' : 'free', status: on ? 'active' : x.status })) {
-      toast(on ? 'Účet je testovací, má vše zdarma.' : 'Účet je zpět ve zkušební verzi.');
-      viewAdminAccounts();
-    }
-  },
   adminStatus: async (el) => {
-    const tr = el.closest('tr');
-    const name = $('b', tr).textContent;
-    if (el.dataset.status === 'blocked' && !confirm(`Zablokovat účet ${name}? Uživatel se hned odhlásí.`)) return;
-    if (await adminUpdate(tr, { status: el.dataset.status })) { toast('Účet upraven.'); viewAdminAccounts(); }
+    if (el.dataset.status === 'blocked' && !confirm(`Zablokovat účet ${S.acc.name}? Uživatel se hned odhlásí.`)) return;
+    if (await adminUpdate({ status: el.dataset.status })) toast('Účet upraven.');
   },
-  logout: async () => { await api('POST', '/api/auth/logout'); S.me = null; $('#tabs').hidden = false; location.hash = ''; showAuth('login'); },
-  logoutRegister: async () => { await api('POST', '/api/auth/logout'); S.me = null; $('#tabs').hidden = false; location.hash = '#/registrace'; showAuth('register'); },
+  accGroup: (el) => refreshAccounts({ group: el.dataset.g }),
+  accPage: async (el) => { await refreshAccounts({ page: Number(el.dataset.p) }); window.scrollTo(0, 0); },
+  contacted: async (el) => {
+    const li = el.closest('li');
+    try { await api('POST', `/api/admin/tenants/${el.dataset.id}/contacted`, {}); li.remove(); toast('Hotovo, na 14 dní schováno.'); } catch (e) { toast(e.message); }
+  },
+  deleteAccount: () => openDeleteDialog(),
+  closeDel: () => $('#delDlg').close(),
+  logout: async () => { await api('POST', '/api/auth/logout'); forget(); location.hash = ''; showAuth('login'); },
+  logoutRegister: async () => { await api('POST', '/api/auth/logout'); forget(); location.hash = '#/registrace'; showAuth('register'); },
 };
 
 document.addEventListener('click', (e) => {
@@ -2719,6 +2929,22 @@ document.addEventListener('submit', (e) => {
   if (!kind) return;
   e.preventDefault();
   if (kind === 'login' || kind === 'register') return submitAuth(f, kind);
+  if (kind === 'deleteAccount') return submitDelete(f);
+  if (kind === 'accGrant') {
+    const btn = $('button[type=submit]', f);
+    busy(btn, true, 'Ukládám…');
+    return api('POST', `/api/admin/tenants/${S.acc.id}/grant`, Object.fromEntries(new FormData(f)))
+      .then(async (r) => { toast(f.elements.days ? `Hotovo, zkušební verze běží do ${dateCz(r.trial_until)}.` : 'Dotazy přidány.'); await viewAdminAccount(S.acc.id); })
+      .catch((err) => { if (!(err instanceof Stale)) { toast(err.message); busy(btn, false); } });
+  }
+  if (kind === 'accDelete') {
+    const btn = $('button[type=submit]', f);
+    if (!confirm(`Opravdu smazat účet ${S.acc.name}? Nejde to vrátit.`)) return;
+    busy(btn, true, 'Mažu…');
+    return api('POST', `/api/admin/tenants/${S.acc.id}/delete`, { email: f.elements.email.value.trim() })
+      .then(() => { toast('Účet je smazaný.'); location.hash = '#/admin'; })
+      .catch((err) => { toast(err.message); busy(btn, false); });
+  }
   if (kind === 'forgot' || kind === 'reset') {
     const btn = $('button[type=submit]', f);
     const data = Object.fromEntries(new FormData(f));
@@ -2794,6 +3020,7 @@ document.addEventListener('submit', (e) => {
 
 document.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.id === 'accQ') { clearTimeout(S.accTimer); S.accTimer = setTimeout(() => refreshAccounts({ q: el.value.trim() }), 250); return; }
   if (el.dataset.q && S.quote) {
     S.quote[el.dataset.q] = el.dataset.q === 'discount_pct' ? Math.min(100, Math.max(0, toNum(el.value))) : el.value;
     if (el.dataset.q === 'company_id' || el.dataset.q === 'discount_pct') updateTotals();
@@ -2847,6 +3074,8 @@ document.addEventListener('input', (e) => {
     const i = S.imp.result.items[Number(el.closest('tr').dataset.imp)];
     i[el.dataset.impf] = el.type === 'checkbox' ? el.checked : el.dataset.impf === 'price' ? toNum(el.value) : el.value;
     if (el.type === 'checkbox') { const c = $('#impCount'); if (c) c.innerHTML = impCountText(); }
+  } else if (el.dataset.keepphotos !== undefined) {
+    S.intake.keepPhotos = el.checked;
   } else if (el.dataset.prop) {
     S.intake.result.lines[Number(el.dataset.prop)].checked = el.checked;
   }
@@ -2883,12 +3112,11 @@ document.addEventListener('change', (e) => {
   else if (el.id === 'quotePhotos') { uploadQuotePhotos([...el.files]); el.value = ''; }
   else if (el.id === 'invYear') viewAdminInvoicing(el.value);
   else if (el.dataset.f && el.closest('tr[data-item]')) saveItemRow(el.closest('tr[data-item]'));
-  else if ('plan' in el.dataset && el.closest('tr[data-tenant]')) {
-    adminUpdate(el.closest('tr'), { plan: el.value }).then((ok) => ok && toast('Tarif změněn.'));
-  }
-  else if ('ailimit' in el.dataset) {
+  else if (el.id === 'accSort') refreshAccounts({ sort: el.value });
+  else if (el.id === 'accPlan') adminUpdate({ plan: el.value }).then((ok) => ok && toast('Tarif změněn.'));
+  else if (el.id === 'accLimit') {
     const v = el.value.trim();
-    adminUpdate(el.closest('tr'), { ai_limit: v === '' ? null : toNum(v) }).then((ok) => ok && toast('AI limit uložen.'));
+    adminUpdate({ ai_limit: v === '' ? null : toNum(v) }).then((ok) => ok && toast('AI limit uložen.'));
   }
 });
 
