@@ -58,7 +58,7 @@
     "MAIL_GLOBAL_DAILY": "500",
     "STORAGE_LIMIT_MB": "2048",
     "IMPORT_CONCURRENCY": "4",
-    "INTAKE_CATALOG_MAX": "400",
+    "INTAKE_CATALOG_MAX": "160",
     "REGISTER_PER_HOUR": "5",
     // Kam chodí upozornění na útratu AI a nepovedenou zálohu
     "ALERT_EMAIL": "kontakt@krafto.cz",
@@ -129,7 +129,7 @@
         "MAIL_GLOBAL_DAILY": "100",
         "STORAGE_LIMIT_MB": "512",
         "IMPORT_CONCURRENCY": "4",
-        "INTAKE_CATALOG_MAX": "400",
+        "INTAKE_CATALOG_MAX": "160",
         "REGISTER_PER_HOUR": "20",
         "ALERT_EMAIL": "kontakt@krafto.cz",
         "APP_URL": "https://dev.krafto.cz",

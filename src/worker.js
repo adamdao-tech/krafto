@@ -10,13 +10,14 @@ import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
   checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, newShareToken,
 } from './auth.js';
-import { AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, proposeLines, transcribe, fileBlock } from './ai.js';
+import { AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, planNeeds, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
 import { PLANS, AI_NAMES, aiModelFor, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
+import { pickCatalog, matchByName, overview } from './catalog.js';
 import { loadKits, saveKit, expandKit, previewKit, kitAmount } from './kits.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
 import { runBackup, backupList, dbSize, scheduledBackup } from './backup.js';
@@ -988,49 +989,6 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
   return new Response(ts.readable, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' } });
 });
 
-// Velký ceník: AI dostane jen položky, které souvisejí s popisem zakázky (ušetří tokeny a nic se neusekne).
-// Shoda se hledá bez diakritiky a bez koncovek (branka/branky), doplní se zbytek kategorií se shodou.
-const foldCz = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-// Jednotky bm a m, m² a m2 nebo hod a h jsou pro porovnání stejné.
-const unitKey = (u) => foldCz(u).replace(/[\s.]/g, '').replace('²', '2').replace('³', '3').replace(/^bm$/, 'm').replace(/^hod$/, 'h');
-// Nejlepší položka ceníku podle shody slov v názvu (jen s cenou; aspoň 2 shodná slova a polovina slov hledaného názvu).
-// Kategorie se nepočítá a jednotka musí sedět: jinak se z 25 m² materiálu stalo 25 kontejnerů na suť.
-function matchByName(all, name, unit) {
-  const stem = (w) => (w.length >= 5 ? w.slice(0, -1) : w);
-  const words = [...new Set(foldCz(name).split(/[^a-z0-9]+/).filter((w) => w.length >= 3).map(stem))];
-  if (words.length < 2) return null;
-  let best = null, bestSc = 0;
-  for (const it of all) {
-    if (!(num(it.price) > 0) || unitKey(it.unit) !== unitKey(unit)) continue;
-    const hay = foldCz(it.name);
-    let sc = 0;
-    for (const w of words) if (hay.includes(w)) sc++;
-    if (sc > bestSc) { best = it; bestSc = sc; }
-  }
-  return best && bestSc >= 2 && bestSc >= words.length / 2 ? best : null;
-}
-
-function pickCatalog(all, text, max) {
-  if (all.length <= max) return all;
-  const words = [...new Set(foldCz(text).split(/[^a-z0-9]+/).filter((w) => w.length >= 3)
-    .map((w) => (w.length >= 5 ? w.slice(0, -1) : w)))];
-  if (!words.length) return all.slice(0, max);
-  const scored = all.map((it, i) => {
-    const hay = foldCz(`${it.name} ${it.category}`);
-    let sc = 0;
-    for (const w of words) if (hay.includes(w)) sc += w.length >= 5 ? 2 : 1;
-    return { it, i, sc };
-  });
-  const hitCats = new Set(scored.filter((x) => x.sc > 0).map((x) => x.it.category));
-  scored.forEach((x) => { if (x.sc === 0 && hitCats.has(x.it.category)) x.sc = 0.5; });
-  const chosen = scored.filter((x) => x.sc > 0).sort((a, b) => b.sc - a.sc || a.i - b.i).slice(0, max);
-  if (chosen.length < max) {
-    const have = new Set(chosen.map((x) => x.i));
-    for (const x of scored) { if (chosen.length >= max) break; if (!have.has(x.i)) chosen.push(x); }
-  }
-  return chosen.sort((a, b) => a.i - b.i).map((x) => x.it);
-}
-
 route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   const b = await readJson(request);
   const text = str(b.text, 6000);
@@ -1048,21 +1006,30 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     'SELECT id, category, name, unit, price, kind, markup FROM price_items WHERE tenant_id = ?1 ORDER BY category, name LIMIT 10000'
   ).bind(session.tenantId).all();
   const kits = await loadKits(env, session.tenantId);
-  const maxCat = Number(env.INTAKE_CATALOG_MAX) || 400;
-  const catalog = pickCatalog(all, text, maxCat);
+  const maxCat = Number(env.INTAKE_CATALOG_MAX) || 160;
+  let catalog = all, needs = [];
   // Cache ceníku u Claude API (zápis je o 25 % dražší než běžné čtení) se vyplatí, jen když se ptá znovu
   // do 5 minut a posílá se celý stejný ceník. Jinak cache nepoužijeme.
   const last = await env.DB.prepare('SELECT last_intake_at FROM tenants WHERE id = ?1').bind(session.tenantId).first();
-  const useCache = catalog.length === all.length && catalog.length >= 60 && !!last && last.last_intake_at > now() - 5 * 60000;
+  const useCache = all.length <= maxCat && all.length >= 60 && !!last && last.last_intake_at > now() - 5 * 60000;
   // Jen na dev.krafto.cz: jeden dotaz jde poslat jiným modelem nebo s jiným úsilím a vrátí se spotřeba (porovnání modelů).
   const dev = env.ENVIRONMENT === 'dev';
   const pick = dev && b.ai && typeof b.ai === 'object' ? b.ai : {};
   const calls = [];
   const level = aiModelFor(env, plan);
   const out = await withAi(env, { id: session.tenantId, plan, aiLimit },
-    () => proposeLines(env, { text, images, catalog, kits, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache,
+    async () => {
+      const onUsage = dev ? (u) => calls.push(u) : undefined;
+      if (all.length > maxCat) {
+        // Když první krok selže, hledá se aspoň podle slov z popisu; nabídka kvůli tomu nespadne.
+        needs = await planNeeds(env, { text, images, overview: overview(all), trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, onUsage })
+          .catch((e) => { console.error('planNeeds', e && e.message); return []; });
+        catalog = pickCatalog(all, text, needs, maxCat);
+      }
+      return proposeLines(env, { text, images, catalog, kits, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache,
       model: AI_MODELS.includes(pick.model) ? pick.model : level.model, effort: AI_EFFORTS.includes(pick.effort) ? pick.effort : level.effort,
-      onUsage: dev ? (u) => calls.push(u) : undefined }));
+      onUsage });
+    });
   await env.DB.prepare('UPDATE tenants SET last_intake_at = ?2 WHERE id = ?1').bind(session.tenantId, now()).run();
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
@@ -1096,7 +1063,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     warnings.push(...r.warnings);
   }
   lines.unshift(...kitLines);
-  return json({ ...(dev ? { ai: calls } : {}), summary: str(out.summary, 500), lines, warnings, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
+  return json({ ...(dev ? { ai: calls, vyber: { polozek: catalog.length, potreby: needs } } : {}), summary: str(out.summary, 500), lines, warnings, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
 });
 
 route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
