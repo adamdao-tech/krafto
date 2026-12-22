@@ -118,10 +118,10 @@
 @media (max-width: 860px) { .why { grid-template-columns: 1fr; gap: 24px; } }
 
 /* ---------- Ceník ---------- */
-.site .pricing { padding: 56px 0; scroll-margin-top: 20px; }
-.pricing-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 28px; margin-bottom: 10px; }
-.pricing-head h2 { margin: 0; }
-.site .pricing-lead { max-width: none; margin: 0 0 20px; font-size: 17px; }
+.site .pricing { padding: 60px 0; scroll-margin-top: 24px; }
+.pricing-head { display: grid; justify-items: center; text-align: center; margin-bottom: 62px; }
+.pricing-head h2 { margin: 0 0 8px; max-width: 24ch; text-wrap: balance; }
+.pricing-head p { margin: 0 0 18px; font-size: 19px; color: var(--muted); }
 .period { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); }
 .period[hidden] { display: none; }
 .period button { min-height: 40px; border: 0; border-radius: 999px; font-weight: 600; padding: 0 16px; }
@@ -129,38 +129,35 @@
 .period button[aria-checked="true"] { background: var(--ink); color: var(--paper); }
 .period button[aria-checked="true"] span { color: var(--signal); }
 
-.plans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.plan { display: flex; flex-direction: column; padding: 20px 22px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); }
-.plan.featured { border: 2px solid var(--ink); padding: 19px 21px; }
-.plan h3 { margin: 0; font-size: 22px; font-weight: 800; }
+.plans { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.plan { position: relative; display: flex; flex-direction: column; padding: 46px 20px 22px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--surface); }
+.plan.featured { border: 2px solid var(--ink); padding: 45px 19px 21px; }
+.plan > :not(ul):not(.plan-plus) { align-self: center; text-align: center; }
 .plan p { margin: 0; }
-.plan-for { font-size: 15px; color: var(--muted); }
-.plan .plan-price { margin: 10px 0 8px; }
-.price { font-size: 34px; line-height: 1.15; font-weight: 850; font-variation-settings: "wdth" 112; font-variant-numeric: tabular-nums; }
+/* Kresba sedí na horní hraně karty. */
+.plan-art { position: absolute; top: -44px; width: 120px; height: 84px; fill: none; stroke: var(--ink); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.plan-art .f { fill: var(--surface); stroke: none; }
+.plan-art .w { fill: #F2C879; stroke: none; }
+:root[data-theme="dark"] .plan-art .w { fill: #8A6A35; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .plan-art .w { fill: #8A6A35; } }
+.plan h3 { margin: 0; font-size: 22px; font-weight: 800; }
+.price { display: block; font-size: 38px; line-height: 1.15; font-weight: 850; font-variation-settings: "wdth" 112; font-variant-numeric: tabular-nums; }
 .per, .total { color: var(--muted); font-size: 14px; }
-.total { display: block; min-height: 1.5em; }
-.plan dl { margin: 0 0 16px; }
-.plan dl div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
-.plan dt { color: var(--muted); }
-.plan dd { margin: 0; font-weight: 700; text-align: right; }
-.plan .btn { margin-top: auto; }
-.site .plans-all { max-width: none; margin: 18px 0 6px; }
-.site .pricing > .muted { max-width: none; margin: 0; }
+.total:not(:empty)::before { content: "\00a0· "; }
+.site .plan .plan-for { margin: 6px 0 14px; font-size: 15px; }
+.plan > .btn { align-self: stretch !important; }
+.site .plan .plan-plus { margin: 20px 0 6px; font-weight: 700; }
+.plan ul { list-style: none; margin: 0; padding: 0; }
+.plan li { position: relative; padding: 5px 0 5px 24px; font-size: 15px; line-height: 1.4; }
+.plan li::before { content: ""; position: absolute; left: 3px; top: 10px; width: 11px; height: 6px; border: solid var(--ok); border-width: 0 0 2.5px 2.5px; transform: rotate(-45deg); }
+.site .pricing > .muted { max-width: 82ch; margin: 24px auto 0; text-align: center; }
 
+@media (max-width: 1000px) { .plans { grid-template-columns: 1fr 1fr; row-gap: 60px; } }
 @media (max-width: 720px) {
   .period { display: grid; grid-template-columns: 1fr 1fr; border-radius: 14px; width: 100%; }
   .period button { border-radius: 10px; padding: 0 8px; }
-  .plans { grid-template-columns: 1fr; gap: 10px; }
-  .plan, .plan.featured { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding: 14px 16px; }
-  .plan h3 { font-size: 20px; }
-  .plan-for { grid-column: 1; grid-row: 2; }
-  .plan .plan-price { grid-column: 2; grid-row: 1 / 3; margin: 0; text-align: right; }
-  .price { display: block; font-size: 27px; }
-  .total { min-height: 0; }
-  .plan dl { grid-column: 1 / -1; margin: 8px 0 12px; }
-  .plan dl div { padding: 6px 0; }
-  .plan .btn { grid-column: 1 / -1; }
 }
+@media (max-width: 560px) { .plans { grid-template-columns: 1fr; } }
 
 /* ---------- Otázky ---------- */
 .faq details { border-bottom: 1px solid var(--line); max-width: 760px; scroll-margin-top: 96px; }
