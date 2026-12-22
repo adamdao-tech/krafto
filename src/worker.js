@@ -12,7 +12,7 @@ import {
 } from './auth.js';
 import { AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, planNeeds, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
-import { czIban, discountOf } from './docs.js';
+import { czIban, discountOf, dueOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
@@ -23,7 +23,7 @@ import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parse
 import { runBackup, backupList, dbSize, scheduledBackup, checkBackupAge } from './backup.js';
 import { listAccounts, accountDetail, grant, outreach, aiToday } from './accounts.js';
 import { exportZip, deleteAccount, purgeFiles, purgePending, unpaidInvoices } from './account.js';
-import { listPayments, addPayment, deletePayment, invoiceOverview, invoiceState, accountantZip, platformZip } from './income.js';
+import { listPayments, prepaidOf, readDeposit, addPayment, deletePayment, invoiceOverview, invoiceState, accountantZip, platformZip } from './income.js';
 import { tenantScope, platformScope, storageUsed, listExpenses, saveExpense, deleteExpense, expenseFile } from './expenses.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
@@ -809,9 +809,13 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
 });
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
+  // Vystavený doklad musí zůstat v evidenci (číselná řada, účetní). Podmínka je i v samotném smazání.
+  const q = await env.DB.prepare('SELECT invoice_no FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
+  if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
+  if (q.invoice_no) throw new HttpError(409, `K nabídce je vystavená faktura ${q.invoice_no}, proto ji smazat nejde.`);
   const { results: files } = await env.DB.prepare('SELECT r2_key FROM files WHERE tenant_id = ?1 AND quote_id = ?2')
     .bind(session.tenantId, params.id).all();
-  const res = await env.DB.prepare('DELETE FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).run();
+  const res = await env.DB.prepare('DELETE FROM quotes WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL').bind(params.id, session.tenantId).run();
   if (!res.meta.changes) throw new HttpError(404, 'Nabídka nenalezena.');
   if (env.FILES && files.length) await env.FILES.delete(files.map((f) => f.r2_key));
   return json({ ok: true });
@@ -1197,6 +1201,7 @@ async function quoteWithCompany(env, tenantId, id) {
   const c = q.company_id
     ? await env.DB.prepare('SELECT * FROM companies WHERE id = ?1 AND tenant_id = ?2').bind(q.company_id, tenantId).first()
     : null;
+  q.prepaid = await prepaidOf(env, tenantId, q);
   return { q, c };
 }
 
@@ -1210,22 +1215,29 @@ const noInvoice = () => new HttpError(400, 'Faktura zatím není vystavená. Vys
 route('POST', '/api/quotes/:id/invoice', async ({ env, request, session, params }) => {
   const b = await readJson(request);
   const { settings } = await getSettings(env, session.tenantId);
-  const q = await env.DB.prepare('SELECT id, invoice_no FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
+  const q = await env.DB.prepare('SELECT id, invoice_no, total FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
   if (q.invoice_no) throw new HttpError(409, 'Faktura k této nabídce už je vystavená.');
   const issued = isoDate(b.invoice_issued) || today();
   const duzp = isoDate(b.invoice_duzp) || issued;
   const due = isoDate(b.invoice_due) || new Date(Date.parse(`${issued}T12:00:00Z`) + settings.dueDays * 86400000).toISOString().slice(0, 10);
+  const deposit = readDeposit(b.deposit, q.total, issued);
   const counter = await env.DB.prepare(
     `UPDATE tenants SET settings = json_set(settings, '$.nextInvoiceNo', COALESCE(json_extract(settings, '$.nextInvoiceNo'), 1) + 1)
       WHERE id = ?1 RETURNING json_extract(settings, '$.nextInvoiceNo') - 1 AS no`
   ).bind(session.tenantId).first();
   const number = `${issued.slice(0, 4)}${String(counter.no).padStart(4, '0')}`;
-  await env.DB.prepare(
+  const stmts = [env.DB.prepare(
     `UPDATE quotes SET invoice_no = ?3, invoice_issued = ?4, invoice_duzp = ?5, invoice_due = ?6, status = 'fakturovana', updated = ?7
       WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL`
-  ).bind(params.id, session.tenantId, number, issued, duzp, due, now()).run();
-  return json({ invoice_no: number, invoice_issued: issued, invoice_duzp: duzp, invoice_due: due, status: 'fakturovana' });
+  ).bind(params.id, session.tenantId, number, issued, duzp, due, now())];
+  // Záloha se zapíše jen k faktuře, kterou vystavil tenhle požadavek (dvojí kliknutí ji nezapíše dvakrát).
+  if (deposit) stmts.push(env.DB.prepare(
+    `INSERT INTO payments (id, tenant_id, quote_id, paid_on, amount, method, created)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 FROM quotes WHERE id = ?3 AND tenant_id = ?2 AND invoice_no = ?8`
+  ).bind(uid(), session.tenantId, params.id, deposit.paid_on, deposit.amount, deposit.method, now(), number));
+  await env.DB.batch(stmts);
+  return json({ invoice_no: number, invoice_issued: issued, invoice_duzp: duzp, invoice_due: due, status: 'fakturovana', payments: await listPayments(env, session.tenantId, params.id) });
 });
 
 // ---------- Faktury: platby, přehled a podklady pro účetní ----------
@@ -1291,6 +1303,7 @@ async function checkMailAllowed(env, tenantId, plan) {
 
 function quoteMail(q, c, message, senderName, kind = 'quote', link = null) {
   const inv = kind === 'invoice';
+  const due = dueOf(q.total, q.prepaid);
   const lines = [];
   if (message) lines.push(`<p style="margin:0 0 16px;white-space:pre-line;">${escHtml(message)}</p>`);
   else lines.push(`<p style="margin:0 0 16px;">Dobrý den,<br>v příloze posílám ${inv ? 'fakturu' : 'cenovou nabídku'}${q.title ? ` na ${escHtml(q.title)}` : ''}.</p>`);
@@ -1298,8 +1311,9 @@ function quoteMail(q, c, message, senderName, kind = 'quote', link = null) {
     <tr><td style="padding:10px 0;color:#5B656B;">${inv ? 'Faktura' : 'Nabídka'}</td><td style="padding:10px 0;text-align:right;">${escHtml(inv ? q.invoice_no : q.number)}</td></tr>
     ${inv && q.invoice_due ? `<tr><td style="padding:0 0 10px;color:#5B656B;">Splatnost</td><td style="padding:0 0 10px;text-align:right;">${escHtml(dateCz(q.invoice_due))}</td></tr>` : ''}
     ${!inv && q.valid_until ? `<tr><td style="padding:0 0 10px;color:#5B656B;">Platí do</td><td style="padding:0 0 10px;text-align:right;">${escHtml(dateCz(q.valid_until))}</td></tr>` : ''}
+    ${inv && due.paid > 0 ? `<tr><td style="padding:0 0 10px;color:#5B656B;">Už zaplaceno</td><td style="padding:0 0 10px;text-align:right;">${escHtml(kc(due.paid))} z ${escHtml(kc(q.total))}</td></tr>` : ''}
     <tr><td style="padding:10px 0;border-top:1px solid #D3D8D4;font-weight:bold;">${inv ? 'K úhradě' : q.vat_payer ? 'Celkem s DPH' : 'Celkem'}</td>
-        <td style="padding:10px 0;border-top:1px solid #D3D8D4;text-align:right;font-weight:bold;font-size:18px;">${escHtml(kc(q.total))}</td></tr></table>`);
+        <td style="padding:10px 0;border-top:1px solid #D3D8D4;text-align:right;font-weight:bold;font-size:18px;">${escHtml(kc(inv ? due.left : q.total))}</td></tr></table>`);
   if (link) lines.push(`<p style="margin:0 0 6px;">Nabídku si můžete prohlédnout a přijmout i online:</p>${mailButton(link, 'Zobrazit a přijmout nabídku')}`);
   // Vlastní zpráva už podpis obvykle obsahuje; doplníme ho jen k výchozímu textu.
   const sign = [senderName, c && c.name !== senderName ? c.name : '', c && c.phone, c && c.email].filter(Boolean).map(escHtml).join('<br>');
@@ -1308,7 +1322,8 @@ function quoteMail(q, c, message, senderName, kind = 'quote', link = null) {
     message || `Dobrý den,\nv příloze posílám ${inv ? 'fakturu' : 'cenovou nabídku'}${q.title ? ` na ${q.title}` : ''}.`,
     '', inv ? `Faktura: ${q.invoice_no}` : `Nabídka: ${q.number}`,
     inv ? (q.invoice_due ? `Splatnost: ${dateCz(q.invoice_due)}` : '') : (q.valid_until ? `Platí do: ${dateCz(q.valid_until)}` : ''),
-    `${inv ? 'K úhradě' : q.vat_payer ? 'Celkem s DPH' : 'Celkem'}: ${kc(q.total)}`,
+    ...(inv && due.paid > 0 ? [`Už zaplaceno: ${kc(due.paid)} z ${kc(q.total)}`] : []),
+    `${inv ? 'K úhradě' : q.vat_payer ? 'Celkem s DPH' : 'Celkem'}: ${kc(inv ? due.left : q.total)}`,
     ...(link ? ['', `Prohlédnout a přijmout online: ${link}`] : []),
     ...(message ? [] : ['', 'S pozdravem', senderName, c && c.name !== senderName ? c.name : '', c && c.phone, c && c.email]),
     '', '--', 'Odesláno přes Krafto (krafto.cz). Odpověď dorazí přímo odesílateli.',

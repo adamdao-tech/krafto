@@ -525,6 +525,8 @@ function refreshPayBox(payments) {
   S.quote.payments = payments;
   const box = $('#payBoxInv');
   if (box) box.outerHTML = payBoxHtml();
+  const paper = $('#docview .paper');
+  if (paper && S.docView === 'invoice') paper.innerHTML = docHtml('invoice');
 }
 
 function quoteRow(q) {
@@ -570,7 +572,7 @@ async function viewQuote(id) {
       <div class="row">
         <select data-q="status" aria-label="Stav nabídky">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${qq.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
         ${isMobile() || isStandalone() ? '' : `<button class="quiet" data-act="phoneQr" data-id="${esc(qq.id)}" title="Naskenujte telefonem a nabídka se otevře v mobilu">Otevřít v mobilu</button>`}
-        <button class="quiet" data-act="delQuote">Smazat</button>
+        ${qq.invoice_no ? '' : '<button class="quiet" data-act="delQuote">Smazat</button>'}
       </div>
     </div>
 
@@ -1026,6 +1028,14 @@ function depositOf(terms, total) {
   if (!(pct > 0 && pct < 100) || !(total > 0)) return null;
   return { pct, amount: Math.round((total * pct) / 100) };
 }
+// Co zbývá na faktuře po odečtení plateb nejpozději ze dne vystavení (stejně jako dueOf v src/docs.js).
+function invoiceDue(total) {
+  const q = S.quote, d = S.invDraft;
+  const paid = q.invoice_no ? r2((q.payments || []).filter((p) => p.paid_on <= q.invoice_issued).reduce((a, p) => a + p.amount, 0))
+    : Math.max(0, r2(toNum(d && d.deposit)));
+  const left = r2(total - paid);
+  return { paid, left: paid > 0 && left < 1 ? 0 : left };
+}
 function spayd(iban, amount, vs, msg) {
   if (!iban || !(amount > 0)) return '';
   const m = fold(msg).toUpperCase().replace(/[^0-9A-Z -]/g, '').slice(0, 60);
@@ -1053,7 +1063,8 @@ function docHtml(kind) {
       ['Způsob úhrady', 'Bankovní převod'], c.bank_account && ['Číslo účtu', c.bank_account], iban && ['IBAN', iban], ['Variabilní symbol', vs]]
     : [['Datum', dateCz(q.updated || Date.now())], q.valid_until && ['Platnost nabídky do', dateCz(q.valid_until)], q.title && ['Zakázka', q.title]]).filter(Boolean);
   const dep = inv ? null : depositOf(q.payment_terms, t.total);
-  const payAmount = inv ? t.total : dep ? dep.amount : 0;
+  const due = inv ? invoiceDue(t.total) : { paid: 0, left: t.total };
+  const payAmount = inv ? due.left : dep ? dep.amount : 0;
   const qr = iban ? qrSvg(spayd(iban, payAmount, vs, inv ? `FAKTURA ${q.invoice_no || ''}` : `ZALOHA NABIDKA ${q.number}`)) : '';
   const qrBox = !qr ? '<div></div>' : inv
     ? `<div class="qr">${qr}<div>QR platba</div></div>`
@@ -1079,7 +1090,8 @@ function docHtml(kind) {
       <div class="doc-totals">
         ${t.discount > 0 ? `<div>Součet položek: <b>${kc(t.subtotal)}</b></div>${t.rows.map((r) => `<div>${esc(r.label)}: <b>−${kc(r.amount)}</b></div>`).join('')}` : ''}
         ${t.vatPayer ? `<div>Základ daně: <b>${kc(t.base)}</b></div><div>DPH ${nf.format(t.rate)} %: <b>${kc(t.vat)}</b></div>` : ''}
-        <div class="big">${inv ? 'K úhradě' : 'Cena celkem'}: <b>${kc(t.total)}</b></div>
+        ${due.paid > 0 ? `<div>Celkem: <b>${kc(t.total)}</b></div><div>Už zaplaceno: <b>−${kc(due.paid)}</b></div>` : ''}
+        <div class="big">${inv ? 'K úhradě' : 'Cena celkem'}: <b>${kc(due.left)}</b></div>
         ${dep ? `<div>Záloha ${nf.format(dep.pct)} %: <b>${kc(dep.amount)}</b></div><div class="muted">Doplatek: <b>${kc(t.total - dep.amount)}</b></div>` : ''}
       </div>
     </div>
@@ -1107,7 +1119,8 @@ async function showDocView(view) {
   const today = new Date().toISOString().slice(0, 10);
   let top;
   if (inv && !q.invoice_no) {
-    S.invDraft = { issued: today, duzp: today, due: plusDays(today, toNum(st.dueDays) || 14) };
+    S.invDraft = { issued: today, duzp: today, due: plusDays(today, toNum(st.dueDays) || 14), deposit: '' };
+    const agreed = depositOf(q.payment_terms, quoteTotals().total);
     top = `<section class="section">
       <h2>Vystavit fakturu</h2>
       <p class="muted">Zkontrolujte náhled níže. Po vystavení dostane faktura číslo z vaší řady a nabídka se označí jako fakturovaná.</p>
@@ -1116,6 +1129,14 @@ async function showDocView(view) {
         <label>DUZP<input type="date" id="invDuzp" data-draft="duzp" value="${S.invDraft.duzp}"></label>
         <label>Splatnost<input type="date" id="invDue" data-draft="due" value="${S.invDraft.due}"></label>
       </div>
+      <h3>Zaplatil už zákazník zálohu?</h3>
+      <p class="muted small">Odečte se od částky k úhradě i od QR platby. ${agreed ? `Podle nabídky má záloha být ${kc(agreed.amount)}. ` : ''}Když nic nezaplatil, nechte částku prázdnou.</p>
+      <div class="grid">
+        <label>Zaplacená záloha v Kč<input id="depAmount" data-draft="deposit" inputmode="decimal" autocomplete="off"></label>
+        <label>Zaplaceno dne<input type="date" id="depDate" value="${today}" max="${today}"></label>
+        <label>Jak zaplatil<select id="depMethod">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      </div>
+      ${quoteTotals().vatPayer ? '<p class="muted small">Jste plátce DPH: Krafto zálohu jen odečte od částky k úhradě, DPH na faktuře počítá z celé zakázky. Jak zálohu správně vyúčtovat, ověřte s účetní.</p>' : ''}
       <div class="row"><button class="primary" data-act="issueInvoice">Vystavit fakturu</button></div>
     </section>`;
   } else {
@@ -1168,8 +1189,10 @@ async function issueInvoice(btn) {
   try {
     const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/invoice`, {
       invoice_issued: $('#invIssued').value, invoice_duzp: $('#invDuzp').value, invoice_due: $('#invDue').value,
+      deposit: { amount: $('#depAmount').value, paid_on: $('#depDate').value, method: $('#depMethod').value },
     });
-    Object.assign(S.quote, r, { payments: [] });
+    Object.assign(S.quote, r);
+    const del = $('[data-act=delQuote]'); if (del) del.remove();
     const sel = $('[data-q=status]'); if (sel) sel.value = r.status;
     toast(`Faktura ${r.invoice_no} vystavena.`);
     showDocView('invoice');
@@ -2096,7 +2119,7 @@ const planTxt = (x, plans) => (x.group === 'ended' ? (x.expired ? `${plans[x.pla
 function aiBudget(a) {
   const pct = Math.round((a.usd / a.budget) * 100);
   return `<div class="budget${pct >= 100 ? ' over' : pct >= 50 ? ' warn' : ''}">
-    <p><b>AI dnes: ${usdTxt(a.usd)} z ${usdTxt(a.budget)}</b> <span class="muted">${pct} % denního stropu, ${cz0.format(a.calls)} dotazů</span></p>
+    <p><b>AI dnes: ${usdTxt(a.usd)} z ${usdTxt(a.budget)}</b> <span class="muted">${pct} % denního stropu, ${pocet(a.calls, 'dotaz', 'dotazy', 'dotazů')}</span></p>
     <div class="meter"><i style="width:${Math.min(100, Math.max(a.usd > 0 ? 1 : 0, pct))}%"></i></div>
     ${pct >= 100 ? '<p class="err">Strop je vyčerpaný, AI teď zákazníkům neběží. Obnoví se o půlnoci UTC.</p>' : pct >= 50 ? '<p class="small">Po dosažení stropu přestane AI fungovat všem zákazníkům až do půlnoci UTC.</p>' : ''}</div>`;
 }
@@ -2210,6 +2233,7 @@ const OUTREACH = {
   plan: ['Končí nebo skončilo předplatné', 'Předplatné Krafta', (x) => `vaše předplatné Krafta ${daysTo(x.ends) < 0 ? 'skončilo' : 'končí'} ${dateCz(x.ends)}. Prodloužit ho můžete v aplikaci v části Předplatné. Kdyby vám v Kraftu něco chybělo, napište mi, rád to s vámi projdu.`],
   trial: ['Končí nebo skončila zkušební verze', 'Jak se vám pracuje s Kraftem?', (x) => `vaše zkušební verze Krafta ${daysTo(x.ends) < 0 ? 'skončila' : 'končí'} ${dateCz(x.ends)}. Jak se vám s ním pracovalo? Pokud jste nestihli všechno vyzkoušet, rád vám ji prodloužím, stačí odpovědět na tenhle e-mail.`],
   idle: ['Zaregistrovali se, ale nemají žádnou nabídku', 'Pomůžu vám s první nabídkou v Kraftu', (x) => `zaregistrovali jste se do Krafta, ale zatím jste nevytvořili žádnou nabídku. ${x.items ? 'Ceník už máte, takže stačí popsat zakázku a položky se navrhnou samy.' : 'Pokud máte ceník v PDF nebo v Excelu, pošlete mi ho a pomůžu vám ho nahrát.'} Zasekli jste se na něčem?`],
+  tester: ['Testeři', 'Jak se vám zkouší Krafto?', (x) => `děkuju, že zkoušíte Krafto. ${x.quotes ? 'Co vám na něm sedí a co vás zdržuje?' : 'Vidím, že zatím nemáte žádnou nabídku. Zasekli jste se na něčem?'} Stačí pár vět jako odpověď na tenhle e-mail, podle toho Krafto upravím.`],
 };
 
 async function viewAdminOutreach() {
@@ -2222,7 +2246,7 @@ async function viewAdminOutreach() {
       const list = people.filter((x) => x.why === why);
       return list.length ? `<section class="section"><h2>${title} (${list.length})</h2><ul class="list plain">${list.map((x) => {
         const body = `Dobrý den,\n\n${text(x)}\n\nDao, Krafto`;
-        return `<li class="person"><div><a href="#/admin/ucet/${esc(x.id)}"><b>${esc(x.name)}</b></a> <span class="muted">${why === 'idle' ? `registrace ${dateCz(x.created)}` : when(x)}</span>
+        return `<li class="person"><div><a href="#/admin/ucet/${esc(x.id)}"><b>${esc(x.name)}</b></a> <span class="muted">${why === 'idle' || why === 'tester' ? `registrace ${dateCz(x.created)}` : when(x)}</span>
           <br><span class="muted small">${esc(x.email || '')}${x.phone ? `, ${esc(x.phone)}` : ''}. Nabídky ${x.quotes}, ceník ${polozek(x.items)}, naposledy přihlášen ${dateCz(x.last_login)}.</span></div>
           <div class="row"><a class="btn" href="mailto:${esc(encodeURIComponent(x.email || '').replace('%40', '@'))}?subject=${encodeURIComponent(subject)}&amp;body=${encodeURIComponent(body).replace(/'/g, '%27')}">Napsat e-mail</a>
           <button type="button" class="quiet" data-act="contacted" data-id="${esc(x.id)}">Hotovo</button></div></li>`;
@@ -2250,7 +2274,7 @@ function defaultMessage(kind) {
   const q = S.quote;
   const c = S.companies.find((x) => x.id === q.company_id) || {};
   const what = kind === 'invoice'
-    ? `fakturu ${q.invoice_no}${q.title ? ` za ${q.title}` : ''}. Splatnost je ${dateCz(q.invoice_due)}, platit můžete i QR kódem na faktuře`
+    ? `fakturu ${q.invoice_no}${q.title ? ` za ${q.title}` : ''}. ${invoiceDue(quoteTotals().total).left > 0 ? `Splatnost je ${dateCz(q.invoice_due)}, platit můžete i QR kódem na faktuře` : 'Je už celá zaplacená, posílám ji pro vaši evidenci'}`
     : `cenovou nabídku${q.title ? ` na ${q.title}` : ''}`;
   return `Dobrý den,\nv příloze posílám ${what}.\nKdyby vám cokoli nebylo jasné, ozvěte se.\n\nS pozdravem\n${c.name || S.me.user.name || ''}${c.phone ? `\n${c.phone}` : ''}`;
 }

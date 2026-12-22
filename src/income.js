@@ -49,6 +49,27 @@ export async function deletePayment(env, tenantId, id) {
   return listPayments(env, tenantId, p.quote_id);
 }
 
+// Záloha pro doklad: platby nejpozději ze dne vystavení (viz dueOf v docs.js).
+export async function prepaidOf(env, tenantId, q) {
+  if (!q.invoice_no) return 0;
+  const r = await env.DB.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM payments WHERE tenant_id = ?1 AND quote_id = ?2 AND paid_on <= ?3')
+    .bind(tenantId, q.id, q.invoice_issued).first();
+  return round2(r.n);
+}
+
+// Záloha zadaná rovnou při vystavení faktury. Vrací data platby, nebo null, když žádná nebyla.
+export function readDeposit(d, total, issued) {
+  if (!d || typeof d !== 'object' || String(d.amount ?? '').trim() === '') return null;
+  const amount = round2(num(d.amount));
+  if (!(amount > 0)) throw new HttpError(400, 'Zadejte zálohu větší než 0, nebo pole nechte prázdné.');
+  if (amount >= total + 1) throw new HttpError(400, 'Záloha je vyšší než celková cena.');
+  if (!Object.hasOwn(METHODS, d.method)) throw new HttpError(400, 'Vyberte, jak zákazník zálohu zaplatil.');
+  if (!isDay(d.paid_on)) throw new HttpError(400, 'Zadejte datum, kdy zákazník zálohu zaplatil.');
+  if (d.paid_on > pragueDate(now())) throw new HttpError(400, 'Datum platby nemůže být v budoucnu.');
+  if (d.paid_on > issued) throw new HttpError(400, 'Záloha musí být zaplacená nejpozději v den vystavení faktury.');
+  return { amount, method: d.method, paid_on: d.paid_on };
+}
+
 const invoices = (env, tenantId) => env.DB.prepare(
   `SELECT q.id, q.number, q.title, q.customer_name, q.customer_ico, q.customer_address, q.company_id, q.vat_payer, q.vat_rate, q.subtotal, q.discount, q.vat, q.total,
           q.invoice_no, q.invoice_issued, q.invoice_duzp, q.invoice_due, ${PAID} AS paid, c.name AS company, c.ico AS company_ico
@@ -108,7 +129,7 @@ async function* accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to)
       env.DB.prepare('SELECT kind, name, unit, qty, unit_price FROM quote_lines WHERE tenant_id = ?1 AND quote_id = ?2 ORDER BY position').bind(tenantId, x.id),
     ]);
     if (!q.results[0]) continue;
-    const pdf = await docPdf('invoice', { ...q.results[0], lines: lines.results }, companies.get(x.company_id) || null);
+    const pdf = await docPdf('invoice', { ...q.results[0], lines: lines.results, prepaid: await prepaidOf(env, tenantId, q.results[0]) }, companies.get(x.company_id) || null);
     yield { name: `faktury/Faktura-${String(x.invoice_no).replace(/[^\w-]/g, '')}.pdf`, data: new Uint8Array(pdf) };
   }
 }

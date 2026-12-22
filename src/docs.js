@@ -24,6 +24,14 @@ export function depositOf(terms, total) {
   return { pct, amount: Math.round((total * pct) / 100) };
 }
 
+// Kolik zbývá na faktuře po odečtení toho, co zákazník zaplatil nejpozději v den vystavení (záloha).
+// Pozdější platby už vystavený doklad nemění. Méně než koruna = zaplaceno.
+export function dueOf(total, prepaid) {
+  const paid = Math.max(0, Math.round((Number(prepaid) || 0) * 100) / 100);
+  const left = Math.round(((Number(total) || 0) - paid) * 100) / 100;
+  return { paid, left: left < 1 && paid > 0 ? 0 : left };
+}
+
 // Text pro QR platbu (formát SPAYD, který čtou české bankovní aplikace).
 export function spayd(iban, amount, vs, msg) {
   if (!iban || !(amount > 0)) return '';
