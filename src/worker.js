@@ -10,7 +10,7 @@ import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
   checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, newShareToken,
 } from './auth.js';
-import { extractPricelist, proposeLines, transcribe, fileBlock } from './ai.js';
+import { extractPricelist, applyVat, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
@@ -29,8 +29,8 @@ const DEFAULT_SETTINGS = {
   remind: 'off',        // připomínka neodpovězené nabídky: off | me (e-mail řemeslníkovi) | customer (zdvořilá připomínka zákazníkovi)
   remindDays: 3,
   settingsSaved: false, // řemeslník aspoň jednou uložil Nastavení (krok průvodce nastavením účtu)
-  markupWork: 30,       // výchozí přirážka na práci v %
-  markupMaterial: 30,   // výchozí přirážka na materiál v %
+  markupWork: 0,        // výchozí přirážka na práci v % (nové účty 0 %, starší mají 30 % uložené, viz migrace 0018)
+  markupMaterial: 0,    // výchozí přirážka na materiál v %
   markupTransport: null, // přirážka na dopravu v %, null = stejná jako na práci
   markupConcrete: null,  // přirážka na beton v %, null = stejná jako na materiál
   vatRate: 21,
@@ -903,7 +903,7 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
     // Dotazy za části, které se nepovedly, vrátíme (poměrně podle počtu částí).
     const refund = Math.floor((failed.length / results.length) * queries);
     if (refund) await refundAi(env, session.tenantId, refund);
-    const out = { items: [], warnings: [] };
+    const out = { items: [], warnings: applyVat(results.filter((r) => r.ok), vatRate) };
     results.forEach((r, i) => {
       if (r.ok) { out.items.push(...r.items); out.warnings.push(...r.warnings); }
       else {
