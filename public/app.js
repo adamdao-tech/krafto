@@ -29,7 +29,8 @@ function kindMarkup(kind, st) {
 const S = {
   me: null, items: [], companies: [], quotes: [], quote: null,
   intake: { text: '', images: [], result: null, busy: false },
-  imp: { open: false, busy: false, result: null },
+  imp: { result: null, files: [] },
+  kits: [], kitTips: [],
   itemFilter: '',
   save: { timer: null, running: false, again: false },
 };
@@ -329,8 +330,8 @@ async function newQuote(btn) {
 
 // ---------- Nabídka: editor ----------
 async function viewQuote(id) {
-  const [q, c, it] = await Promise.all([api('GET', `/api/quotes/${encodeURIComponent(id)}`), api('GET', '/api/companies'), api('GET', '/api/items')]);
-  S.quote = q.quote; S.companies = c.companies; S.items = it.items;
+  const [q, c, it, ki] = await Promise.all([api('GET', `/api/quotes/${encodeURIComponent(id)}`), api('GET', '/api/companies'), api('GET', '/api/items'), api('GET', '/api/kits')]);
+  S.quote = q.quote; S.companies = c.companies; S.items = it.items; S.kits = ki.kits;
   if (S.intake.quoteId !== id) { S.intake = { quoteId: id, text: '', images: [], result: null, busy: false }; S.docView = 'edit'; }
   const qq = S.quote;
   const f = (key, label, attrs = '') => `<label>${label}<input data-q="${key}" value="${esc(qq[key])}" ${attrs}></label>`;
@@ -365,7 +366,7 @@ async function viewQuote(id) {
     <section class="section">
       <h2>Položky</h2>
       <div class="picker">
-        <input id="pickq" placeholder="${S.items.length ? 'Hledat v ceníku a přidat…' : 'Ceník je prázdný – nahrajte ho v záložce Ceník'}" autocomplete="off" aria-label="Hledat v ceníku">
+        <input id="pickq" placeholder="${S.items.length ? (S.kits.length ? `Hledat v ceníku, nebo zkratka sady (např. ${esc(S.kits[0].code)} 25)` : 'Hledat v ceníku a přidat…') : 'Ceník je prázdný – nahrajte ho v záložce Ceník'}" autocomplete="off" aria-label="Hledat v ceníku">
         <div class="picker-results" id="pickres" hidden></div>
       </div>
       <div id="lines"></div>
@@ -530,10 +531,12 @@ function renderPicker(q) {
   const box = $('#pickres');
   const words = searchWords(q);
   if (!words.length) { box.hidden = true; return; }
-  const hits = S.items.filter((i) => { const t = fold(`${i.name} ${i.category}`); return words.every((w) => t.includes(w)); }).slice(0, 12);
-  box.innerHTML = hits.length
-    ? hits.map((i) => `<button data-act="addItem" data-id="${esc(i.id)}"><span>${esc(i.name)}<br><span class="muted small">${esc(i.category)}</span></span><span class="p">${kc(i.final_price)}/${esc(i.unit)}</span></button>`).join('')
-    : '<p class="pad muted">V ceníku nic takového není.</p>';
+  const kq = kitQuery(q);
+  const kits = kq.hits.map((k) => `<button data-act="useKit" data-id="${esc(k.id)}"><span><b>Sada ${esc(k.code)}</b> – ${esc(k.name)} (na ${esc(k.unit)})<br><span class="muted small">${kq.exact && !(kq.amount > 0)
+    ? `Kolik ${esc(k.unit)}? Dopište množství, třeba „${esc(k.code)} 25“.` : polozek(k.rows.length)}</span></span>${kq.amount > 0 ? `<span class="p">${nf.format(kq.amount)} ${esc(k.unit)}</span>` : ''}</button>`).join('');
+  const hits = kq.exact ? [] : searchItems(q);
+  box.innerHTML = kits + hits.map((i) => `<button data-act="addItem" data-id="${esc(i.id)}"><span>${esc(i.name)}<br><span class="muted small">${esc(i.category)}</span></span><span class="p">${kc(i.final_price)}/${esc(i.unit)}</span></button>`).join('')
+    || '<p class="pad muted">V ceníku nic takového není.</p>';
   box.hidden = false;
 }
 
@@ -601,6 +604,7 @@ function renderIntake() {
     ${res ? `
       <div class="proposal">
         ${res.summary ? `<p><b>${esc(res.summary)}</b></p>` : ''}
+        ${(res.warnings || []).map((w) => `<p class="err">${esc(w)}</p>`).join('')}
         ${res.questions.length ? `<p>K přesné nabídce ještě chybí:</p><ul>${res.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
         ${res.lines.length ? `
           ${res.lines.map((l, i) => `
@@ -924,47 +928,96 @@ async function printDoc(kind) {
 }
 
 // ---------- Ceník ----------
+// Tři panely s vlastní adresou: Položky (#/cenik), Sady (#/cenik/sady) a Nahrané ceníky (#/cenik/nahrane).
+const pocet = (n, one, few, many) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+const polozek = (n) => pocet(n, 'položka', 'položky', 'položek');
+
+function cenikPanel() {
+  const [, , p] = (location.hash.slice(1) || '').split('/');
+  if (p === 'sady' || p === 'nahrane' || p === 'polozky') return p;
+  // Prázdný ceník začíná nahráním.
+  return S.items.length ? 'polozky' : 'nahrane';
+}
+
 async function viewItems() {
-  const r = await api('GET', '/api/items');
+  const [r, k] = await Promise.all([api('GET', '/api/items'), api('GET', '/api/kits')]);
+  if (!location.hash.startsWith('#/cenik')) return; // mezitím odešel jinam
   S.items = r.items;
   S.sources = r.sources || [];
+  S.kits = k.kits; S.kitTips = k.recommended; S.kitTrade = k.trade;
   const st = settings();
+  const panel = cenikPanel();
+  const tab = (id, href, label, n) => `<a href="${href}" ${panel === id ? 'aria-current="page"' : ''}>${label}${n ? ` <span>${n}</span>` : ''}</a>`;
   render(`
     <div class="head">
-      <div><h1>Ceník</h1><p class="muted">${Object.keys(KIND).every((k) => !kindMarkup(k, st))
+      <div><h1>Ceník</h1><p class="muted">${Object.keys(KIND).every((x) => !kindMarkup(x, st))
         ? 'Ceny bez DPH. Do nabídky jdou tak, jak jsou. Když máte v ceníku nákupní ceny od dodavatele, nastavte si přirážku v <a href="#/nastaveni">Nastavení</a>.'
-        : `Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([k, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(k, st))} %`).join(', ')} (změníte v <a href="#/nastaveni">Nastavení</a>).`}</p></div>
-      <button class="primary" data-act="toggleImport">Nahrát ceník</button>
+        : `Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([x, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(x, st))} %`).join(', ')} (změníte v <a href="#/nastaveni">Nastavení</a>).`}</p></div>
+      ${panel === 'nahrane' ? '' : `<a class="btn ${panel === 'sady' ? '' : 'primary'}" href="#/cenik/nahrane">Nahrát ceník</a>`}
     </div>
-    <section class="section" id="import" ${S.imp.open || !S.items.length ? '' : 'hidden'}></section>
-    ${S.sources.some((x) => x.id !== '_none') || S.sources.some((x) => x.id === '_none' && x.items > 0) ? `<section class="section">
+    <nav class="kind-tabs panel-tabs" aria-label="Části ceníku">
+      ${tab('polozky', S.items.length ? '#/cenik' : '#/cenik/polozky', 'Položky', S.items.length)}
+      ${tab('sady', '#/cenik/sady', 'Sady', S.kits.length)}
+      ${tab('nahrane', '#/cenik/nahrane', 'Nahrané ceníky', S.sources.filter((x) => x.id !== '_none').length)}
+    </nav>
+    <div id="cenikPanel"></div>`);
+  if (panel === 'sady') renderKitsPanel();
+  else if (panel === 'nahrane') renderSourcesPanel();
+  else renderItemsPanel();
+  refreshSetup('cenik');
+}
+
+// Přepne na panel Položky (když už tam jsme, jen ho načte znovu).
+function gotoItems() {
+  if (location.hash === '#/cenik') return viewItems();
+  location.hash = '#/cenik';
+}
+
+function renderSourcesPanel() {
+  const has = S.sources.length > 0;
+  $('#cenikPanel').innerHTML = `
+    <section class="section" id="import"></section>
+    ${S.items.length ? '' : `<section class="section"><h2>Nemáte ceník v souboru?</h2>${emptyItemsHelp()}</section>`}
+    ${has ? `<section class="section">
       <h2>Nahrané ceníky</h2>
       <p class="muted">Když dodavatel změní ceny, nahrajte nový ceník a při ukládání vyberte, který starý nahrazuje. Smazáním ceníku zmizí jen jeho položky, hotové nabídky zůstanou beze změny.</p>
-      <ul class="list plain">${S.sources.map((x) => `<li class="row"><span><b>${esc(x.name)}</b> <span class="muted">${x.items} ${x.items === 1 ? 'položka' : x.items < 5 ? 'položky' : 'položek'}${x.created ? `, nahráno ${dateCz(x.created)}` : ''}</span></span>
+      <ul class="list plain">${S.sources.map((x) => `<li class="row"><span><b>${esc(x.name)}</b> <span class="muted">${polozek(x.items)}${x.created ? `, nahráno ${dateCz(x.created)}` : ''}</span></span>
         <button type="button" class="quiet" data-act="delSource" data-id="${esc(x.id)}">Smazat ceník</button></li>`).join('')}</ul>
-    </section>` : ''}
-    <section class="section">
-      <h2>Nová položka</h2>
-      <form data-form="addItem" class="grid">
-        <label class="wide">Název<input name="name" required></label>
-        <label>Kategorie<input name="category" list="cats" placeholder="např. Montáž"></label>
-        <label>Jednotka<input name="unit" value="ks"></label>
-        <label>Druh<select name="kind">${Object.entries(KIND).map(([k, v]) => `<option value="${k}" ${S.itemKind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-        <label>Cena bez přirážky (Kč)<input name="price" inputmode="decimal" required></label>
-        <div class="row"><button type="submit">Přidat do ceníku</button></div>
-      </form>
-      <datalist id="cats">${[...new Set(S.items.map((i) => i.category).filter(Boolean))].map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
-    </section>
-    <section class="section">
-      <div class="section-head"><h2>Položky (${S.items.length})</h2></div>
-      <div class="kind-tabs" role="group" aria-label="Druh položek" id="kindTabs">${kindTabs()}</div>
-      <input id="itemFilter" placeholder="Hledat v ceníku…" value="${esc(S.itemFilter)}" aria-label="Hledat v ceníku">
-      <div id="itemsTable"></div>
-    </section>
-  `);
+    </section>` : ''}`;
   renderImport();
+}
+
+const emptyItemsHelp = () => `
+  <p class="muted">Položky můžete <a href="#/cenik/polozky">přidat ručně</a>${settings().tradeKey ? ', nebo začít s typickými položkami pro váš obor a doplnit k nim ceny.</p><p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p>'
+    : '. Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>'}`;
+
+function renderItemsPanel() {
+  $('#cenikPanel').innerHTML = `
+    <section class="section">
+      <div class="section-head"><h2>Položky (${S.items.length})</h2>
+        ${S.addOpen ? '' : '<button type="button" data-act="addItemOpen">Přidat položku</button>'}</div>
+      ${S.addOpen ? addItemForm() : ''}
+      ${S.items.length ? `<div class="kind-tabs" role="group" aria-label="Druh položek" id="kindTabs">${kindTabs()}</div>
+      <input id="itemFilter" placeholder="Hledat v celém ceníku…" value="${esc(S.itemFilter)}" aria-label="Hledat v ceníku">` : ''}
+      <div id="itemsTable"></div>
+    </section>`;
   renderItemsTable();
-  refreshSetup('cenik');
+}
+
+function addItemForm() {
+  const d = S.addDefaults || { category: '', unit: 'ks', kind: S.itemKind || 'prace' };
+  return `<form data-form="addItem" class="add-item">
+      <h3>Nová položka</h3>
+      <div class="grid">
+        <label class="wide">Název<input name="name" required></label>
+        <label>Kategorie<input name="category" list="cats" placeholder="např. Montáž" value="${esc(d.category)}"></label>
+        <label>Jednotka<input name="unit" value="${esc(d.unit)}"></label>
+        <label>Druh<select name="kind">${Object.entries(KIND).map(([k, v]) => `<option value="${k}" ${d.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>Cena bez přirážky (Kč)<input name="price" inputmode="decimal" required></label>
+      </div>
+      <div class="row"><button type="submit" class="primary">Přidat do ceníku</button><button type="button" class="quiet" data-act="addItemClose">Zavřít</button></div>
+      <datalist id="cats">${[...new Set(S.items.map((i) => i.category).filter(Boolean))].map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+    </form>`;
 }
 
 // Ceník rozdělený na práci, materiál, dopravu a beton: záložky s počty a skupiny podle druhu.
@@ -974,27 +1027,13 @@ function kindTabs() {
     `<button type="button" data-act="itemKind" data-kind="${k}" aria-pressed="${(S.itemKind || '') === k}">${v} <span>${n(k)}</span></button>`).join('');
 }
 
-function renderItemsTable() {
-  const words = searchWords(S.itemFilter);
-  const order = Object.keys(KIND);
-  const list = S.items
-    .filter((i) => !S.itemKind || i.kind === S.itemKind)
-    .filter((i) => { const t = fold(`${i.name} ${i.category}`); return words.every((w) => t.includes(w)); })
-    .sort((a, b) => (order.indexOf(a.kind) - order.indexOf(b.kind)) || String(a.category).localeCompare(String(b.category), 'cs') || String(a.name).localeCompare(String(b.name), 'cs'));
-  if (!S.items.length) {
-    const tk = settings().tradeKey;
-    $('#itemsTable').innerHTML = `<p class="muted">Ceník je prázdný. Nahrajte ho z dokumentu nebo přidejte položky ručně.</p>
-      ${tk ? '<p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p><p class="muted small">Vloží typické položky bez cen. Ceny pak doplníte sami.</p>' : '<p class="muted small">Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>'}`;
-    return;
-  }
-  let cat = null, kind = null;
-  const rows = list.map((i) => {
-    let head = '';
-    if (!S.itemKind && i.kind !== kind) { head += `<tr class="kindhead"><td colspan="7">${KIND[i.kind] || 'Ostatní'}</td></tr>`; cat = null; }
-    kind = i.kind;
-    if (i.category !== cat) head += `<tr class="cat"><td colspan="7">${esc(i.category || 'Bez kategorie')}</td></tr>`;
-    cat = i.category;
-    return head + `<tr data-item="${esc(i.id)}">
+// Dlouhý ceník: bez hledání jsou položky v rozbalovacích kategoriích (do 150 položek otevřené, jinak zavřené),
+// zavřená kategorie se vůbec nevykresluje a najednou se ukáže nejvýš ROWS_STEP řádků.
+const ROWS_STEP = 300, OPEN_LIMIT = 150;
+const catKey = (i) => `${i.kind}|${i.category || ''}`;
+
+function itemRow(i) {
+  return `<tr data-item="${esc(i.id)}">
       <td class="name"><input data-f="name" value="${esc(i.name)}" aria-label="Název"></td>
       <td class="unit"><input data-f="unit" value="${esc(i.unit)}" aria-label="Jednotka"></td>
       <td class="kind"><select data-f="kind" aria-label="Druh">${Object.entries(KIND).map(([k, v]) => `<option value="${k}" ${i.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
@@ -1003,10 +1042,253 @@ function renderItemsTable() {
       <td class="total" data-sell>${kc(i.final_price)}</td>
       <td class="del"><button class="quiet icon" data-act="delItem" data-id="${esc(i.id)}" aria-label="Smazat položku">×</button></td>
     </tr>`;
-  }).join('');
-  $('#itemsTable').innerHTML = `<div class="table-wrap"><table class="items">
+}
+const itemsTableHtml = (rows) => `<div class="table-wrap"><table class="items">
     <thead><tr><th>Název</th><th>Jedn.</th><th>Druh</th><th class="right">Cena</th><th class="right">Přirážka %</th><th class="right">Prodejní</th><th></th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="7" class="muted">Nic nenalezeno.</td></tr>'}</tbody></table></div>`;
+    <tbody>${rows}</tbody></table></div>`;
+const moreRows = (key, shown, total) => (total > shown
+  ? `<p><button type="button" data-act="moreItems" data-key="${esc(key)}">Zobrazit dalších ${Math.min(ROWS_STEP, total - shown)}</button> <span class="muted small">Zobrazeno ${shown} z ${total}</span></p>` : '');
+const shownRows = (key) => (S.rowsShown && S.rowsShown[key]) || ROWS_STEP;
+
+function catBody(key, list) {
+  const n = shownRows(key);
+  return itemsTableHtml(list.slice(0, n).map(itemRow).join('')) + moreRows(key, n, list.length);
+}
+
+function renderItemsTable() {
+  const box = $('#itemsTable');
+  if (!box) return;
+  if (!S.items.length) {
+    box.innerHTML = `<p class="muted">Ceník je prázdný. <a href="#/cenik/nahrane">Nahrajte ho z dokumentu</a>, nebo přidejte položky ručně.</p>
+      ${settings().tradeKey ? '<p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p><p class="muted small">Vloží typické položky bez cen. Ceny pak doplníte sami.</p>' : '<p class="muted small">Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>'}`;
+    return;
+  }
+  const words = searchWords(S.itemFilter);
+  const order = Object.keys(KIND);
+  const cmp = new Intl.Collator('cs').compare;
+  const list = S.items
+    .filter((i) => !S.itemKind || i.kind === S.itemKind)
+    .filter((i) => { if (!words.length) return true; const t = fold(`${i.name} ${i.category}`); return words.every((w) => t.includes(w)); })
+    .sort((a, b) => (order.indexOf(a.kind) - order.indexOf(b.kind)) || cmp(a.category || '', b.category || '') || cmp(a.name, b.name));
+  if (words.length) {
+    const n = shownRows('hledani');
+    let key = null;
+    const rows = list.slice(0, n).map((i) => {
+      const head = catKey(i) !== key ? `<tr class="cat"><td colspan="7">${esc(i.category || 'Bez kategorie')} <span class="muted">${KIND[i.kind] || ''}</span></td></tr>` : '';
+      key = catKey(i);
+      return head + itemRow(i);
+    }).join('');
+    box.innerHTML = list.length
+      ? `<p class="muted">${list.length === 1 ? 'Nalezena' : list.length < 5 ? 'Nalezeny' : 'Nalezeno'} ${polozek(list.length)}</p>${itemsTableHtml(rows)}${moreRows('hledani', n, list.length)}`
+      : `<p class="muted">Nic nenalezeno${S.itemKind ? ` v druhu ${KIND[S.itemKind]}` : ''}.</p>`;
+    return;
+  }
+  const groups = new Map();
+  for (const i of list) { const k = catKey(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+  S.catGroups = groups;
+  S.catOpen = S.catOpen || {};
+  let kind = null;
+  box.innerHTML = [...groups].map(([key, items]) => {
+    const head = !S.itemKind && items[0].kind !== kind ? `<h3 class="kind-h">${KIND[items[0].kind] || 'Ostatní'}</h3>` : '';
+    kind = items[0].kind;
+    const open = S.catOpen[key] ?? S.items.length <= OPEN_LIMIT;
+    const prices = items.map((i) => toNum(i.final_price)).filter((p) => p > 0);
+    const lo = Math.min(...prices), hi = Math.max(...prices);
+    return `${head}<details class="cat-box" data-cat="${esc(key)}" ${open ? 'open' : ''}>
+      <summary><b>${esc(items[0].category || 'Bez kategorie')}</b> <span class="muted">${polozek(items.length)}${prices.length ? `, ${lo === hi ? kc(lo) : `${kc(lo)} až ${kc(hi)}`}` : ''}</span></summary>
+      <div class="cat-body">${open ? catBody(key, items) : ''}</div></details>`;
+  }).join('') || '<p class="muted">V tomto druhu nemáte žádné položky.</p>';
+}
+
+// Kategorie se vykreslí až při prvním otevření. Událost toggle nebublá, proto se zachytává.
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!d.matches || !d.matches('details.cat-box')) return;
+  const key = d.dataset.cat;
+  S.catOpen[key] = d.open;
+  const body = $('.cat-body', d);
+  if (d.open && !body.innerHTML && S.catGroups.has(key)) body.innerHTML = catBody(key, S.catGroups.get(key));
+}, true);
+
+// ---------- Sady položek pod zkratkou ----------
+const nf4 = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 4 });
+// m² a m2 nebo bm a m je pro porovnání stejná jednotka.
+const unitKey = (u) => fold(u).replace(/\s|\./g, '').replace('²', '2').replace('³', '3').replace(/^bm$/, 'm').replace(/^hod$/, 'h');
+
+function renderKitsPanel() {
+  const sub = (location.hash.slice(1) || '').split('/')[3];
+  if (sub) return openKit(decodeURIComponent(sub));
+  S.kit = null;
+  const missing = (k) => k.rows.filter((r) => r.missing).length;
+  $('#cenikPanel').innerHTML = `
+    <section class="section">
+      <div class="section-head"><h2>Vaše sady</h2><a class="btn ${S.kits.length ? '' : 'primary'}" href="#/cenik/sady/nova">Nová sada</a></div>
+      <p class="muted">Sada je vaše uložená kombinace položek pod zkratkou. V nabídce napíšete třeba „plot1 25“ a Krafto doplní všechny položky ve správném množství.</p>
+      ${S.kits.length ? `<ul class="list plain">${S.kits.map((k) => `<li class="row kit-li"><span><b class="kit-code">${esc(k.code)}</b> ${esc(k.name)}
+          <span class="muted">na ${esc(k.unit)}, ${polozek(k.rows.length)}</span>
+          ${missing(k) ? `<br><span class="err small">${missing(k) === 1 ? '1 položka už v ceníku není' : `${missing(k)} položek už v ceníku není`}, sadu upravte.</span>` : ''}</span>
+        <span class="row"><a class="btn" href="#/cenik/sady/${esc(k.id)}">Upravit</a><button type="button" class="quiet" data-act="delKit" data-id="${esc(k.id)}">Smazat</button></span></li>`).join('')}</ul>`
+        : '<p class="muted">Zatím nemáte žádnou sadu.</p>'}
+    </section>
+    <section class="section">
+      <h2>Doporučené sady pro váš obor</h2>
+      ${!S.kitTrade ? '<p class="muted">Vyberte si obor v <a href="#/nastaveni">Nastavení</a> a ukážeme vám, jak můžou sady vypadat.</p>'
+        : !S.kitTips.length ? '<p class="muted">Všechny doporučené sady už máte uložené.</p>'
+          : `<p class="muted">Návrhy pro obor ${esc(S.kitTrade)}. Klikněte na Použít, vyberte svoje položky, upravte množství a uložte.</p>
+          <ul class="list plain">${S.kitTips.map((k) => `<li class="row kit-li"><span><b class="kit-code">${esc(k.code)}</b> ${esc(k.name)} <span class="muted">na ${esc(k.unit)}</span>
+            <br><span class="small">${k.rows.map((r) => esc(r.name)).join(', ')}</span><br><span class="muted small">${esc(k.explain)}</span></span>
+            <a class="btn" href="#/cenik/sady/navrh-${esc(k.code)}">Použít</a></li>`).join('')}</ul>`}
+    </section>`;
+}
+
+// Položka z ceníku pro řádek doporučené sady: přesný název ze šablony, jinak jediná shoda se stejnou jednotkou.
+// Když je možností víc (třeba 15 panelů), vybere řemeslník sám.
+function tipMatch(r) {
+  const exact = S.items.find((i) => fold(i.name) === fold(r.name) && unitKey(i.unit) === unitKey(r.unit));
+  if (exact) return exact;
+  for (const m of r.match) {
+    const words = searchWords(m);
+    const hits = S.items.filter((i) => { const t = fold(i.name); return words.every((w) => t.includes(w)); });
+    if (hits.length) return hits.length === 1 && unitKey(hits[0].unit) === unitKey(r.unit) ? hits[0] : null;
+  }
+  return null;
+}
+
+function openKit(id) {
+  const num = (n) => (n ? nf4.format(n) : '');
+  const row = (item, r, extra) => ({ item, per: num(r.per_unit), fixed: num(r.fixed), up: !!r.round_up, q: '', ...extra });
+  if (id === 'nova') S.kit = { id: '', code: '', name: '', unit: '', note: '', rows: [] };
+  else if (id.startsWith('navrh-')) {
+    const t = S.kitTips.find((k) => `navrh-${k.code}` === id);
+    if (!t) { location.replace('#/cenik/sady'); return; }
+    S.kit = { id: '', code: t.code, name: t.name, unit: t.unit, note: '', explain: t.explain,
+      rows: t.rows.map((r) => row(tipMatch(r), r, { want: r.name, wantUnit: r.unit, q: r.match[r.match.length - 1] })) };
+  } else {
+    const k = S.kits.find((x) => x.id === id);
+    if (!k) { location.replace('#/cenik/sady'); return; }
+    S.kit = { id: k.id, code: k.code, name: k.name, unit: k.unit, note: k.note,
+      rows: k.rows.map((r) => row(S.items.find((i) => i.id === r.item_id) || null, r, { want: r.item_name, wantUnit: r.item_unit, q: '' })) };
+  }
+  S.kit.amount = '10';
+  const k = S.kit;
+  $('#cenikPanel').innerHTML = `
+    <form class="section" data-form="kit" novalidate autocomplete="off">
+      <p><a href="#/cenik/sady">← Sady</a></p>
+      <h2>${k.id ? `Sada ${esc(k.code)}` : 'Nová sada'}</h2>
+      ${k.explain ? `<p class="plan-note">${esc(k.explain)} Je to jen doporučení, množství si upravte podle sebe.</p>` : ''}
+      <div class="grid">
+        <label>Zkratka<input data-kit="code" value="${esc(k.code)}" maxlength="20" placeholder="např. plot1" autocapitalize="none" spellcheck="false"></label>
+        <label>Jednotka<input data-kit="unit" value="${esc(k.unit)}" maxlength="20" list="kitUnits" placeholder="např. bm"></label>
+        <label class="wide">Název<input data-kit="name" value="${esc(k.name)}" maxlength="200" placeholder="např. Panelový plot 1,53 m antracit"></label>
+        <label class="wide">Poznámka (nepovinné, vidíte ji jen vy)<input data-kit="note" value="${esc(k.note)}" maxlength="1000"></label>
+      </div>
+      <datalist id="kitUnits">${['bm', 'm', 'm²', 'm³', 'ks', 'hod'].map((u) => `<option value="${u}">`).join('')}</datalist>
+      <h3>Položky v sadě</h3>
+      <div id="kitRows"></div>
+      <div class="picker">
+        <input id="kitq" placeholder="${S.items.length ? 'Hledat v ceníku a přidat do sady…' : 'Ceník je prázdný, nejdřív do něj přidejte položky'}" aria-label="Hledat v ceníku a přidat do sady">
+        <div class="picker-results" id="kitres" hidden></div>
+      </div>
+      <h3>Náhled</h3>
+      <label class="kit-try">Vyzkoušet pro <input id="kitAmount" value="10" inputmode="decimal"> <span id="kitUnitLbl">${esc(k.unit)}</span></label>
+      <div id="kitPreview" aria-live="polite"></div>
+      <p class="err" id="formErr" role="alert"></p>
+      <div class="row"><button type="submit" class="primary">Uložit sadu</button><a class="btn quiet" href="#/cenik/sady">Zrušit</a></div>
+    </form>`;
+  renderKitRows();
+}
+
+function renderKitRows() {
+  const k = S.kit;
+  $('#kitRows').innerHTML = k.rows.length ? k.rows.map((r, i) => `<div class="kit-row ${r.item ? '' : 'todo'}" data-kr="${i}">
+      <div class="kit-item">${r.item ? `<b>${esc(r.item.name)}</b> <span class="muted">${kc(r.item.final_price)}/${esc(r.item.unit)}</span>
+          ${r.wantUnit && unitKey(r.wantUnit) !== unitKey(r.item.unit) ? `<br><span class="err small">Množství je počítané na ${esc(r.wantUnit)}, vaše položka má jednotku ${esc(r.item.unit)}. Upravte ho.</span>` : ''}`
+        : `<span class="err"><b>${esc(r.want)}</b>: vyberte položku z ceníku</span>`}
+        ${r.item && !r.edit ? `<button type="button" class="quiet small" data-act="kitChange" data-i="${i}">Změnit</button>`
+          : `<div class="picker"><input data-kq="${i}" value="${esc(r.q)}" placeholder="Hledat v ceníku…" aria-label="Vybrat položku místo ${esc(r.want || '')}"><div class="picker-results" hidden></div></div>`}</div>
+      <label><span class="kit-lbl">Na 1 <span data-unit>${esc(k.unit || 'jednotku')}</span></span><input data-kf="per" value="${esc(r.per)}" inputmode="decimal" placeholder="0"></label>
+      <label>Navíc jednou<input data-kf="fixed" value="${esc(r.fixed)}" inputmode="decimal" placeholder="0"></label>
+      <label class="check"><input type="checkbox" data-kf="up" ${r.up ? 'checked' : ''}> Zaokrouhlit nahoru na celé</label>
+      <button type="button" class="quiet icon" data-act="kitDelRow" data-i="${i}" aria-label="Odebrat ze sady">×</button>
+    </div>`).join('') : '<p class="muted">Zatím prázdná. Vyhledejte položku z ceníku a přidejte ji.</p>';
+  scheduleKitPreview();
+}
+
+const searchItems = (q, n = 12) => {
+  const words = searchWords(q);
+  return words.length ? S.items.filter((i) => { const t = fold(`${i.name} ${i.category}`); return words.every((w) => t.includes(w)); }).slice(0, n) : [];
+};
+
+function kitHits(input, box, act, idx = '') {
+  if (!input.value.trim()) { box.hidden = true; return; }
+  const hits = searchItems(input.value, 30);
+  box.innerHTML = hits.length ? hits.map((i) => `<button type="button" data-act="${act}" data-id="${esc(i.id)}" data-i="${idx}"><span>${esc(i.name)}<br><span class="muted small">${esc(i.category)}</span></span><span class="p">${kc(i.final_price)}/${esc(i.unit)}</span></button>`).join('')
+    : '<p class="pad muted">V ceníku nic takového není.</p>';
+  box.hidden = false;
+}
+
+const kitRowsPayload = () => S.kit.rows.filter((r) => r.item).map((r) => ({ item_id: r.item.id, per_unit: toNum(r.per), fixed: toNum(r.fixed), round_up: r.up }));
+
+// Náhled počítá server stejným kódem jako při použití v nabídce.
+function scheduleKitPreview() { clearTimeout(S.kitTimer); S.kitTimer = setTimeout(kitPreview, 350); }
+async function kitPreview() {
+  const k = S.kit, box = $('#kitPreview');
+  if (!k || !box) return;
+  const rows = kitRowsPayload().filter((r) => r.per_unit || r.fixed);
+  const amount = toNum(k.amount);
+  if (!rows.length || !(amount > 0)) { box.innerHTML = '<p class="muted">Přidejte položky a množství, tady uvidíte výsledek.</p>'; return; }
+  const seq = S.kitSeq = (S.kitSeq || 0) + 1;
+  try {
+    const r = await api('POST', '/api/kits/preview', { code: k.code, unit: k.unit, amount, rows });
+    if (seq !== S.kitSeq || !$('#kitPreview')) return;
+    const sum = r2(r.lines.reduce((a, l) => a + r2(l.qty * l.unit_price), 0));
+    $('#kitPreview').innerHTML = `<div class="table-wrap"><table class="kit-prev"><tbody>${r.lines.map((l) => `<tr><td>${esc(l.name)}</td><td class="right num">${nf.format(l.qty)} ${esc(l.unit)}</td><td class="right num">${kc(l.qty * l.unit_price)}</td></tr>`).join('')}
+      <tr class="sum"><td colspan="2">Celkem bez DPH</td><td class="right num">${kc(sum)}</td></tr></tbody></table></div>`;
+  } catch (e) { if (seq === S.kitSeq && $('#kitPreview')) $('#kitPreview').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+async function submitKit(form) {
+  const k = S.kit, err = $('#formErr', form);
+  const todo = k.rows.filter((r) => !r.item);
+  if (todo.length) { err.textContent = `Vyberte položku z ceníku, nebo řádek odeberte: ${todo.map((r) => r.want).join(', ')}.`; return; }
+  err.textContent = '';
+  const btn = $('button[type=submit]', form);
+  busy(btn, true, 'Ukládám…');
+  try {
+    const body = { code: k.code, name: k.name, unit: k.unit, note: k.note, rows: kitRowsPayload() };
+    if (k.id) await api('PUT', `/api/kits/${encodeURIComponent(k.id)}`, body); else await api('POST', '/api/kits', body);
+    toast(`Sada uložena. V nabídce napište třeba „${k.code.trim().toLowerCase()} 25“.`);
+    location.hash = '#/cenik/sady';
+  } catch (e) { err.textContent = e.message; busy(btn, false); }
+}
+
+// V nabídce: „plot1“, „plot1 25“ nebo „plot1 25,5 bm“. Vrací sady odpovídající začátku textu a množství (0 = nezadané).
+function kitQuery(q) {
+  const m = /^\s*(\S+)(?:\s+(\d[\d\s]*(?:[.,]\d*)?)?\s*(\S*))?\s*$/.exec(fold(q));
+  if (!m || !(S.kits || []).length) return { hits: [], amount: 0 };
+  const [, code, amount, unit] = m;
+  const exact = S.kits.filter((k) => k.code === code && (!unit || unitKey(k.unit).startsWith(unitKey(unit))));
+  if (exact.length) return { hits: exact, exact: true, amount: toNum(amount) };
+  return { hits: code.length >= 2 && !amount && !unit ? S.kits.filter((k) => k.code.startsWith(code)).slice(0, 5) : [], amount: 0 };
+}
+
+async function useKit(id) {
+  const k = S.kits.find((x) => x.id === id);
+  const pick = $('#pickq');
+  if (!k || S.kitBusy) return;
+  const { amount } = kitQuery(pick.value);
+  if (!(amount > 0)) { pick.value = `${k.code} `; pick.focus(); renderPicker(pick.value); return; }
+  S.kitBusy = true;
+  const quoteId = S.quote.id;
+  try {
+    const r = await api('POST', `/api/kits/${encodeURIComponent(id)}/expand`, { amount });
+    if (!S.quote || S.quote.id !== quoteId) return;
+    S.quote.lines.push(...r.lines.map(({ item_id, kind, name, unit, qty, unit_price }) => ({ item_id, kind, name, unit, qty, unit_price })));
+    renderLines(); updateTotals();
+    if (r.lines.length) scheduleSave();
+    pick.value = ''; $('#pickres').hidden = true;
+    toast([`Sada ${k.code}: ${r.lines.length === 1 ? 'přidána' : r.lines.length < 5 && r.lines.length ? 'přidány' : 'přidáno'} ${polozek(r.lines.length)}.`, ...r.warnings].join(' '));
+  } catch (e) { toast(e.message); } finally { S.kitBusy = false; }
 }
 
 async function saveItemRow(tr) {
@@ -1026,6 +1308,7 @@ async function saveItemRow(tr) {
 
 function renderImport() {
   const box = $('#import');
+  if (!box) return; // čtení doběhlo, když už je otevřený jiný panel; výsledek čeká v Nahraných cenících
   const res = S.imp.result;
   if (!S.imp.files) S.imp.files = [];
   const srcNames = res ? [...new Set(res.items.map((i) => i.source))] : [];
@@ -1170,9 +1453,9 @@ async function runImport(btn) {
     }
   }
   S.imp.result = all;
-  S.imp.open = true;
   S.imp.files = [];
   renderImport();
+  if (!$('#import')) toast('Ceník je přečtený. Zkontrolujte ho a uložte v Ceníku, v části Nahrané ceníky.');
 }
 
 // Lišta s uložením se drží dole na obrazovce, ať jde uložit i uprostřed dlouhého ceníku.
@@ -1208,9 +1491,9 @@ async function saveImport(btn) {
       const r = await api('POST', '/api/items/bulk', { items, source, replace: single ? replaceOne : same ? same.id : '' });
       added += r.added; removed += r.removed || 0;
     }
-    S.imp = { open: false, busy: false, result: null, files: [] };
+    S.imp = { result: null, files: [] };
     toast(removed ? `Uloženo ${added} položek, ${removed} starých smazáno.` : `Uloženo ${added} položek do ceníku${single ? '' : ` z ${groups.size} souborů`}.`);
-    await viewItems();
+    await gotoItems();
   } catch (e) {
     toast(added ? `Část ceníků se uložila (${added} položek), zbytek ne: ${e.message}` : e.message);
     busy(btn, false);
@@ -2256,6 +2539,24 @@ const actions = {
   sendSelf: (el) => sendQuote(el.closest('form'), true),
   closeDlg: (el) => el.closest('dialog').close(),
   orderPack: (el) => orderPack(el),
+  addItemOpen: () => { S.addOpen = true; renderItemsPanel(); $('form[data-form=addItem] [name=name]').focus(); },
+  addItemClose: () => { S.addOpen = false; S.addDefaults = null; renderItemsPanel(); },
+  moreItems: (el) => { const k = el.dataset.key; S.rowsShown = { ...S.rowsShown, [k]: shownRows(k) + ROWS_STEP }; renderItemsTable(); },
+  useKit: (el) => useKit(el.dataset.id),
+  delKit: async (el) => {
+    const k = S.kits.find((x) => x.id === el.dataset.id);
+    if (!k || !confirm(`Smazat sadu ${k.code}? Položky v ceníku i hotové nabídky zůstanou beze změny.`)) return;
+    try { await api('DELETE', `/api/kits/${encodeURIComponent(k.id)}`); toast('Sada smazána.'); await viewItems(); } catch (e) { toast(e.message); }
+  },
+  kitAdd: (el) => {
+    S.kit.rows.push({ item: S.items.find((i) => i.id === el.dataset.id), per: '', fixed: '', up: false, q: '' });
+    $('#kitq').value = ''; $('#kitres').hidden = true;
+    renderKitRows();
+    $$('[data-kf=per]').pop().focus();
+  },
+  kitPick: (el) => { const r = S.kit.rows[Number(el.dataset.i)]; r.item = S.items.find((i) => i.id === el.dataset.id); r.edit = false; renderKitRows(); },
+  kitChange: (el) => { const r = S.kit.rows[Number(el.dataset.i)]; r.edit = true; renderKitRows(); $(`[data-kq="${el.dataset.i}"]`).focus(); },
+  kitDelRow: (el) => { S.kit.rows.splice(Number(el.dataset.i), 1); renderKitRows(); },
   itemKind: (el) => { S.itemKind = el.dataset.kind || ''; $('#kindTabs').innerHTML = kindTabs(); renderItemsTable(); },
   delSource: async (el) => {
     const x = S.sources.find((y) => y.id === el.dataset.id);
@@ -2308,7 +2609,7 @@ const actions = {
       const items = t.items.filter((i) => !have.has(fold(i.name))).map((i) => ({ ...i, price: 0 }));
       if (items.length) await api('POST', '/api/items/bulk', { items });
       toast(`Vloženo ${items.length} vzorových položek. Doplňte k nim ceny.`);
-      await viewItems();
+      await gotoItems();
     } catch (e) { toast(e.message); busy(el, false); }
   },
   runBackup: async (el) => {
@@ -2371,7 +2672,6 @@ const actions = {
     if (!confirm('Smazat fotku?')) return;
     try { await api('DELETE', `/api/files/${el.dataset.id}`); S.quote.files = S.quote.files.filter((f) => f.id !== el.dataset.id); renderFiles(); } catch (e) { toast(e.message); }
   },
-  toggleImport: () => { const b = $('#import'); b.hidden = !b.hidden; S.imp.open = !b.hidden; if (!b.hidden) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   runImport: (el) => runImport(el),
   saveImport: (el) => saveImport(el),
   clearImport: () => { S.imp.result = null; renderImport(); },
@@ -2409,7 +2709,8 @@ const actions = {
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (el && actions[el.dataset.act]) actions[el.dataset.act](el, e);
-  if (!e.target.closest('.picker') && $('#pickres')) $('#pickres').hidden = true;
+  const inPick = e.target.closest('.picker');
+  $$('.picker-results').forEach((b) => { if (!inPick || !inPick.contains(b)) b.hidden = true; });
 });
 
 document.addEventListener('submit', (e) => {
@@ -2475,9 +2776,19 @@ document.addEventListener('submit', (e) => {
       .then(() => { toast('Oznámení zveřejněno.'); viewAdminStatus(); })
       .catch((err) => toast(err.message));
   }
+  if (kind === 'kit') return submitKit(f);
   if (kind === 'addItem') {
     const data = Object.fromEntries(new FormData(f));
-    api('POST', '/api/items', data).then(() => { toast('Položka přidána.'); S.itemFilter = ''; return viewItems(); }).catch((err) => toast(err.message));
+    api('POST', '/api/items', data).then(async () => {
+      toast('Položka přidána.');
+      S.itemFilter = '';
+      // Formulář zůstane otevřený pro další položku, kategorie, jednotka a druh se předvyplní.
+      S.addDefaults = { category: data.category, unit: data.unit, kind: data.kind };
+      S.catOpen = { ...S.catOpen, [`${data.kind}|${data.category.trim()}`]: true };
+      if (cenikPanel() !== 'polozky') return gotoItems();
+      await viewItems();
+      const n = $('form[data-form=addItem] [name=name]'); if (n) n.focus();
+    }).catch((err) => toast(err.message));
   }
 });
 
@@ -2515,8 +2826,22 @@ document.addEventListener('input', (e) => {
     S.intake.text = el.value;
   } else if (el.id === 'pickq') {
     renderPicker(el.value);
+  } else if (el.id === 'kitq') {
+    kitHits(el, $('#kitres'), 'kitAdd');
+  } else if (el.dataset.kq) {
+    S.kit.rows[Number(el.dataset.kq)].q = el.value;
+    kitHits(el, el.nextElementSibling, 'kitPick', el.dataset.kq);
+  } else if (el.id === 'kitAmount') {
+    S.kit.amount = el.value; scheduleKitPreview();
+  } else if (el.dataset.kit) {
+    S.kit[el.dataset.kit] = el.value;
+    if (el.dataset.kit === 'unit') { $$('[data-unit]').forEach((x) => { x.textContent = el.value || 'jednotku'; }); $('#kitUnitLbl').textContent = el.value; }
+  } else if (el.dataset.kf) {
+    S.kit.rows[Number(el.closest('[data-kr]').dataset.kr)][el.dataset.kf] = el.type === 'checkbox' ? el.checked : el.value;
+    scheduleKitPreview();
   } else if (el.id === 'itemFilter') {
     S.itemFilter = el.value;
+    if (S.rowsShown) delete S.rowsShown.hledani;
     renderItemsTable();
   } else if (el.dataset.impf) {
     const i = S.imp.result.items[Number(el.closest('tr').dataset.imp)];
@@ -2525,6 +2850,19 @@ document.addEventListener('input', (e) => {
   } else if (el.dataset.prop) {
     S.intake.result.lines[Number(el.dataset.prop)].checked = el.checked;
   }
+});
+
+// Políčko pro výběr položky v sadě ukáže možnosti hned po kliknutí. Enter v hledání nic neodesílá, jen vloží sadu.
+document.addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (el.dataset && el.dataset.kq && el.value) kitHits(el, el.nextElementSibling, 'kitPick', el.dataset.kq);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !e.target.dataset) return;
+  if (e.target.id === 'kitq' || e.target.dataset.kq) { e.preventDefault(); return; }
+  if (e.target.id !== 'pickq') return;
+  const { hits, exact } = kitQuery(e.target.value);
+  if (hits.length && (exact || hits.length === 1)) { e.preventDefault(); useKit(hits[0].id); }
 });
 
 document.addEventListener('change', (e) => {
