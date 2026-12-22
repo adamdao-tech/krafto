@@ -63,6 +63,9 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
+  // Odkaz na konkrétní otázku (např. krafto.cz/#eet) ji rovnou rozbalí.
+  const q = location.hash.length > 1 ? document.getElementById(location.hash.slice(1)) : null;
+  if (q && q.tagName === 'DETAILS') q.open = true;
   setPeriod(1);
   loadPlans();
   // Přihlášenému uživateli nabídneme rovnou aplikaci.

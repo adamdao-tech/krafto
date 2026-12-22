@@ -163,7 +163,7 @@
 }
 
 /* ---------- Otázky ---------- */
-.faq details { border-bottom: 1px solid var(--line); max-width: 760px; }
+.faq details { border-bottom: 1px solid var(--line); max-width: 760px; scroll-margin-top: 96px; }
 .faq summary { cursor: pointer; font-weight: 700; font-size: 18px; padding: 18px 0; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
 .faq summary::-webkit-details-marker { display: none; }
 .faq summary::after { content: "+"; font-weight: 800; color: var(--signal); font-size: 22px; line-height: 1; }
