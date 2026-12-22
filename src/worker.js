@@ -14,7 +14,7 @@ import { AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, planNeeds, proposeLi
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
-import { PLANS, AI_NAMES, aiModelFor, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
+import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
 import { pickCatalog, matchByName, overview } from './catalog.js';
@@ -1016,7 +1016,6 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   const dev = env.ENVIRONMENT === 'dev';
   const pick = dev && b.ai && typeof b.ai === 'object' ? b.ai : {};
   const calls = [];
-  const level = aiModelFor(env, plan);
   const out = await withAi(env, { id: session.tenantId, plan, aiLimit },
     async () => {
       const onUsage = dev ? (u) => calls.push(u) : undefined;
@@ -1027,7 +1026,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
         catalog = pickCatalog(all, text, needs, maxCat);
       }
       return proposeLines(env, { text, images, catalog, kits, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache,
-      model: AI_MODELS.includes(pick.model) ? pick.model : level.model, effort: AI_EFFORTS.includes(pick.effort) ? pick.effort : level.effort,
+      model: AI_MODELS.includes(pick.model) ? pick.model : env.CLAUDE_MODEL, effort: AI_EFFORTS.includes(pick.effort) ? pick.effort : env.CLAUDE_EFFORT,
       onUsage });
     });
   await env.DB.prepare('UPDATE tenants SET last_intake_at = ?2 WHERE id = ?1').bind(session.tenantId, now()).run();
@@ -1484,7 +1483,7 @@ route('GET', '/api/billing', async ({ env, session }) => {
   ).bind(session.tenantId).all();
   const pending = results.find((s) => s.status === 'pending');
   return json({
-    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, ai: AI_NAMES[PLANS[k].ai], aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, prices: PRICES[k] })),
+    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, prices: PRICES[k] })),
     current: { id: plan, name: PLANS[plan].name, until: planInfo.until, expired: planInfo.expired, stored: planInfo.stored, aiExtra },
     packs: Object.entries(PACKS).map(([id, x]) => ({ id, name: x.name, calls: x.calls, price: x.price })),
     canBuyPacks: PACK_PLANS.includes(plan),

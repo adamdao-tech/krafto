@@ -6,19 +6,12 @@ import { HttpError, today, now } from './util.js';
 import { sendMail, mailReady, escHtml } from './mail.js';
 
 export const PLANS = {
-  free:   { name: 'Zkušební', quotes: 3, aiTotal: 15, aiMonth: null, companies: 1, ai: 'presnejsi' },
-  start:  { name: 'Start', price: 249, quotes: null, aiTotal: null, aiMonth: 50, companies: 1, ai: 'bezna' },
-  profi:  { name: 'Profi', price: 449, quotes: null, aiTotal: null, aiMonth: 150, companies: 3, ai: 'presnejsi' },
-  tym:    { name: 'Tým', price: 849, quotes: null, aiTotal: null, aiMonth: 250, companies: 10, ai: 'presnejsi' },
-  tester: { name: 'Tester (zdarma)', quotes: null, aiTotal: null, aiMonth: 300, companies: 10, ai: 'presnejsi' },
+  free:   { name: 'Zkušební', quotes: 3, aiTotal: 15, aiMonth: null, companies: 1 },
+  start:  { name: 'Start', price: 249, quotes: null, aiTotal: null, aiMonth: 50, companies: 1 },
+  profi:  { name: 'Profi', price: 449, quotes: null, aiTotal: null, aiMonth: 150, companies: 3 },
+  tym:    { name: 'Tým', price: 849, quotes: null, aiTotal: null, aiMonth: 250, companies: 10 },
+  tester: { name: 'Tester (zdarma)', quotes: null, aiTotal: null, aiMonth: 300, companies: 10 },
 };
-
-// Dvě úrovně AI pro návrh položek nabídky. Rozhoduje jen tarif, zákazník nic nepřepíná.
-// Přesnější AI má i zkušební verze, ať první dojem odpovídá tomu, co aplikace umí. Import ceníků je pro všechny stejný.
-export const AI_NAMES = { bezna: 'Běžná AI', presnejsi: 'Přesnější AI' };
-export const aiModelFor = (env, plan) => (PLANS[planKey(plan)].ai === 'bezna'
-  ? { model: env.CLAUDE_MODEL_BASIC || env.CLAUDE_MODEL, effort: env.CLAUDE_EFFORT_BASIC }
-  : { model: env.CLAUDE_MODEL, effort: env.CLAUDE_EFFORT });
 
 export const planKey = (p) => (PLANS[p] ? p : 'free');
 
@@ -42,8 +35,8 @@ export const PRICES = {
 export const PAID = Object.keys(PRICES);
 
 // Dokoupení AI dotazů navíc k tarifu (jen Profi a Tým). Dotazy nepropadají a čerpají se až po vyčerpání
-// měsíčního limitu tarifu. Cena vychází z průměrné ceny dotazu (cca 0,71 Kč, viz Excel s cenami AI)
-// s rezervou na náročné dotazy s fotkami: i kdyby šly všechny dotazy s fotkami (cca 1 Kč), balíček se nedostane do ztráty.
+// měsíčního limitu tarifu. Dotaz stojí v průměru 0,57 Kč, se 6 fotkami asi 1,02 Kč (měření 22. 12. 2026, bez DPH),
+// takže balíček vydělá, i kdyby šly všechny dotazy s fotkami a připočetlo se 21 % DPH.
 export const PACKS = {
   ai100: { name: 'AI balíček 100 dotazů', calls: 100, price: 149 },
   ai300: { name: 'AI balíček 300 dotazů', calls: 300, price: 399 },
@@ -56,7 +49,7 @@ export function publicPlans() {
   return {
     trial: { days: TRIAL_DAYS, quotes: PLANS.free.quotes, ai: PLANS.free.aiTotal },
     plans: PAID.map((id) => ({
-      id, name: PLANS[id].name, ai: AI_NAMES[PLANS[id].ai], aiMonth: PLANS[id].aiMonth, companies: PLANS[id].companies,
+      id, name: PLANS[id].name, aiMonth: PLANS[id].aiMonth, companies: PLANS[id].companies,
       packs: PACK_PLANS.includes(id), prices: { ...PRICES[id] },
     })),
     packs: Object.entries(PACKS).map(([id, k]) => ({ id, calls: k.calls, price: k.price })),

@@ -53,20 +53,19 @@ l = post('obklad-material').json()['lines']
 ok(l[0]['item_id'] is None and l[0]['unit_price'] == 0, f"materiál mimo ceník se nepřiřadí ke kontejneru ({l[0]['name']})")
 ok(l[1]['name'] == 'Penetrace podkladu' and l[1]['unit_price'] == 35, 'podobný název se stejnou jednotkou (m² = m2) se přiřadí')
 
-print('--- 6. Úroveň AI podle tarifu')
+print('--- 6. Všechny tarify mají stejnou AI')
 import datetime
 day = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
 L = client(f'{net}.8')
 L.post(B + '/api/auth/register', json={'email': f'uroven{run}@x.cz', 'password': PW})
 level = lambda: L.post(B + '/api/ai/intake', json={'text': 'plot', 'images': [], 'plan': 'tym'}).json()['summary']
-better, basic = 'claude-opus-5-6/medium', 'claude-sonnet-5-6/low'
-ok(level() == better, f'zkušební verze má Přesnější AI ({level()})')
-for plan, want in (('start', basic), ('profi', better), ('tym', better), ('tester', better)):
+want = level()
+ok(want.startswith('claude-'), f'zkušební verze: {want}')
+for plan in ('start', 'profi', 'tym', 'tester'):
     sql(f"UPDATE tenants SET plan = '{plan}', plan_until = '{day(20)}' WHERE id = (SELECT tenant_id FROM memberships WHERE user_id = (SELECT id FROM users WHERE email = 'uroven{run}@x.cz'))")
     got = level()
     ok(got == want, f'{plan}: {got}')
-pl = {p['id']: p['ai'] for p in A.get(B + '/api/plans').json()['plans']}
-ok(pl == {'start': 'Běžná AI', 'profi': 'Přesnější AI', 'tym': 'Přesnější AI'} and 'claude' not in A.get(B + '/api/plans').text, f'veřejný ceník uvádí úrovně, ne modely ({pl})')
+ok('claude' not in A.get(B + '/api/plans').text, 'veřejný ceník neuvádí modely')
 
 print('--- 7. Velký ceník (2 000 položek)')
 V = client(f'{net}.9')

@@ -1957,12 +1957,11 @@ function renderBilling() {
             <h3>${esc(pl.name)}</h3>
             <div><span class="price">${kc(Math.round(total / b.period))}</span> <span class="muted">měsíčně</span></div>
             <span class="muted small">${b.period === 1 ? 'platba každý měsíc' : `${kc(total)} za ${monthsCz(b.period)}`}</span>
-            <ul><li>Neomezeně nabídek</li><li><b>${esc(pl.ai)}</b></li><li>${pl.aiMonth} AI dotazů měsíčně</li><li>${pl.companies === 1 ? '1 firma' : `${pl.companies} firmy`} na nabídkách</li></ul>
+            <ul><li>Neomezeně nabídek</li><li>${pl.aiMonth} AI dotazů měsíčně</li><li>${pl.companies === 1 ? '1 firma' : `${pl.companies} firmy`} na nabídkách</li></ul>
             <button type="button" data-act="orderPlan" data-plan="${pl.id}">${cur.id === pl.id && !cur.expired ? 'Prodloužit' : 'Objednat'} za ${kc(total)}</button>
           </div>`;
         }).join('')}
       </div>
-      <p class="muted small">Přesnější AI používá výkonnější model, který líp domyslí, co k zakázce patří. Máte ji i ve zkušební verzi. Běžná AI umí totéž: číst fotky, hlas i text a skládat položky z vašeho ceníku.</p>
       <p class="muted small">Platí se převodem nebo QR kódem z bankovní aplikace. Tarif zapneme, jakmile platba dorazí na účet. Platbu kartou, Apple Pay a Google Pay připravujeme. Dotazy na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>
     </section>
     ${b.canBuyPacks && !cur.expired ? `<section class="section">
