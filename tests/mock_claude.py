@@ -17,6 +17,12 @@ class H(BaseHTTPRequestHandler):
             time.sleep(DELAY)
         if 'Ceník řemeslníka' in texts:
             data = {'summary': 'Plot', 'lines': [{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': 2, 'reason': 'r'}], 'questions': []}
+            job = texts.split('Popis zakázky od řemeslníka:')[-1].split('Navrhni položky')[0]
+            # „plot1 25“ v popisu → AI použije sadu; „neznama 5“ → zkratka, kterou účet nemá.
+            kits = [{'code': c, 'amount': float(n), 'reason': 'z popisu'} for c, n in re.findall(r'\b(plot1|neznama) (\d+)', job)]
+            if kits:
+                data['kits'] = kits
+                print('kits-in-prompt', 'Sady řemeslníka' in texts, flush=True)
         elif 'DPH 12 %' in texts:
             # Ceník s cenami vč. 12 % DPH: AI ceny jen opíše, převod dělá aplikace.
             data = {'groups': [{'c': 'Sanita', 'k': 'prace', 'rows': [{'n': 'Výměna WC', 'u': 'ks', 'p': 1790}]}], 'vat': 's', 'vat_rate': 12, 'warnings': []}
