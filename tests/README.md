@@ -13,11 +13,13 @@ python3 tests/flows_test.py
 python3 tests/billing_test.py    # limity požadavků (Rate Limiting) a fakturace Krafta v adminu
 python3 tests/support_test.py    # zkušební verze na 14 dní a podpora s tikety
 python3 tests/ai_test.py         # převod cen s DPH při importu ceníku počítá aplikace
+#   tests/mimo_obor.js – dotazy mimo zakázky na skutečném modelu, spouští se ručně v konzoli na dev.krafto.cz (po změně modelu nebo pokynů)
 python3 tests/kits_test.py       # sady položek pod zkratkou: výpočet, izolace účtů, AI, výměna ceníku
 python3 tests/photos_test.py     # fotky z rychlého zadání se uloží k nabídce (potřebuje Playwright s Chromiem)
 python3 tests/account_test.py    # správa účtů, prodloužení zkušební verze, export a smazání účtu
 python3 tests/income_test.py     # faktury, platby a podklady pro účetní
 python3 tests/ownmail_test.py    # odeslání nabídky z vlastní pošty (potřebuje Playwright)
+python3 tests/landing_test.py    # ukázka podle oboru na úvodní stránce (potřebuje Playwright)
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:

@@ -122,15 +122,16 @@ export async function grant(env, id, b) {
   return { ok: true, trial_until: days ? addDays(from, days) : t.trial_until };
 }
 
-// Komu se ozvat: končí předplatné, končí zkušební verze, zaregistroval se a nic nevytvořil.
+// Komu se ozvat: končí předplatné, končí zkušební verze, zaregistroval se a nic nevytvořil, testeři.
 // Koho správce označí jako vyřízeného, ten se na 14 dní schová.
 export async function outreach(env) {
   const day = today(), t0 = now();
-  const all = (await allAccounts(env)).filter((t) => ['paying', 'trial', 'ended'].includes(t.group) && !isAdminEmail(env, t.email)
+  const all = (await allAccounts(env)).filter((t) => ['paying', 'trial', 'ended', 'tester'].includes(t.group) && !isAdminEmail(env, t.email)
     && !(t.contacted_at && t.contacted_at > t0 - 14 * 86400000));
   const pick = [];
   for (const t of all) {
-    if (PAID.includes(t.plan) && t.plan_until) {
+    if (t.group === 'tester') pick.push({ ...t, why: 'tester' });
+    else if (PAID.includes(t.plan) && t.plan_until) {
       if (t.plan_until <= addDays(day, 14) && t.plan_until >= addDays(day, -30)) pick.push({ ...t, why: 'plan' });
     } else if (t.effective === 'free' && t.trial_until && t.trial_until <= addDays(day, 3)) {
       if (t.trial_until >= addDays(day, -14)) pick.push({ ...t, why: 'trial' });
@@ -141,7 +142,7 @@ export async function outreach(env) {
     "SELECT tenant_id, MAX(phone) AS phone FROM companies WHERE phone <> '' AND tenant_id IN (SELECT value FROM json_each(?1)) GROUP BY tenant_id"
   ).bind(JSON.stringify(rows.map((r) => r.id))).all() : { results: [] };
   const tel = new Map(phones.map((p) => [p.tenant_id, p.phone]));
-  const order = ['plan', 'trial', 'idle'];
+  const order = ['plan', 'trial', 'idle', 'tester'];
   return rows
     .map((t) => ({ id: t.id, name: t.name, person: t.person, email: t.email, phone: tel.get(t.id) || '', why: t.why, ends: t.ends, created: t.created, last_login: t.last_login, quotes: t.quotes, items: t.items, ai_month: t.ai_month }))
     .sort((a, b) => order.indexOf(a.why) - order.indexOf(b.why) || (a.ends || '').localeCompare(b.ends || ''));

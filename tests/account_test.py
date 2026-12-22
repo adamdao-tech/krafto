@@ -79,6 +79,10 @@ ADM.post(B + f'/api/admin/tenants/{C_ID}/contacted', json={})
 ok(C_ID not in who(), 'vyřízený se schová')
 sql(f"UPDATE tenants SET contacted_at = {ms(-15)} WHERE id = '{C_ID}'")
 ok(who().get(C_ID) == 'trial', 'po 14 dnech se zase ukáže')
+was = sql(f"SELECT plan FROM tenants WHERE id = '{C_ID}'")[0]['plan']
+sql(f"UPDATE tenants SET plan = 'tester' WHERE id = '{C_ID}'")
+ok(who().get(C_ID) == 'tester', 'testeři jsou v přehledu')
+sql(f"UPDATE tenants SET plan = '{was}' WHERE id = '{C_ID}'")
 
 print('--- 5. Ceník se nestahuje znovu, když se nezměnil')
 items = lambda c, v='': c.get(B + '/api/items', params={'v': v}).json()

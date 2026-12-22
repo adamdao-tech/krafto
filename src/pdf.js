@@ -5,7 +5,7 @@ import fontkit from '@pdf-lib/fontkit';
 import regularTtf from './fonts/Archivo-Regular.ttf';
 import boldTtf from './fonts/Archivo-Bold.ttf';
 import qrcode from 'qrcode-generator';
-import { ibanOf, vsOf, depositOf, spayd, discountOf } from './docs.js';
+import { ibanOf, vsOf, depositOf, dueOf, spayd, discountOf } from './docs.js';
 
 const A4 = [595.28, 841.89];
 const M = 48;                      // okraje
@@ -58,7 +58,7 @@ function wrap(text, font, size, width) {
 const PANEL = rgb(0.953, 0.957, 0.945);
 
 /**
- * PDF dokumentu: cenová nabídka (s QR platbou zálohy) nebo faktura (s QR platbou celé částky).
+ * PDF dokumentu: cenová nabídka (s QR platbou zálohy) nebo faktura (s QR platbou částky, která zbývá po odečtení zálohy).
  * @param {'quote'|'invoice'} kind
  * @param {object} q nabídka (řádek quotes + lines; payment_terms/extra_work už doplněné z Nastavení)
  * @param {object|null} c firma dodavatele
@@ -172,7 +172,8 @@ export async function docPdf(kind, q, c) {
 
   // ---------- QR platba a součty ----------
   const dep = isInv ? null : depositOf(q.payment_terms, q.total);
-  const payAmount = isInv ? q.total : dep ? dep.amount : 0;
+  const due = dueOf(q.total, isInv ? q.prepaid : 0);
+  const payAmount = isInv ? due.left : dep ? dep.amount : 0;
   const qrText = iban ? spayd(iban, payAmount, vs, isInv ? `FAKTURA ${number}` : `ZALOHA NABIDKA ${number}`) : '';
   const blockH = qrText ? 128 : 70;
   ensure(blockH + 10);
@@ -207,6 +208,7 @@ export async function docPdf(kind, q, c) {
   const sumRows = [
     ...(disc > 0 ? [['Součet položek', kc(q.subtotal)], ...discountOf(q.lines, q.discount_kinds, q.discount_pct).rows.map((r) => [clean(r.label.replace(/[\d.]+ %$/, `${nf.format(r.pct)} %`)), `−${kc(r.amount)}`])] : []),
     ...(vatPayer ? [['Základ daně', kc((Number(q.subtotal) || 0) - disc)], [`DPH ${clean(nf.format(q.vat_rate))} %`, kc(q.vat)]] : []),
+    ...(due.paid > 0 ? [['Celkem', kc(q.total)], ['Už zaplaceno', `−${kc(due.paid)}`]] : []),
   ];
   if (sumRows.length) {
     for (const [k, v] of sumRows) {
@@ -216,7 +218,7 @@ export async function docPdf(kind, q, c) {
     }
   }
   const bigLabel = isInv ? 'K úhradě: ' : 'Cena celkem: ';
-  const bigVal = kc(q.total);
+  const bigVal = kc(due.left);
   text(bigVal, right, ty - 4, { font: bold, size: 16, align: 'right' });
   text(bigLabel, right - bold.widthOfTextAtSize(bigVal, 16) - reg.widthOfTextAtSize(bigLabel, 13), ty - 4, { size: 13 });
   ty -= 24;
