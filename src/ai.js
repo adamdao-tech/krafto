@@ -61,16 +61,28 @@ function apiUrl(env) {
   return API_URL;
 }
 
+// Bez limitu by požadavek čekal, dokud API neodpoví, a řemeslník by koukal na nekonečné kolečko.
+// Import 4 stran PDF levnějším modelem trvá i přes minutu, proto výchozí limit 3 minuty (AI_TIMEOUT_MS).
 async function postClaude(env, body) {
-  const res = await fetch(apiUrl(env), {
-    method: 'POST',
-    headers: {
-      'x-api-key': env.ANTHROPIC_API_KEY,
-      'anthropic-version': '2023-06-01',
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(apiUrl(env), {
+      method: 'POST',
+      signal: AbortSignal.timeout(Number(env.AI_TIMEOUT_MS) || 180000),
+      headers: {
+        'x-api-key': env.ANTHROPIC_API_KEY,
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      console.error('Claude API timeout');
+      throw new HttpError(504, 'AI neodpověděla včas. Zkuste to prosím znovu.');
+    }
+    throw e;
+  }
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
     let msg = '';
@@ -165,7 +177,7 @@ const PRICELIST_TOOL = {
                 properties: {
                   n: { type: 'string', description: 'Samostatně srozumitelný název: nejdřív druh zboží nebo práce (např. „Branka jednokřídlá“, „Vzpěra“, „Napínací drát“), pak rozlišující parametry (rozměr, barva, varianta).' },
                   u: { type: 'string', description: 'Jednotka: ks, m, bm, m², m³, kg, hod, den, bal…' },
-                  p: { type: 'number', description: 'Cena za jednotku BEZ DPH v Kč.' },
+                  p: { type: 'number', description: 'Cena za jednotku v Kč přesně tak, jak je v ceníku (bez přepočtu DPH).' },
                 },
                 required: ['n', 'u', 'p'],
               },
@@ -174,9 +186,11 @@ const PRICELIST_TOOL = {
           required: ['c', 'k', 'rows'],
         },
       },
+      vat: { type: 'string', enum: ['s', 'bez', 'neuvedeno'], description: 'Uvádí ceník ceny s DPH (s), bez DPH (bez), nebo to neuvádí (neuvedeno)?' },
+      vat_rate: { type: 'number', description: 'Sazba DPH v %, kterou ceník u cen s DPH uvádí (např. 21 nebo 12). Když ji neuvádí, 0.' },
       warnings: { type: 'array', items: { type: 'string' }, description: 'Nejasnosti, které má uživatel zkontrolovat.' },
     },
-    required: ['groups', 'warnings'],
+    required: ['groups', 'vat', 'vat_rate', 'warnings'],
   },
 };
 
@@ -186,7 +200,8 @@ export async function extractPricelist(env, { blocks, text, vatRate, tenantId, p
   if (text) content.push({ type: 'text', text: `Obsah ceníku:\n${text}` });
   content.push({
     type: 'text',
-    text: `Vytáhni z ceníku všechny položky s cenou. Ceny uváděj bez DPH (sazba DPH ${vatRate} %); když ceník uvádí ceny s DPH, přepočti je. ` +
+    text: 'Vytáhni z ceníku všechny položky s cenou. Ceny opiš přesně tak, jak jsou v ceníku, a nic nepřepočítávej (DPH přepočítá aplikace). ' +
+      'Do vat uveď, jestli ceník uvádí ceny s DPH, bez DPH, nebo to neuvádí, a do vat_rate sazbu DPH, kterou u cen s DPH uvádí (jinak 0). ' +
       'U tabulek s více rozměry nebo variantami vytvoř položku pro každou kombinaci s cenou a parametry dej do názvu stručně. ' +
       'Každý název musí dávat smysl sám o sobě, bez okolní tabulky: vždy začni druhem zboží nebo práce, i když je v ceníku jen v nadpisu tabulky, ' +
       'v záhlaví sloupce nebo u obrázku (např. ne „rozměr 1500x1000 mm“, ale „Branka jednokřídlá 1500×1000 mm“; ne „Výška 200 cm, RAL 6005“, ale „Vzpěra 200 cm, RAL 6005“). ' +
@@ -213,7 +228,21 @@ export async function extractPricelist(env, { blocks, text, vatRate, tenantId, p
   }
   const warnings = Array.isArray(out.warnings) ? out.warnings : [];
   if (skipped.length) warnings.push(`Bez ceny vynecháno ${skipped.length} ${skipped.length === 1 ? 'položka' : 'položek'}: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? '…' : ''}`);
-  return { items, warnings };
+  const vat = { mode: ['s', 'bez'].includes(out.vat) ? out.vat : 'neuvedeno', rate: Number(out.vat_rate) > 0 && Number(out.vat_rate) < 100 ? Number(out.vat_rate) : 0 };
+  return { items, warnings, vat };
+}
+
+// Převod cen s DPH na ceny bez DPH počítá kód, ne AI (AI se u dělení občas spletla o haléře až koruny).
+// parts = výsledky jednotlivých částí ceníku { items, warnings, vat }; vatRate = sazba z nastavení účtu.
+export function applyVat(parts, vatRate) {
+  const withVat = parts.filter((p) => p.vat && p.vat.mode === 's');
+  const warnings = [];
+  if (!withVat.length) return warnings;
+  const rate = (withVat.find((p) => p.vat.rate > 0) || {}).vat?.rate || Number(vatRate) || 21;
+  for (const p of parts) for (const it of p.items) it.price = Math.round((Number(it.price) / (1 + rate / 100)) * 100) / 100;
+  warnings.push(`Ceník uvádí ceny s DPH ${rate} %, převedli jsme je na ceny bez DPH.`);
+  if (parts.some((p) => p.vat && p.vat.mode === 'bez')) warnings.push('Některé části ceníku uvádějí ceny bez DPH a jiné s DPH. Zkontrolujte prosím ceny.');
+  return warnings;
 }
 
 // ---------- Fotka / hlas / text → položky nabídky ----------
