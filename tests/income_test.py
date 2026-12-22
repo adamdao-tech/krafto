@@ -1,5 +1,5 @@
 """Faktury a platby řemeslníka: záloha a doplatek, stavy, izolace účtů a balíček pro účetní."""
-import csv, datetime, io, sys, time, zipfile
+import csv, datetime, io, subprocess, sys, time, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from helpers import B, FAILS, client, ok, sql
 
@@ -57,6 +57,36 @@ invoice(A, q3, invoice_issued=day(-40), invoice_due=day(-10))
 ok(state(q3) == 'late' and over()['totals']['late'] == 2000, 'faktura po splatnosti')
 invoice(A, quote(A, F2, 100), invoice_due=day(0))
 ok(over()['totals']['late'] == 2000, 'v den splatnosti ještě po splatnosti není')
+
+print('--- 1b. Záloha na faktuře')
+
+
+def doc(c, i, kind='invoice'):
+    f = f'/tmp/doklad-{i}.pdf'
+    open(f, 'wb').write(c.get(B + f'/api/quotes/{i}/pdf?doc={kind}').content)
+    return ' '.join(subprocess.run(['pdftotext', '-layout', f, '-'], capture_output=True, text=True).stdout.replace('\u00a0', ' ').replace('\u202f', ' ').split())
+
+
+dq = quote(A, F1, 1000)
+inv_dep = lambda i, c=A, **d: c.post(B + f'/api/quotes/{i}/invoice', json={'deposit': {'amount': '847', 'paid_on': day(-3), 'method': 'prevod', **d}})
+for d, why in (({'amount': '-5'}, 'záporná'), ({'amount': '1300'}, 'vyšší než cena'), ({'method': 'krypto'}, 'neznámý způsob'), ({'paid_on': day(1)}, 'v budoucnu'), ({'paid_on': ''}, 'bez data')):
+    ok(inv_dep(dq, **d).status_code == 400, f'záloha {why} neprojde')
+ok(state(dq) is None, 'odmítnutá záloha fakturu nevystaví')
+ok(inv_dep(dq, X).status_code == 404, 'cizí účet fakturu nevystaví')
+r = inv_dep(dq)
+ok(r.status_code == 200 and [p['amount'] for p in r.json()['payments']] == [847], 'záloha se zapíše spolu s fakturou')
+t = doc(A, dq)
+ok('Celkem: 1 210 Kč' in t and '847 Kč' in t and 'K úhradě: 363 Kč' in t, f'faktura chce jen doplatek ({t[-160:]})')
+ok('Základ daně: 1 000 Kč' in t and '210 Kč' in t, 'základ daně a DPH zůstávají z celé zakázky')
+pay(A, dq, 363)
+ok('K úhradě: 0 Kč' in doc(A, dq) and 'QR platba' not in doc(A, dq), 'platba v den vystavení fakturu doplatí a QR zmizí')
+dl = quote(A, F1, 1000)
+invoice(A, dl, invoice_issued=day(-5))
+pay(A, dl, 500, on=day(-2))
+ok('K úhradě: 1 210 Kč' in doc(A, dl) and 'Už zaplaceno' not in doc(A, dl), 'pozdější platba vystavený doklad nemění')
+ok('K úhradě' not in doc(A, dl, 'quote'), 'nabídky se to netýká')
+for i in (dq, dl):
+    sql(f"DELETE FROM quotes WHERE id = '{i}'")  # ať nemění součty v dalších částech
 
 print('--- 2. Cizí účet')
 ok(pay(X, q3, 10).status_code == 404 and X.delete(B + f'/api/payments/{pid}').status_code == 404 and over(X)['invoices'] == [], 'cizí platby nejde číst, zapsat ani smazat')
@@ -136,8 +166,9 @@ ok(ADM.delete(B + f'{P_}/{pe}').status_code == 200 and ADM.get(B + P_).json()['c
 
 print('--- 6. Smazání')
 ok(A.delete(B + f'/api/payments/{pid}').status_code == 200 and state(q2) == 'open', 'po smazání platby je faktura zase nezaplacená')
-A.delete(B + f'/api/quotes/{q1}')
-ok(sql(f"SELECT COUNT(*) AS n FROM payments WHERE quote_id = '{q1}'")[0]['n'] == 0, 's nabídkou zmizí i její platby')
+ok(A.delete(B + f'/api/quotes/{q1}').status_code == 409 and state(q1) == 'paid', 'nabídku s vystavenou fakturou nejde smazat')
+q9 = quote(A, F2, 10)
+ok(X.delete(B + f'/api/quotes/{q9}').status_code == 404 and A.delete(B + f'/api/quotes/{q9}').status_code == 200, 'nabídku bez faktury smaže jen vlastník')
 pay(A, q2, 100)
 ok(A.post(B + '/api/account/delete', json={'password': PW}).status_code == 200 and sql('SELECT COUNT(*) AS n FROM payments')[0]['n'] == 0, 'se smazáním účtu zmizí i platby')
 ok(sql('SELECT COUNT(*) AS n FROM expenses')[0]['n'] == 0, 'a výdaje')
