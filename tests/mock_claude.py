@@ -4,6 +4,7 @@ import json, os, re, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DELAY = float(os.environ.get('MOCK_DELAY', '0'))
+SEEN = {}
 
 
 class H(BaseHTTPRequestHandler):
@@ -30,9 +31,31 @@ class H(BaseHTTPRequestHandler):
             data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': 'Panel', 'u': 'ks', 'p': 121}, {'n': 'Brána', 'u': 'ks', 'p': 21790}]}], 'vat': 's', 'vat_rate': 0, 'warnings': []}
         else:
             data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': f'Panel {rng[0]}-{rng[1]}', 'u': 'ks', 'p': 100}]}], 'warnings': []}
-        out = {'content': [{'type': 'text', 'text': json.dumps(data)}], 'stop_reason': 'end_turn',
+        # Stejná pravidla jako skutečné API u modelů 5.6: zakázaná nastavení vrací 400.
+        bad = [k for k in ('temperature', 'top_p', 'top_k', 'tools', 'tool_choice', 'output_format') if k in body]
+        if body.get('thinking', {}).get('type', 'adaptive') != 'adaptive':
+            bad.append('thinking')
+        if body['messages'][-1]['role'] != 'user':
+            bad.append('prefill')
+        if body.get('output_config', {}).get('effort') not in ('low', 'medium', 'high', 'xhigh', 'max'):
+            bad.append('effort')
+        content, stop, status = [{'type': 'thinking', 'thinking': '', 'signature': 'x'}, {'type': 'text', 'text': json.dumps(data)}], 'end_turn', 200
+        # Zkouška selhání: „selze-schema-1“ poprvé, „-2“ pokaždé; „selze-limit“ a „selze-odmitnuti“.
+        m = re.search(r'selze-(schema-1|schema-2|limit|odmitnuti)-(\w+)', texts)
+        if m:
+            n = SEEN[m.group(0)] = SEEN.get(m.group(0), 0) + 1
+            if m.group(1) == 'schema-2' or (m.group(1) == 'schema-1' and n == 1):
+                content, stop = [{'type': 'text', 'text': '{"summary": "use'}], 'schema_enforcement_failed'
+            elif m.group(1) == 'limit':
+                content, stop = [{'type': 'text', 'text': '{"summary": "use'}], 'max_tokens'
+            elif m.group(1) == 'odmitnuti':
+                content, stop = [], 'refusal'
+        if bad:
+            print('BAD REQUEST', bad, flush=True)
+            status = 400
+        out = {'error': {'message': f'not supported: {bad}'}} if bad else {'content': content, 'stop_reason': stop,
                'usage': {'input_tokens': 3000, 'output_tokens': 400}}
-        self.send_response(200)
+        self.send_response(status)
         self.send_header('content-type', 'application/json')
         self.end_headers()
         self.wfile.write(json.dumps(out).encode())

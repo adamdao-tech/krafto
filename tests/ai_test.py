@@ -33,6 +33,19 @@ prices = [i['price'] for i in r.get('items', [])]
 ok(st == 200 and prices == [1598.21], f"1 790 / 1,12 = 1 598,21 ({prices})")
 ok(any('12 %' in w for w in r.get('warnings', [])), 'upozornění uvádí 12 %')
 
+print('--- 4. Volání modelů řady 5.6')
+post = lambda t, **k: A.post(B + '/api/ai/intake', json={'text': t, 'images': [], **k})
+used = lambda: A.get(B + '/api/me').json()['plan']['usage']['aiTotal']
+r = post('plot 20 m')
+ok(r.status_code == 200 and len(r.json()['lines']) == 1, 'dotaz bez zakázaných nastavení projde, blok s přemýšlením nevadí')
+ok('ai' not in post('plot 20 m', ai={'model': 'claude-opus-5-6', 'effort': 'max'}).json(), 'mimo dev nejde model zvolit v požadavku ani vidět spotřebu')
+ok(post(f'selze-schema-1-{run}').status_code == 200, 'odpověď mimo schéma se jednou zopakuje')
+n = used()
+for t, why in (('schema-2', 'opakovaně mimo schéma'), ('limit', 'useknutá odpověď'), ('odmitnuti', 'odmítnutí')):
+    r = post(f'selze-{t}-{run}')
+    ok(r.status_code == 502 and r.json().get('error'), f"{why}: {r.json().get('error')}")
+ok(used() == n, 'nepovedené dotazy se nezapočítají')
+
 if FAILS:
     print(f'\n{len(FAILS)} TESTŮ SELHALO'); sys.exit(1)
 print('\nVŠECHNY TESTY AI PROŠLY')

@@ -10,7 +10,7 @@ import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
   checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, newShareToken,
 } from './auth.js';
-import { extractPricelist, applyVat, proposeLines, transcribe, fileBlock } from './ai.js';
+import { AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf } from './docs.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
@@ -1051,8 +1051,14 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   // do 5 minut a posílá se celý stejný ceník. Jinak cache nepoužijeme.
   const last = await env.DB.prepare('SELECT last_intake_at FROM tenants WHERE id = ?1').bind(session.tenantId).first();
   const useCache = catalog.length === all.length && catalog.length >= 60 && !!last && last.last_intake_at > now() - 5 * 60000;
+  // Jen na dev.krafto.cz: jeden dotaz jde poslat jiným modelem nebo s jiným úsilím a vrátí se spotřeba (porovnání modelů).
+  const dev = env.ENVIRONMENT === 'dev';
+  const pick = dev && b.ai && typeof b.ai === 'object' ? b.ai : {};
+  const calls = [];
   const out = await withAi(env, { id: session.tenantId, plan, aiLimit },
-    () => proposeLines(env, { text, images, catalog, kits, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache }));
+    () => proposeLines(env, { text, images, catalog, kits, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache,
+      model: AI_MODELS.includes(pick.model) ? pick.model : undefined, effort: AI_EFFORTS.includes(pick.effort) ? pick.effort : undefined,
+      onUsage: dev ? (u) => calls.push(u) : undefined }));
   await env.DB.prepare('UPDATE tenants SET last_intake_at = ?2 WHERE id = ?1').bind(session.tenantId, now()).run();
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
@@ -1086,7 +1092,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     warnings.push(...r.warnings);
   }
   lines.unshift(...kitLines);
-  return json({ summary: str(out.summary, 500), lines, warnings, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
+  return json({ ...(dev ? { ai: calls } : {}), summary: str(out.summary, 500), lines, warnings, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
 });
 
 route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
