@@ -109,7 +109,7 @@ async function postClaude(env, body) {
 // proto se nic z toho neposílá. Hloubku přemýšlení řídí jen effort.
 // max_tokens je společný strop pro přemýšlení i odpověď; platí se jen skutečně použité tokeny, proto je s rezervou.
 async function callClaudeOnce(env, { model: m, effort, system, content, schema, maxTokens = 24000, tenantId, onUsage }) {
-  const model = m || env.CLAUDE_MODEL || 'claude-opus-5-6';
+  const model = m || env.CLAUDE_MODEL || 'claude-sonnet-5-6';
   if (!env.ANTHROPIC_API_KEY) throw new HttpError(503, 'AI zatím není zapnutá: na serveru chybí ANTHROPIC_API_KEY.');
   const data = await postClaude(env, {
     model, max_tokens: maxTokens, system, messages: [{ role: 'user', content }],
