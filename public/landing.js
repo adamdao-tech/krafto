@@ -17,13 +17,13 @@ function setPeriod(m) {
   period = m;
   document.querySelectorAll('.period button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.period === String(m))));
   if (!PLANS) return; // ceny ještě nedorazily, doplní se po načtení
-  document.querySelectorAll('.price-row td[data-plan]').forEach((td) => {
-    const plan = PLANS.plans.find((p) => p.id === td.dataset.plan);
+  document.querySelectorAll('.plan[data-plan]').forEach((card) => {
+    const plan = PLANS.plans.find((p) => p.id === card.dataset.plan);
     const total = plan && plan.prices[m];
     if (!total) return;
-    td.querySelector('.price').textContent = fmt(Math.round(total / m));
-    td.querySelector('.per').textContent = 'měsíčně';
-    td.querySelector('.total').textContent = m === 1 ? '' : `${fmt(total)} ${PERIOD_TEXT[m]}`;
+    card.querySelector('.price').textContent = fmt(Math.round(total / m));
+    card.querySelector('.per').textContent = 'měsíčně';
+    card.querySelector('.total').textContent = m === 1 ? '' : `${fmt(total)} ${PERIOD_TEXT[m]}`;
   });
 }
 
@@ -33,8 +33,8 @@ function fillPlans(data) {
   data.plans.forEach((p) => {
     set(`[data-plan-ai="${p.id}"]`, `${p.aiMonth} měsíčně`);
     set(`[data-plan-companies="${p.id}"]`, String(p.companies));
-    set(`[data-plan-packs="${p.id}"]`, p.packs && packs ? packs : '–');
   });
+  if (packs) set('[data-packs]', packs);
   const t = data.trial;
   set('[data-trial="days"]', plural(t.days, 'den', 'dny', 'dní'));
   set('[data-trial="quotes"]', plural(t.quotes, 'nabídka', 'nabídky', 'nabídek'));

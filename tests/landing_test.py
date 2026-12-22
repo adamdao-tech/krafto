@@ -1,4 +1,4 @@
-"""Úvodní stránka: ukázka nabídky podle oboru (public/demo.js). Potřebuje Playwright."""
+"""Úvodní stránka: ukázka nabídky podle oboru (public/demo.js) a ceník. Potřebuje Playwright."""
 import re, sys
 from helpers import B, FAILS, ok
 from playwright.sync_api import sync_playwright
@@ -35,6 +35,17 @@ with sync_playwright() as p:
         ok(num(pg.locator('#demoRows b').first.inner_text()) == round(q * 1000.5), f'{w} px: přepsaná cena se počítá')
         pg.fill('#demoRows input >> nth=0', '<b>x')
         ok(num(pg.locator('#demoRows b').first.inner_text()) == 0, f'{w} px: nesmysl se bere jako 0')
+        pg.wait_for_timeout(300)
+        shown = lambda: {c.get_attribute('data-plan'): num(c.locator('.price').inner_text()) for c in pg.locator('.plan').all()}
+        ok(shown() == {'start': 249, 'profi': 449, 'tym': 849}, f'{w} px: měsíční ceny')
+        pg.click('.period [data-period="12"]')
+        ok(shown() == {'start': 199, 'profi': 358, 'tym': 679} and '4 290' in pg.inner_text('[data-plan=profi] .total').replace('\u00a0', ' '), f'{w} px: roční ceny')
+        ok(not pg.evaluate('document.documentElement.scrollWidth > innerWidth'), f'{w} px: ceník nepřetéká')
+        if w == 1280:
+            pg.set_viewport_size({'width': 1366, 'height': 650})
+            pg.evaluate("document.querySelector('#cenik').scrollIntoView()")
+            pg.wait_for_timeout(200)
+            ok(pg.evaluate("[...document.querySelectorAll('.plan .btn')].every((b) => b.getBoundingClientRect().bottom <= innerHeight)"), 'na notebooku 1366 × 650 jsou vidět celé karty i s tlačítky')
         ok(not errs and not api, f'{w} px: bez chyb a bez volání API ({errs} {api})')
         if len(sys.argv) > 1:
             pg.reload(); pg.locator('#demoTrades button').nth(8 if w == 768 else 0).click()
