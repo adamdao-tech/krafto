@@ -18,6 +18,7 @@ python3 tests/photos_test.py     # fotky z rychlého zadání se uloží k nabí
 python3 tests/account_test.py    # správa účtů, prodloužení zkušební verze, export a smazání účtu
 python3 tests/income_test.py     # faktury, platby a podklady pro účetní
 python3 tests/ownmail_test.py    # odeslání nabídky z vlastní pošty (potřebuje Playwright)
+python3 tests/landing_test.py    # ukázka podle oboru na úvodní stránce (potřebuje Playwright)
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:

@@ -198,3 +198,43 @@
 .notice .kind { font-size: 13px; font-weight: 700; color: var(--muted); }
 .notice .body { margin-top: 6px; }
 .notices li.muted { padding: 4px 0; }
+
+/* ---------- Ukázka podle oboru (demo.js) ---------- */
+.demo h2 { margin-bottom: 8px; }
+.demo-lead { margin: 0 0 22px; font-size: 18px; color: var(--muted); }
+.demo-trades { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.demo-trades button { min-height: 44px; padding: 0 14px; border-color: var(--line-strong); font-weight: 600; }
+.demo-trades button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.demo-box { display: grid; grid-template-columns: 1.1fr 1fr; border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; }
+.demo-box > * { min-width: 0; }
+.demo-plan { display: flex; flex-direction: column; padding: 20px; color: #EEF0EC; background: #252d31 radial-gradient(rgb(255 255 255 / .12) 1px, transparent 1.2px) 0 0 / 18px 18px; }
+.demo-plan p { margin: 0; }
+.demo-plan svg { display: block; flex: 1; width: 100%; height: auto; }
+.demo-say { font-size: clamp(18px, 2vw, 21px); font-weight: 600; line-height: 1.35; min-height: 5.1em; }
+.demo-say small { display: block; margin-bottom: 4px; font-size: 15px; font-weight: 400; color: #c5cdd0; }
+.demo-size { flex-direction: row; justify-content: space-between; align-items: baseline; font-size: 16px; font-weight: 600; color: inherit; }
+.demo-size output { font-size: 22px; font-weight: 800; }
+.demo-plan input[type="range"] { width: 100%; height: 44px; margin: 0; padding: 0; border: 0; background: none; accent-color: #8FC1D6; }
+.demo-ask { min-height: 4.4em; padding-top: 12px; border-top: 1px solid #465157; color: #c5cdd0; }
+.demo-ask b { color: #fff; }
+.demo-sheet { display: flex; flex-direction: column; padding: 22px; background: var(--surface); }
+.demo-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 84px 92px; gap: 8px; align-items: center; min-height: 52px; border-bottom: 1px solid var(--line); font-size: 15px; }
+.demo-row > :nth-child(n+2) { text-align: right; }
+.demo-row > span:nth-child(2) { color: var(--muted); }
+.demo-row b { font-variant-numeric: tabular-nums; }
+.demo-row input { width: 100%; min-height: 42px; height: 42px; padding: 0 8px; font-size: 16px; }
+.demo-head { min-height: 0; padding-bottom: 6px; font-size: 14px; color: var(--muted); }
+.demo-sum { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 16px; margin: auto -22px 0; padding: 14px 22px; font-weight: 600; background: var(--signal); color: var(--signal-ink); }
+.demo-sum output { font-size: clamp(30px, 4vw, 42px); font-weight: 850; font-variation-settings: "wdth" 110; line-height: 1; font-variant-numeric: tabular-nums; }
+.demo-sheet > p { margin: 0; padding-top: 12px; }
+#demoRows { margin-bottom: 18px; }
+@media (max-width: 860px) {
+  .demo-box { grid-template-columns: 1fr; }
+  .demo-plan, .demo-sheet { padding: 16px; }
+  .demo-sum { margin-inline: -16px; padding-inline: 16px; }
+}
+@media (max-width: 520px) {
+  .demo-trades { flex-wrap: nowrap; overflow-x: auto; margin-inline: -16px; padding: 0 16px 6px; }
+  .demo-trades button { flex: none; }
+  .demo-row { grid-template-columns: minmax(0, 1fr) 62px 70px 78px; gap: 6px; font-size: 14px; }
+}

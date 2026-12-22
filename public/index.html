@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="/landing.css">
   <script src="/theme.js"></script>
   <script src="/landing.js" defer></script>
+  <script src="/demo.js" defer></script>
 </head>
 <body class="site">
 
@@ -36,6 +37,7 @@
     <img class="logo-on-dark" src="/img/logo-light.svg" alt="Krafto" width="122" height="32">
   </a>
   <nav class="site-nav" aria-label="Obsah stránky">
+    <a href="#ukazka">Ukázka</a>
     <a href="#jak-to-funguje">Jak to funguje</a>
     <a href="#proc">Proč Krafto</a>
     <a href="#cenik">Ceník</a>
@@ -56,7 +58,7 @@
       <p class="lead">Vyfoťte místo, nadiktujte rozměry a Krafto z toho sestaví cenovou nabídku podle vašeho ceníku. S vašimi cenami a přirážkami, připravenou k tisku nebo do PDF.</p>
       <div class="row">
         <a class="btn primary big" href="/app#/registrace">Vyzkoušet zdarma</a>
-        <a class="btn big" href="#jak-to-funguje">Jak to funguje</a>
+        <a class="btn big" href="#ukazka">Zkusit na svém oboru</a>
       </div>
       <p class="muted small"><span data-trial="days">14 dní</span> zdarma: <span data-trial="quotes">3 nabídky</span> a <span data-trial="ai">15 dotazů</span> na AI. Bez platební karty.</p>
     </div>
@@ -67,6 +69,28 @@
   </section>
 
   <div class="measure" aria-hidden="true"><span>0</span><span>10</span><span>20</span><span>30</span><span>40</span><span>50</span><span>60</span><span>70</span><span>80</span><span>90</span></div>
+
+  <section class="demo" id="ukazka" hidden>
+    <h2>Zkuste si to na svém oboru</h2>
+    <p class="demo-lead">Vyberte obor a posuňte rozměr. Množství i cena se hned přepočítají.</p>
+    <div class="demo-trades" id="demoTrades" role="group" aria-label="Obor"></div>
+    <div class="demo-box">
+      <div class="demo-plan">
+        <p class="demo-say"><small>Takhle to nadiktujete</small><span id="demoSay"></span></p>
+        <svg id="demoPlan" viewBox="0 0 640 290" role="img" aria-label="Náčrt zakázky"></svg>
+        <label class="demo-size" for="demoSize"><span id="demoLabel"></span><output id="demoValue"></output></label>
+        <input type="range" id="demoSize">
+        <p class="demo-ask"><b>Krafto by se doptalo:</b> <span id="demoAsk"></span></p>
+      </div>
+      <div class="demo-sheet">
+        <h3 id="demoTitle"></h3>
+        <div class="demo-row demo-head"><span>Položka</span><span>Množství</span><span>Vaše cena</span><span>Celkem</span></div>
+        <div id="demoRows"></div>
+        <div class="demo-sum"><span>Celkem bez DPH</span><output id="demoSum" aria-live="polite"></output></div>
+        <p class="muted small">Ceny i spotřeba jsou jen příklad, ceny si můžete přepsat. V aplikaci se berou z vašeho ceníku.</p>
+      </div>
+    </div>
+  </section>
 
   <section class="steps" id="jak-to-funguje">
     <h2>Jak to funguje</h2>
