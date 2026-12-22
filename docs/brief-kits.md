@@ -41,7 +41,7 @@ Tradespeople keep pricing the same combinations again and again: "a panel fence 
 
 ### Data model
 
-New migration `migrations/0018_kits.sql` (check the next free number first; never edit old migrations):
+New migration `migrations/0019_kits.sql` (0018 is the default markup change; check the next free number first and never edit old migrations):
 
 ```sql
 CREATE TABLE kits (
@@ -162,7 +162,7 @@ A pull request into `dev` with a short description, screenshots of the Položky 
 
 ## Reviewer checklist
 
-- [ ] PR base is `dev`, migration is new (0018 or next free), no old migration edited.
+- [ ] PR base is `dev`, migration is new (0019 or next free), no old migration edited.
 - [ ] Ceník has the three panels with their own URLs; items are grouped by category, the page stays fast with 1 200 items and editing rows works as before.
 - [ ] Every kit query has `tenant_id = ?` from the session; `item_id` validated against the same tenant.
 - [ ] Quantities are computed only in `src/kits.js`; the AI returns only codes and amounts.
