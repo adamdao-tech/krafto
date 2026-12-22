@@ -1,4 +1,4 @@
-# Brief: item kits under a shortcut (sady položek)
+# Brief: price list in panels and item kits under a shortcut (sady položek)
 
 For an agent working in the `adamdao-tech/krafto` repository. Read `CLAUDE.md` first (it is in Czech; the key rules are repeated at the end of this brief).
 
@@ -8,7 +8,30 @@ For an agent working in the `adamdao-tech/krafto` repository. Read `CLAUDE.md` f
 2. Submit the work as a pull request into **`dev`** (base: `dev`, not `main`).
 3. Never push directly to `main` or `dev`.
 
-## What we are building and why
+## Two parts
+
+1. **Part A – price list in panels.** Today the price list page (`#/cenik`, `viewItems` in `public/app.js`) shows everything on one long page: import, uploaded price lists, the new item form and a table that renders every row at once. With 1 000+ items it is hard to find anything and slow to render. Split it into panels and show items by category.
+2. **Part B – kits.** A new panel **Sady** on the same page.
+
+Do Part A first (its own commit), then Part B.
+
+## Part A: price list in panels
+
+- At the top of the Ceník page, a tab row (same style as the existing `kind-tabs`): **Položky** | **Sady** | **Nahrané ceníky**. Each tab has its own URL so it survives reload and the back button: `#/cenik` (Položky), `#/cenik/sady`, `#/cenik/nahrane` (the router already splits `#/view/id/sub`). Only the active panel is rendered.
+- The **Nahrát ceník** button stays in the page header and opens the import in the **Nahrané ceníky** panel. That panel holds the import section and the list of uploaded price lists with **Smazat ceník** (as today). If the price list is empty, open this panel by default.
+- **Položky** panel:
+  - Keep the kind tabs (Vše, Práce, Materiál, Doprava, Beton) and the search box.
+  - The **Nová položka** form is hidden behind a button **Přidat položku** (opens the form inline; after adding it stays open for the next item, with a **Zavřít** button).
+  - Without a search text, show the items **grouped by category as collapsible sections** (`<details>` is fine): the category name, the number of items and the price range, e.g. `Plotové panely 3D · 15 položek`. If the list has up to 150 items, all categories are open; above that, all are closed and the user opens what he needs. Remember the open categories in `S` while the user stays on the page.
+  - With a search text, show only matching rows (all categories, opened) and the count `Nalezeno 23 položek`.
+  - Never render more than 300 item rows at once: show `Zobrazit dalších 300` at the end of a long category or search result.
+  - Editing a row works exactly as today (same `data-item` / `data-f` handlers, same autosave).
+- Keep all existing behaviour: empty state with **Vložit vzorové položky pro můj obor**, kinds, per-item markup, delete.
+- Check on a test account with 1 200 items (you can create them via `POST /api/items/bulk` in a local test) that the page opens quickly and search stays responsive.
+
+## Part B: kits
+
+### What we are building and why
 
 Tradespeople keep pricing the same combinations again and again: "a panel fence 1.53 m anthracite" is always panels, posts, concrete, digging and installation in the same ratios. A **kit** (Czech UI name: **sada**) is a saved combination of the user's own price list items under a short code (Czech: **zkratka**), for example `plot1`.
 
@@ -16,7 +39,7 @@ Tradespeople keep pricing the same combinations again and again: "a panel fence 
 - The AI knows the user's kits. If the user dictates "u Nováků plot1, dvacet pět metrů, jedna branka", the AI uses the kit instead of guessing items one by one.
 - **The user builds every kit himself.** The app only shows recommended kits for his trade as a starting point ("Doporučené sady pro váš obor"), which he can take over, change and save. Nothing is created without the user saving it.
 
-## Data model
+### Data model
 
 New migration `migrations/0018_kits.sql` (check the next free number first; never edit old migrations):
 
@@ -48,7 +71,7 @@ CREATE INDEX kit_items_kit ON kit_items(tenant_id, kit_id, position);
 
 Kits store **no prices**. Prices always come from the current price list (`finalPrice(item, settings)`), so a price change applies to kits automatically.
 
-## Calculation (code, never AI)
+### Calculation (code, never AI)
 
 Put it in a new module `src/kits.js`:
 
@@ -66,7 +89,7 @@ Examples for `plot1` with base unit `bm` and amount 25:
 
 A row whose price item no longer exists (deleted from the price list) is skipped, and the result includes a warning: `Položka „…“ ze sady už v ceníku není.` Each produced line gets a `reason` such as `Sada plot1: 25 bm × 0,4 + 1, zaokrouhleno nahoru`.
 
-## API (all under the logged-in session, all SQL with `tenant_id = ?` from `session.tenantId`)
+### API (all under the logged-in session, all SQL with `tenant_id = ?` from `session.tenantId`)
 
 - `GET /api/kits`: list with rows (item name, unit and current final price joined from `price_items` of the same tenant).
 - `POST /api/kits`, `PUT /api/kits/:id`, `DELETE /api/kits/:id`: body `{ code, name, unit, note, rows: [{ item_id, per_unit, fixed, round_up }] }`. Replace rows inside one `env.DB.batch` (one transaction).
@@ -75,36 +98,36 @@ A row whose price item no longer exists (deleted from the price list) is skipped
   - Limits: max 50 kits per account, max 30 rows per kit, `per_unit` and `fixed` between 0 and 10 000.
 - `POST /api/kits/:id/expand` with `{ amount }` → `{ lines: [{ item_id, kind, name, unit, qty, unit_price, reason }], warnings }`. The editor uses this; do not duplicate the formula in `public/app.js`.
 
-## UI (all texts in Czech, as written here)
+### UI (all texts in Czech, as written here)
 
-### Ceník → section "Sady"
+#### Ceník → panel "Sady" (`#/cenik/sady`)
 
-- A new section on the price list page (`#/cenik`), below or as a tab next to the items: heading **Sady**, short help line: `Sada je vaše uložená kombinace položek pod zkratkou. V nabídce napíšete třeba „plot1 25“ a Krafto doplní všechny položky ve správném množství.`
+- The **Sady** panel from Part A, with a short help line at the top: `Sada je vaše uložená kombinace položek pod zkratkou. V nabídce napíšete třeba „plot1 25“ a Krafto doplní všechny položky ve správném množství.`
 - List of kits: code, name, unit, number of rows. Buttons: **Nová sada**, and per kit **Upravit**, **Smazat** (with confirmation).
 - Kit editor (dialog or sub-view):
   - Fields: **Zkratka** (e.g. plot1), **Název**, **Jednotka** (bm, m², ks, m, hod – free text with suggestions), **Poznámka**.
   - Rows: search in the user's price list (reuse the existing picker search), then for each row **Na 1 {jednotka}** (per_unit), **Navíc jednou** (fixed), checkbox **Zaokrouhlit nahoru na celé**.
   - Live preview: input **Vyzkoušet pro** with a default of 10 and the resulting lines with quantities and prices (calls `expand` or computes from the same rows after save; the preview must match the server result).
 
-### Recommended kits by trade
+#### Recommended kits by trade
 
 - Add `kits` to the trade templates in `src/trades.js` (for every trade, at least 2 recommended kits). Each recommended kit has `code`, `name`, `unit`, `explain` (one Czech sentence on where the ratios come from) and `rows` with `match` (words to find the item in the user's price list, e.g. `['panel']`), a fallback `name` and `unit`, plus `per_unit`, `fixed`, `round_up`. Example for `ploty`:
   - `plot1` "Panelový plot" per `bm`: panel 0.4 ↑, post 0.4 + 1 ↑, concrete 0.8 + 2 ↑, digging and concreting of the footing 0.4 + 1 ↑, fence installation 1. Explain: `Panel má 2,5 m, proto 0,4 panelu a sloupku na metr, jeden sloupek navíc na konec, 2 pytle betonu na sloupek.`
   - `pletivo1` "Pletivový plot" per `bm`: mesh roll 25 m 0.04 ↑, post at 3 m spacing 0.34 + 1 ↑, tension wire 3 wires on 52 m roll 0.058 ↑, braces fixed 2, concrete 0.68 + 2 ↑, installation 1.
   - `branka1` "Branka" per `ks`: gate 1, gate post 2, concrete 4, gate installation 1.
   - For the other trades write similar, realistic kits from their template items (obklady: obklad stěn na m² with penetration, adhesive 4.5 kg/m² in 25 kg bags, grout 0.4 kg/m² in 5 kg packs; dlažba na m²; malíř: bílá malba na m² with penetration; elektro: zásuvka komplet na ks with box, cable and chase; voda: výměna WC na ks; zednik, podlahy, strechy, zahrada: one or two each). Keep every explanation honest and short; the user will check and change the numbers.
-- In the Sady section show **Doporučené sady pro váš obor** (by `settings.tradeKey`; if the user has no trade, show the trade picker hint). Button **Použít** opens the kit editor prefilled:
+- In the Sady panel, below the user's own kits, show **Doporučené sady pro váš obor** (by `settings.tradeKey`; if the user has no trade, show the trade picker hint). Button **Použít** opens the kit editor prefilled:
   - each row is matched to the user's own price list items by the `match` words (reuse the diacritics-insensitive matching idea of `matchByName` / `fold` in the code base; it must only search the current tenant's items),
   - rows without a match are shown highlighted with `Vyberte položku z ceníku` and cannot be saved until the user picks an item or removes the row,
   - nothing is saved until the user clicks **Uložit sadu**.
 - Do not show recommendations the user already saved under the same code.
 
-### Quote editor
+#### Quote editor
 
 - In the item search box (`renderPicker`), if the text starts with a saved kit code (`plot1`, `plot1 25`, `plot1 25,5`), show the kit as the first hit: `Sada plot1 – Panelový plot (na bm)`. Clicking it (or Enter) asks for the amount if none was typed (`Kolik bm?`), calls `expand`, and adds all lines as normal editable lines via the existing `addLine` flow (one save, not one per line).
 - Kit lines are ordinary quote lines afterwards; there is no link back to the kit.
 
-### AI (proposal of lines from text, voice and photos)
+#### AI (proposal of lines from text, voice and photos)
 
 In `src/worker.js` `/api/ai/intake` and `src/ai.js` `proposeLines`:
 - Load the tenant's kits (max 50) and pass them to the prompt as a compact list: `zkratka | název | jednotka | obsah (názvy položek)`.
@@ -131,15 +154,16 @@ In `src/worker.js` `/api/ai/intake` and `src/ai.js` `proposeLines`:
   - isolation: a second account cannot read, change, delete or expand the first account's kit (404), cannot create a kit row with the first account's `item_id` (400), and `/api/ai/intake` of the second account never uses the first account's kit codes.
   - intake with the mock returning `kits: [{code: 'plot1', amount: 25}]` → lines expanded by code with correct quantities and prices; unknown code → warning, no lines.
 - Run all suites on a clean local database as described in `tests/README.md`; all must pass.
-- Manually in `npm run dev`: take over a recommended kit for "Ploty a brány", save it as `plot1`, type `plot1 25` in a quote, check the lines.
+- Manually in `npm run dev`: switch between the three Ceník panels, open and close categories, search; then take over a recommended kit for "Ploty a brány", save it as `plot1`, type `plot1 25` in a quote, check the lines.
 
 ## What to return
 
-A pull request into `dev` with a short description, screenshots of the Sady section and of the quote after `plot1 25`, and the test results.
+A pull request into `dev` with a short description, screenshots of the Položky panel (grouped categories), the Sady panel and the quote after `plot1 25`, and the test results.
 
 ## Reviewer checklist
 
 - [ ] PR base is `dev`, migration is new (0018 or next free), no old migration edited.
+- [ ] Ceník has the three panels with their own URLs; items are grouped by category, the page stays fast with 1 200 items and editing rows works as before.
 - [ ] Every kit query has `tenant_id = ?` from the session; `item_id` validated against the same tenant.
 - [ ] Quantities are computed only in `src/kits.js`; the AI returns only codes and amounts.
 - [ ] Recommended kits are never saved automatically; unmatched rows block saving.
