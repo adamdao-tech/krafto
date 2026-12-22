@@ -847,6 +847,7 @@ function renderIntake() {
             </div>`).join('')}
           ${it.images.length ? `<label class="check"><input type="checkbox" data-keepphotos ${it.keepPhotos === false ? '' : 'checked'}> Uložit k nabídce i fotky (uvidíte je jen vy)</label>` : ''}
           <div class="row" style="margin-top:12px"><button class="primary" data-act="applyIntake">Přidat vybrané do nabídky</button><button class="quiet" data-act="clearIntake">Zahodit návrh</button></div>`
+          : res.off_topic ? '<p><b>Tohle není zakázka na nabídku.</b></p><p class="muted">Krafto umí jen naceňovat práci a materiál. Popište, co a kde budete dělat, třeba „vymalovat 80 m², dva nátěry“.</p>'
           : '<p class="muted">Z popisu se nepodařilo poskládat žádné položky. Doplňte rozměry nebo typ práce a zkuste to znovu.</p>'}
       </div>` : ''}
   `;

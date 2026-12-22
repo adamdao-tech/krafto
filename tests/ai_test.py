@@ -46,6 +46,15 @@ for t, why in (('schema-2', 'opakovaně mimo schéma'), ('limit', 'useknutá odp
     ok(r.status_code == 502 and r.json().get('error'), f"{why}: {r.json().get('error')}")
 ok(used() == n, 'nepovedené dotazy se nezapočítají')
 
+print('--- 4b. Dotaz mimo zakázky')
+n = used()
+r = post('mimo-obor: recept na bábovku')
+j = r.json()
+ok(r.status_code == 200 and j.get('off_topic') is True and j['lines'] == [] and j['questions'] == [] and j['summary'] == '', 'vrátí se jen označení, nic z odpovědi modelu')
+ok('RECEPT' not in r.text, 'obsah mimo zakázku se ven nedostane, ani když ho model napíše')
+ok(used() == n + 1, 'započítá se do limitu jako každý dotaz')
+ok('off_topic' not in post('plot 20 m').json(), 'běžná zakázka projde beze změny')
+
 print('--- 5. Dohledání položky podle názvu')
 A.post(B + '/api/items/bulk', json={'items': [{'name': n, 'category': c, 'unit': u, 'price': p, 'kind': 'prace'} for n, c, u, p in
        (('Kontejner 3 m³ na suť', 'Obklady materiál', 'ks', 3900), ('Penetrace podkladu', 'Obklady', 'm2', 35))]})

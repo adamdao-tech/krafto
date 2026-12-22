@@ -1047,6 +1047,8 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
       onUsage });
     });
   await env.DB.prepare('UPDATE tenants SET last_intake_at = ?2 WHERE id = ?1').bind(session.tenantId, now()).run();
+  // Dotaz mimo zakázky (recept, překlad…): nic z odpovědi modelu se nevrací. Do limitu se počítá, i takový dotaz něco stojí.
+  if (out.offTopic) return json({ ...(dev ? { ai: calls } : {}), off_topic: true, summary: '', lines: [], warnings: [], questions: [] });
   const byId = new Map(catalog.map((i) => [i.id, i]));
   const lines = out.lines.slice(0, 100).map((l) => {
     let item = l.item_id ? byId.get(String(l.item_id)) : null;
@@ -1059,7 +1061,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     return {
       item_id: item ? item.id : null,
       kind: item ? item.kind : 'prace',
-      name: item ? item.name : str(l.name, 300),
+      name: item ? item.name : str(l.name, 150),
       unit: item ? item.unit : str(l.unit, 20) || 'ks',
       qty: Math.max(0, round2(num(l.qty))),
       unit_price: item ? finalPrice(item, settings) : 0,
@@ -1079,7 +1081,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     warnings.push(...r.warnings);
   }
   lines.unshift(...kitLines);
-  return json({ ...(dev ? { ai: calls, vyber: { polozek: catalog.length, potreby: needs } } : {}), summary: str(out.summary, 500), lines, warnings, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
+  return json({ ...(dev ? { ai: calls, vyber: { polozek: catalog.length, potreby: needs } } : {}), summary: str(out.summary, 250), lines, warnings, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
 });
 
 route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
