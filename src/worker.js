@@ -21,6 +21,8 @@ import { pickCatalog, matchByName, overview } from './catalog.js';
 import { loadKits, saveKit, expandKit, previewKit, kitAmount } from './kits.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
 import { runBackup, backupList, dbSize, scheduledBackup, checkBackupAge } from './backup.js';
+import { listAccounts, accountDetail, grant, outreach, aiToday } from './accounts.js';
+import { exportZip, deleteAccount, purgeFiles, purgePending, unpaidInvoices } from './account.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
 // ---------- Nastavení účtu ----------
@@ -47,7 +49,7 @@ const DEFAULT_SETTINGS = {
 };
 
 async function getSettings(env, tenantId) {
-  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, ai_extra, plan, plan_until, trial_until FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, ai_extra, quote_extra, plan, plan_until, trial_until FROM tenants WHERE id = ?1').bind(tenantId).first();
   if (!row) throw new HttpError(401, 'Účet neexistuje.');
   let s = {};
   try { s = JSON.parse(row.settings || '{}'); } catch { /* poškozené nastavení → výchozí */ }
@@ -55,7 +57,7 @@ async function getSettings(env, tenantId) {
   if (/^Případné vícepráce/.test(s.quoteNote || '')) s.quoteNote = '';
   const ep = effectivePlan(row.plan, row.plan_until);
   return {
-    name: row.name, status: row.status, aiLimit: row.ai_limit, aiExtra: row.ai_extra || 0, plan: ep.plan, planInfo: ep, trialUntil: row.trial_until || null,
+    name: row.name, status: row.status, aiLimit: row.ai_limit, aiExtra: row.ai_extra || 0, quoteExtra: row.quote_extra || 0, plan: ep.plan, planInfo: ep, trialUntil: row.trial_until || null,
     settings: { ...DEFAULT_SETTINGS, ...s },
   };
 }
@@ -349,18 +351,20 @@ route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
 }, { auth: false });
 
 route('GET', '/api/me', async ({ env, session }) => {
-  const { name, settings, status, plan, planInfo, aiLimit, aiExtra, trialUntil } = await getSettings(env, session.tenantId);
+  const [{ name, settings, status, plan, planInfo, aiLimit, aiExtra, quoteExtra, trialUntil }, usage, tk] = await Promise.all([
+    getSettings(env, session.tenantId),
+    getUsage(env, session.tenantId),
+    // Správce vidí v menu počet tiketů, které čekají na odpověď.
+    session.isAdmin ? env.DB.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = 'nova'").first() : null,
+  ]);
   const p = PLANS[plan];
-  // Správce vidí v menu počet tiketů, které čekají na odpověď.
-  const openTickets = session.isAdmin
-    ? (await env.DB.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = 'nova'").first()).n : undefined;
-  const usage = await getUsage(env, session.tenantId);
+  const openTickets = tk ? tk.n : undefined;
   const ai = aiLimitFor(plan, aiLimit);
   return json({
     user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin, verified: session.verified },
     tenant: { name, settings, status },
     plan: {
-      id: plan, name: p.name, quotes: p.quotes, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
+      id: plan, name: p.name, quotes: p.quotes == null ? null : p.quotes + quoteExtra, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
       until: planInfo.until, expired: planInfo.expired, expiredPlan: planInfo.expired ? PLANS[planInfo.stored].name : null,
       trialUntil: plan === 'free' ? trialUntil : null, trialOver: plan === 'free' ? trialOver(trialUntil) : false,
     },
@@ -521,19 +525,24 @@ function itemFromBody(b) {
   };
 }
 
-route('GET', '/api/items', async ({ env, session }) => {
-  const { settings } = await getSettings(env, session.tenantId);
-  const { results } = await env.DB.prepare(
-    'SELECT id, category, name, unit, price, kind, markup, source_id FROM price_items WHERE tenant_id = ?1 ORDER BY category, name'
-  ).bind(session.tenantId).all();
-  const src = await env.DB.prepare(
-    `SELECT source_id AS id, MAX(source_name) AS name, COUNT(*) AS items, MIN(created) AS created
-       FROM price_items WHERE tenant_id = ?1 AND source_id IS NOT NULL GROUP BY source_id ORDER BY created DESC`
-  ).bind(session.tenantId).all();
+// Verze ceníku: když ji prohlížeč už má, nestahuje celý ceník znovu (u 2 000 položek je to přes 400 kB).
+route('GET', '/api/items', async ({ env, session, url }) => {
+  const [{ settings }, ver] = await Promise.all([
+    getSettings(env, session.tenantId),
+    env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(updated), 0) AS u, COALESCE(SUM(rowid), 0) AS s FROM price_items WHERE tenant_id = ?1').bind(session.tenantId).first(),
+  ]);
+  const v = [session.tenantId.slice(0, 8), ver.n, ver.u, ver.s, ...KINDS.map((k) => kindMarkup(k, settings))].join('.');
+  if (url.searchParams.get('v') === v) return json({ same: true });
+  const [{ results }, src] = await env.DB.batch([
+    env.DB.prepare('SELECT id, category, name, unit, price, kind, markup, source_id FROM price_items WHERE tenant_id = ?1 ORDER BY category, name').bind(session.tenantId),
+    env.DB.prepare(
+      `SELECT source_id AS id, MAX(source_name) AS name, COUNT(*) AS items, MIN(created) AS created
+         FROM price_items WHERE tenant_id = ?1 AND source_id IS NOT NULL GROUP BY source_id ORDER BY created DESC`).bind(session.tenantId),
+  ]);
   // Položky bez souboru (ručně přidané a importy z doby před evidencí souborů) jako jeden řádek, ať jdou smazat najednou.
   const loose = results.filter((i) => !i.source_id).length;
   const sources = loose ? [...src.results, { id: '_none', name: 'Bez souboru (ručně přidané a starší importy)', items: loose, created: null }] : src.results;
-  return json({ items: results.map((i) => ({ ...i, final_price: finalPrice(i, settings) })), sources });
+  return json({ v, items: results.map((i) => ({ ...i, final_price: finalPrice(i, settings) })), sources });
 });
 
 // Smazání celého ceníku nahraného z jednoho souboru (hotové nabídky zůstanou beze změny, mají vlastní kopii položek).
@@ -1079,28 +1088,83 @@ route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
 // ---------- Správa platformy (jen ADMIN_EMAILS) ----------
 // Admin vidí přehled účtů a počty záznamů, ne obsah nabídek a ceníků jednotlivých řemeslníků.
 
-route('GET', '/api/admin/tenants', async ({ env }) => {
-  const day = new Date().toISOString().slice(0, 10);
+route('GET', '/api/admin/tenants', async ({ env, url }) => json({
+  ...(await listAccounts(env, url.searchParams)),
+  plans: adminPlans(),
+  registrationMode: env.REGISTRATION_MODE || 'open',
+}), { admin: true });
+
+const adminPlans = () => Object.fromEntries(Object.entries(PLANS).map(([k, p]) => [k, { name: p.name, ai: p.aiTotal ?? p.aiMonth, aiPeriod: p.aiTotal != null ? 'total' : 'month' }]));
+
+// Jen názvy a e-maily pro výběr účtu (ruční zadání platby).
+route('GET', '/api/admin/tenant-names', async ({ env }) => {
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.name, t.status, t.ai_limit, t.ai_extra, t.plan, t.plan_until, t.trial_until, t.created,
-            (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email,
-            (SELECT COUNT(*) FROM quotes q WHERE q.tenant_id = t.id) AS quotes,
-            (SELECT COUNT(*) FROM price_items i WHERE i.tenant_id = t.id) AS items,
-            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.tenant_id = t.id) AS file_bytes,
-            (SELECT COALESCE(calls, 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day = ?1) AS ai_today,
-            (SELECT COALESCE(SUM(calls), 0) FROM ai_usage a WHERE a.tenant_id = t.id) AS ai_total,
-            (SELECT COALESCE(SUM(cost_uusd), 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day >= ?2) AS ai_cost_month_uusd,
-            (SELECT COALESCE(SUM(calls), 0) FROM ai_usage a WHERE a.tenant_id = t.id AND a.day >= ?2) AS ai_month,
-            (SELECT MAX(COALESCE(u.last_login, (SELECT MAX(s.created) FROM sessions s WHERE s.user_id = u.id)))
-               FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id) AS last_login
-       FROM tenants t ORDER BY t.created DESC LIMIT 1000`
-  ).bind(day, day.slice(0, 8) + '01').all();
-  return json({
-    tenants: results,
-    plans: Object.fromEntries(Object.entries(PLANS).map(([k, p]) => [k, { name: p.name, ai: p.aiTotal ?? p.aiMonth, aiPeriod: p.aiTotal != null ? 'total' : 'month' }])),
-    dailyAiLimit: Number(env.AI_DAILY_LIMIT) || 40,
-    registrationMode: env.REGISTRATION_MODE || 'open',
-  });
+    `SELECT t.id, t.name, (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email
+       FROM tenants t ORDER BY t.name COLLATE NOCASE`).all();
+  return json({ tenants: results });
+}, { admin: true });
+
+route('GET', '/api/admin/outreach', async ({ env }) => json({ people: await outreach(env) }), { admin: true });
+
+route('GET', '/api/admin/tenants/:id', async ({ env, params }) => json({ ...(await accountDetail(env, params.id)), plans: adminPlans() }), { admin: true });
+
+route('POST', '/api/admin/tenants/:id/grant', async ({ env, request, params }) => json(await grant(env, params.id, await readJson(request))), { admin: true });
+
+// Správce si označí, že se ozval (nebo to vrátí).
+route('POST', '/api/admin/tenants/:id/contacted', async ({ env, request, params }) => {
+  const b = await readJson(request);
+  const res = await env.DB.prepare('UPDATE tenants SET contacted_at = ?2 WHERE id = ?1').bind(params.id, b.undo ? null : now()).run();
+  if (!res.meta.changes) throw new HttpError(404, 'Účet nenalezen.');
+  return json({ ok: true });
+}, { admin: true });
+
+// ---------- Export a smazání účtu ----------
+
+route('GET', '/api/account/export', async ({ env, session }) => {
+  await hitLimit(env, `export:${session.tenantId}`, 5, 3600000, 'Export jde stáhnout nejvýš pětkrát za hodinu.');
+  return new Response(exportZip(env, session.tenantId), { headers: {
+    'content-type': 'application/zip', 'content-disposition': `attachment; filename="krafto-export-${today()}.zip"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+  } });
+}, { allowInactive: true });
+
+async function removeAccount(env, ctx, tenantId, email, admin) {
+  // Zaplacené platby musí mít fakturu, ta v účetnictví zůstane i po smazání.
+  for (const id of await unpaidInvoices(env, tenantId)) await autoInvoice(env, id);
+  if ((await unpaidInvoices(env, tenantId)).length) {
+    throw new HttpError(409, admin ? 'Účet má zaplacenou platbu bez faktury. Nejdřív ve Fakturaci doplňte údaje dodavatele.'
+      : 'K vaší platbě ještě chybí faktura, proto účet teď nejde smazat automaticky. Napište nám přes Podporu a smažeme ho.');
+  }
+  await deleteAccount(env, tenantId);
+  ctx.waitUntil(purgeFiles(env, tenantId).catch((e) => logError(env, 'purge', 500, e && e.message).catch(() => {})));
+  if (mailReady(env) && email && emailOk(email)) {
+    const text = 'Dobrý den,\nváš účet v Kraftu je smazaný i s ceníkem, nabídkami a fotkami. Vystavené faktury za předplatné musíme podle zákona uchovat. Ze záloh data zmizí nejpozději do 30 dnů.\nPokud jste o smazání nežádali, napište nám na kontakt@krafto.cz.';
+    ctx.waitUntil(sendMail(env, { to: [email], fromName: 'Krafto', replyTo: 'kontakt@krafto.cz', subject: 'Váš účet v Kraftu je smazaný', text,
+      html: layout(text.split('\n').map((l) => `<p style="margin:0 0 14px;">${escHtml(l)}</p>`).join(''), 'krafto.cz') }).catch(() => {}));
+  }
+}
+
+// Řemeslník maže vlastní účet: heslo, případně i kód z ověřovací aplikace.
+route('POST', '/api/account/delete', async ({ env, request, session, secure, ctx }) => {
+  const b = await readJson(request);
+  if (session.isAdmin) throw new HttpError(403, 'Účet správce platformy smazat nejde.');
+  if (session.role !== 'owner') throw new HttpError(403, 'Účet může smazat jen jeho majitel.');
+  await hitLimit(env, `delacc:${session.userId}`, 10, 900000, 'Příliš mnoho pokusů. Zkuste to za 15 minut.');
+  const u = await env.DB.prepare('SELECT id, pass_hash, pass_salt, totp_secret, totp_recovery, totp_last FROM users WHERE id = ?1').bind(session.userId).first();
+  const { hash } = await hashPassword(String(b.password || '').slice(0, 200), u.pass_salt);
+  if (!safeEqual(hash, u.pass_hash)) throw new HttpError(400, 'Heslo nesedí.');
+  if (u.totp_secret && !(await checkSecondFactor(env, u, str(b.code, 20)))) throw new HttpError(400, 'Kód z ověřovací aplikace nesedí.');
+  await removeAccount(env, ctx, session.tenantId, session.email, false);
+  return json({ ok: true }, 200, { 'set-cookie': clearCookie(secure) });
+}, { allowInactive: true });
+
+// Správce maže účet na žádost: musí opsat jeho e-mail.
+route('POST', '/api/admin/tenants/:id/delete', async ({ env, request, params, session, ctx }) => {
+  const b = await readJson(request);
+  const { tenant } = await accountDetail(env, params.id);
+  if (tenant.is_admin || tenant.id === session.tenantId) throw new HttpError(403, 'Účet správce platformy smazat nejde.');
+  if (str(b.email, 200).toLowerCase() !== String(tenant.email || '').toLowerCase()) throw new HttpError(400, 'E-mail nesedí s účtem, nic se nesmazalo.');
+  await removeAccount(env, ctx, tenant.id, tenant.email, true);
+  return json({ ok: true });
 }, { admin: true });
 
 route('PUT', '/api/admin/tenants/:id', async ({ env, request, params }) => {
@@ -1936,8 +2000,9 @@ route('POST', '/api/admin/tickets/:id/status', async ({ env, request, params }) 
 // ---------- Admin: úložiště a zálohy ----------
 
 route('GET', '/api/admin/storage', async ({ env }) => {
-  const f = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM files').first();
+  const [f, ai] = await Promise.all([env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM files').first(), aiToday(env)]);
   return json({
+    aiToday: ai,
     dbBytes: await dbSize(env), filesBytes: f.b, filesCount: f.n,
     backups: env.FILES ? await backupList(env) : [],
     // Co je v ceně Workers Paid (k 12/2026): D1 5 GB, R2 10 GB měsíčně.
@@ -1977,9 +2042,13 @@ route('GET', '/api/admin/stats', async ({ env }) => {
               COUNT(*) AS n FROM tenants GROUP BY p`).bind(day).all(),
     env.DB.prepare('SELECT CAST((created - ?1) / ?2 AS INTEGER) AS w, COUNT(*) AS n FROM tenants WHERE created >= ?1 GROUP BY w').bind(firstWeek, weekMs).all(),
     env.DB.prepare('SELECT CAST((created - ?1) / ?2 AS INTEGER) AS w, COUNT(*) AS n FROM quotes WHERE created >= ?1 GROUP BY w').bind(firstWeek, weekMs).all(),
+    // Platby smazaných účtů zůstávají jen jako vystavené faktury.
     env.DB.prepare(
-      `SELECT strftime('%Y-%m', paid_at / 1000, 'unixepoch') AS m, SUM(amount_czk) AS czk, COUNT(*) AS n
-         FROM subscriptions WHERE status = 'paid' GROUP BY m`).all(),
+      `SELECT m, SUM(czk) AS czk FROM (
+         SELECT strftime('%Y-%m', paid_at / 1000, 'unixepoch') AS m, amount_czk AS czk FROM subscriptions WHERE status = 'paid'
+         UNION ALL
+         SELECT substr(i.paid, 1, 7), i.amount_czk FROM platform_invoices i WHERE NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.id = i.subscription_id)
+       ) GROUP BY m`).all(),
     env.DB.prepare("SELECT substr(day, 1, 7) AS m, SUM(cost_uusd) AS uusd, SUM(calls) AS calls FROM ai_usage WHERE day >= ?1 GROUP BY m").bind(sixMonths).all(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE status = 'sent' AND created >= ?1").bind(monthStartMs).first(),
     env.DB.prepare('SELECT COUNT(*) AS n FROM error_log WHERE created >= ?1').bind(t - 86400000).first(),
@@ -2230,6 +2299,7 @@ export default {
       ctx.waitUntil(runReminders(env).catch((e) => logError(env, 'cron:reminders', 500, e && e.message).catch(() => {})));
       return;
     }
+    ctx.waitUntil(purgePending(env).catch((e) => logError(env, 'cron:purge', 500, e && e.message).catch(() => {})));
     ctx.waitUntil(scheduledBackup(env).catch((e) => logError(env, 'cron:backup', 500, e && e.message).catch(() => {})));
   },
 };

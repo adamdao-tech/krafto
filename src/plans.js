@@ -111,7 +111,7 @@ async function budgetAlert(env, kind, spentUsd, budget) {
 }
 
 // Ověří limity a započítá n dotazů na AI (dlouhý ceník = víc dotazů). Volat těsně před dotazem na AI.
-// Po vyčerpání měsíčního limitu tarifu se čerpají dokoupené dotazy (tenants.ai_extra).
+// Po vyčerpání limitu tarifu se čerpají dotazy navíc (tenants.ai_extra): dokoupené, nebo přidané správcem.
 export async function useAi(env, tenant, n = 1) {
   // Globální denní rozpočet na AI pro celou platformu (ochrana kreditu Claude API před zneužitím).
   const budget = Number(env.AI_GLOBAL_DAILY_USD) || 10;
@@ -135,12 +135,10 @@ export async function useAi(env, tenant, n = 1) {
     // Část dotazů nad limit tarifu se zkusí vzít z dokoupených (atomicky, jen když jich je dost).
     const over = Math.min(n, used + n - limit);
     let covered = false;
-    if (period === 'month') {
-      const r = await env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra - ?2 WHERE id = ?1 AND ai_extra >= ?2').bind(tenant.id, over).run();
-      covered = r.meta.changes > 0;
-    }
+    const r = await env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra - ?2 WHERE id = ?1 AND ai_extra >= ?2').bind(tenant.id, over).run();
+    covered = r.meta.changes > 0;
     if (!covered) {
-      const ex = period === 'month' ? await env.DB.prepare('SELECT ai_extra FROM tenants WHERE id = ?1').bind(tenant.id).first() : null;
+      const ex = await env.DB.prepare('SELECT ai_extra FROM tenants WHERE id = ?1').bind(tenant.id).first();
       const extra = ex ? ex.ai_extra || 0 : 0;
       const left = Math.max(0, limit - used) + extra;
       const canBuy = PACK_PLANS.includes(planKey(tenant.plan));
@@ -167,11 +165,9 @@ export async function refundAi(env, tenantId, n = 1) {
   const stmts = [env.DB.prepare('UPDATE ai_usage SET calls = MAX(calls - ?3, 0) WHERE tenant_id = ?1 AND day = ?2').bind(tenantId, today(), n)];
   if (t) {
     const { limit, period } = aiLimitFor(effectivePlan(t.plan, t.plan_until).plan, t.ai_limit);
-    if (period === 'month') {
-      const u = await getUsage(env, tenantId);
-      const back = Math.min(n, Math.max(0, u.aiMonth - limit));
-      if (back > 0) stmts.push(env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra + ?2 WHERE id = ?1').bind(tenantId, back));
-    }
+    const u = await getUsage(env, tenantId);
+    const back = Math.min(n, Math.max(0, (period === 'total' ? u.aiTotal : u.aiMonth) - limit));
+    if (back > 0) stmts.push(env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra + ?2 WHERE id = ?1').bind(tenantId, back));
   }
   await env.DB.batch(stmts);
 }
@@ -202,9 +198,10 @@ export async function checkQuoteAllowed(env, tenant) {
   const p = PLANS[planKey(tenant.plan)];
   if (p.quotes == null) return;
   await checkTrial(env, tenant);
-  const u = await getUsage(env, tenant.id);
-  if (u.quotesCreated >= p.quotes) {
-    throw new HttpError(402, `Zkušební verze obsahuje ${p.quotes === 1 ? 'jednu nabídku' : `${p.quotes} nabídky`}. Ty můžete dál upravovat a tisknout. ${UPGRADE}`);
+  const [u, t] = await Promise.all([getUsage(env, tenant.id), env.DB.prepare('SELECT quote_extra FROM tenants WHERE id = ?1').bind(tenant.id).first()]);
+  const max = p.quotes + ((t && t.quote_extra) || 0);
+  if (u.quotesCreated >= max) {
+    throw new HttpError(402, `Zkušební verze obsahuje ${max === 1 ? 'jednu nabídku' : `${max} ${max < 5 ? 'nabídky' : 'nabídek'}`}. Ty můžete dál upravovat a tisknout. ${UPGRADE}`);
   }
 }
 
