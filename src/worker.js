@@ -991,15 +991,18 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
 // Velký ceník: AI dostane jen položky, které souvisejí s popisem zakázky (ušetří tokeny a nic se neusekne).
 // Shoda se hledá bez diakritiky a bez koncovek (branka/branky), doplní se zbytek kategorií se shodou.
 const foldCz = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+// Jednotky bm a m, m² a m2 nebo hod a h jsou pro porovnání stejné.
+const unitKey = (u) => foldCz(u).replace(/[\s.]/g, '').replace('²', '2').replace('³', '3').replace(/^bm$/, 'm').replace(/^hod$/, 'h');
 // Nejlepší položka ceníku podle shody slov v názvu (jen s cenou; aspoň 2 shodná slova a polovina slov hledaného názvu).
-function matchByName(all, name) {
+// Kategorie se nepočítá a jednotka musí sedět: jinak se z 25 m² materiálu stalo 25 kontejnerů na suť.
+function matchByName(all, name, unit) {
   const stem = (w) => (w.length >= 5 ? w.slice(0, -1) : w);
   const words = [...new Set(foldCz(name).split(/[^a-z0-9]+/).filter((w) => w.length >= 3).map(stem))];
   if (words.length < 2) return null;
   let best = null, bestSc = 0;
   for (const it of all) {
-    if (!(num(it.price) > 0)) continue;
-    const hay = foldCz(`${it.name} ${it.category}`);
+    if (!(num(it.price) > 0) || unitKey(it.unit) !== unitKey(unit)) continue;
+    const hay = foldCz(it.name);
     let sc = 0;
     for (const w of words) if (hay.includes(w)) sc++;
     if (sc > bestSc) { best = it; bestSc = sc; }
@@ -1066,7 +1069,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     let reason = str(l.reason, 300);
     // AI položku v ceníku nenašla: zkusíme ji přiřadit podle názvu (ať v nabídce není cena 0 Kč).
     if (!item) {
-      const m = matchByName(all, l.name);
+      const m = matchByName(all, l.name, l.unit);
       if (m) { item = m; reason = `${reason}${reason ? ' ' : ''}(přiřazeno podle názvu, ověřte)`; }
     }
     return {

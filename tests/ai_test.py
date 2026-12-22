@@ -46,6 +46,13 @@ for t, why in (('schema-2', 'opakovaně mimo schéma'), ('limit', 'useknutá odp
     ok(r.status_code == 502 and r.json().get('error'), f"{why}: {r.json().get('error')}")
 ok(used() == n, 'nepovedené dotazy se nezapočítají')
 
+print('--- 5. Dohledání položky podle názvu')
+A.post(B + '/api/items/bulk', json={'items': [{'name': n, 'category': c, 'unit': u, 'price': p, 'kind': 'prace'} for n, c, u, p in
+       (('Kontejner 3 m³ na suť', 'Obklady materiál', 'ks', 3900), ('Penetrace podkladu', 'Obklady', 'm2', 35))]})
+l = post('obklad-material').json()['lines']
+ok(l[0]['item_id'] is None and l[0]['unit_price'] == 0, f"materiál mimo ceník se nepřiřadí ke kontejneru ({l[0]['name']})")
+ok(l[1]['name'] == 'Penetrace podkladu' and l[1]['unit_price'] == 35, 'podobný název se stejnou jednotkou (m² = m2) se přiřadí')
+
 if FAILS:
     print(f'\n{len(FAILS)} TESTŮ SELHALO'); sys.exit(1)
 print('\nVŠECHNY TESTY AI PROŠLY')
