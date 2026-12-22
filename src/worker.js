@@ -20,7 +20,7 @@ import { TRADES, tradeKey, tradeList } from './trades.js';
 import { pickCatalog, matchByName, overview } from './catalog.js';
 import { loadKits, saveKit, expandKit, previewKit, kitAmount } from './kits.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
-import { runBackup, backupList, dbSize, scheduledBackup } from './backup.js';
+import { runBackup, backupList, dbSize, scheduledBackup, checkBackupAge } from './backup.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
 // ---------- Nastavení účtu ----------
@@ -2226,6 +2226,7 @@ export default {
   // Cron (wrangler.jsonc → triggers): v noci záloha databáze do R2, ráno připomínky nabídek.
   async scheduled(event, env, ctx) {
     if (event.cron === REMIND_CRON) {
+      ctx.waitUntil(checkBackupAge(env).then((ok) => (ok ? null : logError(env, 'cron:backup', 500, 'Denní záloha je stará nebo chybí.'))).catch(() => {}));
       ctx.waitUntil(runReminders(env).catch((e) => logError(env, 'cron:reminders', 500, e && e.message).catch(() => {})));
       return;
     }

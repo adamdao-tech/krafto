@@ -614,6 +614,7 @@ function renderIntake() {
               <span class="num">${l.item_id ? kc(l.qty * l.unit_price) : '<span class="warn">není v ceníku</span>'}</span>
               <span class="why">${esc(l.reason)}</span>
             </div>`).join('')}
+          ${it.images.length ? `<label class="check"><input type="checkbox" data-keepphotos ${it.keepPhotos === false ? '' : 'checked'}> Uložit k nabídce i fotky (uvidíte je jen vy)</label>` : ''}
           <div class="row" style="margin-top:12px"><button class="primary" data-act="applyIntake">Přidat vybrané do nabídky</button><button class="quiet" data-act="clearIntake">Zahodit návrh</button></div>`
           : '<p class="muted">Z popisu se nepodařilo poskládat žádné položky. Doplňte rozměry nebo typ práce a zkuste to znovu.</p>'}
       </div>` : ''}
@@ -638,7 +639,8 @@ async function runIntake(btn) {
 }
 
 function applyIntake() {
-  const res = S.intake.result;
+  const it = S.intake;
+  const res = it.result;
   const chosen = res.lines.filter((l) => l.checked);
   chosen.forEach(({ item_id, kind, name, unit, qty, unit_price }) => S.quote.lines.push({ item_id, kind, name, unit, qty, unit_price }));
   S.intake.result = null;
@@ -648,6 +650,20 @@ function applyIntake() {
   scheduleSave();
   const missing = chosen.filter((l) => !l.item_id).length;
   toast(missing ? `Přidáno ${chosen.length} položek. U ${missing} doplňte cenu.` : `Přidáno ${chosen.length} položek.`);
+  if (it.images.length && it.keepPhotos !== false) saveIntakePhotos(it);
+}
+
+// Fotky z rychlého zadání se uloží k nabídce, aby je řemeslník nemusel nahrávat podruhé.
+async function saveIntakePhotos(it) {
+  it.saved = it.saved || new Set();
+  const fresh = it.images.filter((src) => !it.saved.has(src));
+  if (!fresh.length) return;
+  const { ok, error } = await storePhotos(it.quoteId, fresh.map((src, i) => () => {
+    it.saved.add(src);
+    const bin = atob(src.slice(src.indexOf(',') + 1));
+    return { blob: new Blob([Uint8Array.from(bin, (c) => c.charCodeAt(0))], { type: 'image/jpeg' }), name: `zadani-${i + 1}.jpg`, undo: () => it.saved.delete(src) };
+  }));
+  if (error) toast(`Uloženo fotek: ${ok} z ${fresh.length}. ${error}`);
 }
 
 // Diktování: rozpoznávání řeči v prohlížeči (zdarma), jinak nahrávka a přepis na serveru.
@@ -730,23 +746,37 @@ function renderFiles() {
     : '<p class="muted">Fotky z místa zakázky se uloží jen k této nabídce.</p>';
 }
 
-async function uploadQuotePhotos(files) {
-  let ok = 0;
-  setSaved('Nahrávám fotky…');
-  for (const file of files) {
+// Uloží fotky k nabídce. Při přechodu na jinou nabídku se dál ukládají k té původní.
+async function storePhotos(quoteId, makers) {
+  const here = () => S.quote && S.quote.id === quoteId;
+  let ok = 0, error = '';
+  if (here()) setSaved('Nahrávám fotky…');
+  for (const make of makers) {
+    let p = null;
     try {
-      const cv = await loadCanvas(file, 2000);
-      const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+      p = await make();
       const fd = new FormData();
-      fd.append('file', blob, (file.name || 'foto').replace(/\.\w+$/, '') + '.jpg');
-      await api('POST', `/api/quotes/${S.quote.id}/files`, fd);
+      fd.append('file', p.blob, p.name);
+      await api('POST', `/api/quotes/${quoteId}/files`, fd);
       ok++;
-    } catch (e) { toast(e.message); }
+    } catch (e) { error = e.message; if (p && p.undo) p.undo(); }
   }
-  const r = await api('GET', `/api/quotes/${S.quote.id}`);
-  S.quote.files = r.quote.files;
-  renderFiles();
-  setSaved(ok ? `Nahráno fotek: ${ok}` : '');
+  const r = await api('GET', `/api/quotes/${quoteId}`).catch(() => null);
+  if (r && here()) {
+    S.quote.files = r.quote.files;
+    if ($('#files')) renderFiles();
+    setSaved(ok ? `Nahráno fotek: ${ok}` : '');
+  }
+  return { ok, error };
+}
+
+async function uploadQuotePhotos(files) {
+  const { error } = await storePhotos(S.quote.id, [...files].map((file) => async () => {
+    const cv = await loadCanvas(file, 2000);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+    return { blob, name: (file.name || 'foto').replace(/\.\w+$/, '') + '.jpg' };
+  }));
+  if (error) toast(error);
 }
 
 // ---------- Dokumenty: náhled, tisk, PDF ----------
@@ -2847,6 +2877,8 @@ document.addEventListener('input', (e) => {
     const i = S.imp.result.items[Number(el.closest('tr').dataset.imp)];
     i[el.dataset.impf] = el.type === 'checkbox' ? el.checked : el.dataset.impf === 'price' ? toNum(el.value) : el.value;
     if (el.type === 'checkbox') { const c = $('#impCount'); if (c) c.innerHTML = impCountText(); }
+  } else if (el.dataset.keepphotos !== undefined) {
+    S.intake.keepPhotos = el.checked;
   } else if (el.dataset.prop) {
     S.intake.result.lines[Number(el.dataset.prop)].checked = el.checked;
   }
