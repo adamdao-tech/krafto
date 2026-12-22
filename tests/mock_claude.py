@@ -34,6 +34,8 @@ class H(BaseHTTPRequestHandler):
             data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': 'Panel', 'u': 'ks', 'p': 121}, {'n': 'Brána', 'u': 'ks', 'p': 21790}]}], 'vat': 's', 'vat_rate': 0, 'warnings': []}
         else:
             data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': f'Panel {rng[0]}-{rng[1]}', 'u': 'ks', 'p': 100}]}], 'warnings': []}
+        if 'summary' in data:
+            data['summary'] = f"{body['model']}/{body.get('output_config', {}).get('effort')}"
         # Stejná pravidla jako skutečné API u modelů 5.6: zakázaná nastavení vrací 400.
         bad = [k for k in ('temperature', 'top_p', 'top_k', 'tools', 'tool_choice', 'output_format') if k in body]
         if body.get('thinking', {}).get('type', 'adaptive') != 'adaptive':
