@@ -90,12 +90,57 @@ z, P, F = pack(day(-41), day(-39))
 ok(len(P) == 2 and len(F) == 2, 'faktura se řadí podle vystavení, i když zaplacená není')
 ok(exp(A, day(-400), day(-300)).status_code == 404 and exp(A, 'x', day(0)).status_code == 400 and exp(A, day(0), day(-1)).status_code == 400, 'prázdné a neplatné období')
 
-print('--- 4. Smazání')
+print('--- 4. Výdaje')
+JPG, PDF = b'\xff\xd8\xff\xe0' + b'u' * 900, b'%PDF-1.4 ' + b'x' * 300
+exp_ = lambda c, base='/api/expenses', file=None, id=None, **k: c.request('PUT' if id else 'POST', B + base + (f'/{id}' if id else ''), data={'spent_on': day(-1), 'amount': '1 210,50', 'supplier': 'Stavebniny', 'category': 'material', **k}, files={'file': file} if file else {'x': (None, '')})
+r = exp_(A, file=('účtenka č. 1.jpg', JPG, 'image/jpeg'), vat='210,08', company_id=F1, doc_no='F-77')
+ok(r.status_code == 201, f'výdaj s fotkou účtenky ({r.text[:80]})')
+e1 = r.json()['id']
+for k, why in (({'amount': '0'}, 'nulová částka'), ({'spent_on': day(2)}, 'budoucnost'), ({'spent_on': '2026-02-30'}, 'neexistující den'), ({'supplier': ''}, 'bez dodavatele i popisu'),
+               ({'vat': '5000'}, 'DPH větší než částka'), ({'company_id': FX}, 'cizí firma'), ({'file': ('a.html', b'<script>', 'text/html')}, 'účtenka v HTML'), ({'file': ('a.svg', b'<svg/>', 'image/svg+xml')}, 'účtenka v SVG')):
+    ok(exp_(A, **k).status_code == 400, f'{why} neprojde')
+exp_(A, supplier='=1+1', amount=300, company_id=F2, category='nesmysl')
+li = A.get(B + '/api/expenses').json()
+ok(li['count'] == 2 and {x['category'] for x in li['expenses']} == {'material', 'ostatni'} and 'file_key' not in str(li) and 'tenant_id' not in str(li), 'seznam bez interních klíčů')
+ok(A.get(B + f'/api/expenses/{e1}/file').content == JPG, 'účtenku si řemeslník otevře')
+ok(X.get(B + '/api/expenses').json()['count'] == 0 and [X.get(B + f'/api/expenses/{e1}/file').status_code, X.delete(B + f'/api/expenses/{e1}').status_code, exp_(X, id=e1).status_code] == [404] * 3, 'cizí výdaj nejde číst, změnit ani smazat')
+key = sql(f"SELECT file_key AS k FROM expenses WHERE id = '{e1}'")[0]['k']
+ok(key.startswith('t/' + sql(f"SELECT tenant_id AS t FROM expenses WHERE id = '{e1}'")[0]['t'] + '/'), 'účtenka leží ve složce účtu')
+ok(exp_(A, id=e1, amount=1000, company_id=F1).status_code == 200 and A.get(B + f'/api/expenses/{e1}/file').content == JPG, 'úprava bez nové účtenky tu starou nechá')
+ok(exp_(A, id=e1, amount=1000, company_id=F1, file=('n.pdf', PDF, 'application/pdf')).status_code == 200 and A.get(B + f'/api/expenses/{e1}/file').content == PDF, 'nová účtenka nahradí starou')
+z, _, _ = pack(day(-3), day(0))
+V = list(csv.reader(io.StringIO(z.read('vydaje.csv').decode('utf-8-sig')), delimiter=';'))
+ok(V[-1][6] == '1300' and any(x[2] == "'=1+1" for x in V) and len([n for n in z.namelist() if n.startswith('uctenky/')]) == 1, f'v podkladech jsou výdaje, součet i účtenka ({V[-1]})')
+z, _, _ = pack(day(-3), day(0), company=F2)
+ok(b'Stavebniny' not in z.read('vydaje.csv'), 'výdaj první firmy není v podkladech druhé')
+z = zipfile.ZipFile(io.BytesIO(A.get(B + '/api/account/export').content))
+ok(any(n.startswith('uctenky/') for n in z.namelist()) and b'file_key' not in z.read('data.json'), 'export účtu obsahuje i účtenky')
+
+print('--- 5. Výdaje Krafta v adminu')
+reg = client(f'10.41.{run % 250}.3')
+reg.post(B + '/api/auth/register', json={'email': f'adm{run}@x.cz', 'password': PW})
+sql("DELETE FROM users WHERE email = 'boss@x.cz'")
+sql(f"UPDATE users SET email = 'boss@x.cz' WHERE email = 'adm{run}@x.cz'")
+ADM = client(f'10.41.{run % 250}.3')
+ADM.post(B + '/api/auth/login', json={'email': 'boss@x.cz', 'password': PW})
+P_ = '/api/admin/expenses'
+ok([A.get(B + P_).status_code, exp_(A, P_).status_code, A.get(B + '/api/admin/accountant', params={'from': day(-3), 'to': day(0)}).status_code] == [404] * 3, 'řemeslník se k výdajům Krafta nedostane')
+r = exp_(ADM, P_, supplier='Cloudflare', category='hosting', amount=105, file=('c.pdf', PDF, 'application/pdf'))
+pe = r.json().get('id')
+ok(r.status_code == 201 and ADM.get(B + P_).json()['count'] == 1 and ADM.get(B + '/api/expenses').json()['count'] == 0, 'výdaj Krafta je oddělený od výdajů účtu správce')
+ok(ADM.get(B + f'{P_}/{e1}/file').status_code == 404 and ADM.get(B + f'{P_}/{pe}/file').content == PDF, 'adminová cesta nevydá účtenku řemeslníka')
+r = ADM.get(B + '/api/admin/accountant', params={'from': day(-3), 'to': day(0)})
+z = zipfile.ZipFile(io.BytesIO(r.content))
+ok(r.status_code == 200 and 'Cloudflare' in z.read('vydaje.csv').decode() and 'Stavebniny' not in z.read('vydaje.csv').decode(), 'podklady Krafta mají jen výdaje Krafta')
+ok(ADM.delete(B + f'{P_}/{pe}').status_code == 200 and ADM.get(B + P_).json()['count'] == 0, 'výdaj Krafta jde smazat')
+
+print('--- 6. Smazání')
 ok(A.delete(B + f'/api/payments/{pid}').status_code == 200 and state(q2) == 'open', 'po smazání platby je faktura zase nezaplacená')
 A.delete(B + f'/api/quotes/{q1}')
 ok(sql(f"SELECT COUNT(*) AS n FROM payments WHERE quote_id = '{q1}'")[0]['n'] == 0, 's nabídkou zmizí i její platby')
 pay(A, q2, 100)
 ok(A.post(B + '/api/account/delete', json={'password': PW}).status_code == 200 and sql('SELECT COUNT(*) AS n FROM payments')[0]['n'] == 0, 'se smazáním účtu zmizí i platby')
+ok(sql('SELECT COUNT(*) AS n FROM expenses')[0]['n'] == 0, 'a výdaje')
 
 if FAILS:
     print(f'\n{len(FAILS)} TESTŮ SELHALO'); sys.exit(1)
