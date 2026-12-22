@@ -12,7 +12,7 @@ Krafto je aplikace na cenové nabídky pro řemeslníky. Běží na ní skutečn
 
 - Izolace účtů je nejdůležitější pravidlo, protože chyba by jednomu řemeslníkovi ukázala ceny a zákazníky druhého. Každý SQL dotaz nad daty má `tenant_id = ?` se `session.tenantId`. Účet ani vlastnictví neber z těla požadavku a odkazy na jiné záznamy (company_id, item_id, quote_id, sady) ověř proti stejnému účtu.
 - Soubory v R2 patří pod `t/<tenant_id>/`. Zálohy databáze jsou pod `sys/backup/` a přes API se nevydávají.
-- Nová tabulka s daty uživatelů má sloupec `tenant_id` a index. Schéma měň novou migrací v `migrations/`; staré needituj, na ostré databázi už proběhly.
+- Nová tabulka s daty uživatelů má sloupec `tenant_id` a index. Patří i do `TENANT_TABLES` v `src/account.js`, jinak by po smazání účtu její data zůstala. Schéma měň novou migrací v `migrations/`; staré needituj, na ostré databázi už proběhly.
 - Ceny a množství počítá kód, AI vrací jen data podle schématu.
 - Tajné hodnoty jsou jen v Cloudflaru (Variables and Secrets), ne v repozitáři ani v chatu.
 
