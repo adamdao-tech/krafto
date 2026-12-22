@@ -18,6 +18,9 @@ class H(BaseHTTPRequestHandler):
             time.sleep(DELAY)
         if 'Ceník řemeslníka' in texts:
             data = {'summary': 'Plot', 'lines': [{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': 2, 'reason': 'r'}], 'questions': []}
+            if 'obklad-material' in texts:
+                data['lines'] = [{'item_no': 0, 'name': 'Obklad 30×60 – materiál', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'},
+                                 {'item_no': 0, 'name': 'Penetrace podkladu stěn', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'}]
             job = texts.split('Popis zakázky od řemeslníka:')[-1].split('Navrhni položky')[0]
             # „plot1 25“ v popisu → AI použije sadu; „neznama 5“ → zkratka, kterou účet nemá.
             kits = [{'code': c, 'amount': float(n), 'reason': 'z popisu'} for c, n in re.findall(r'\b(plot1|neznama) (\d+)', job)]

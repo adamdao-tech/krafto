@@ -329,6 +329,9 @@ export async function proposeLines(env, { text, images, catalog, kits = [], trad
         'Množství spočítej z rozměrů v popisu a postup napiš do reason. ' +
         'Přidej i příslušenství, které k takové zakázce běžně patří (např. u plotu sloupky, vzpěry do rohů a na konce, napínací drát, beton pod sloupky), ' +
         'i když ho řemeslník nezmínil; množství odhadni podle běžné praxe a do reason napiš „ověřte“ a z čeho odhad vychází. ' +
+        'Co v popisu není a nejde odhadnout z rozměrů (vzdálenost pro dopravu, druh nebo cena materiálu, který vybírá zákazník), nedávej do lines, ale zeptej se v questions. ' +
+        'Položku mimo ceník přidej jen tehdy, když by bez ní zakázka nešla udělat, a každou položku uveď jen jednou. ' +
+        'Množství uváděj v jednotce položky z ceníku, tedy pytle a balení v kusech, ne v kilogramech. ' +
         'Rozměry z fotek jen odhaduj a označ „ověřte“. ' +
         'Do questions dej nejvýš 4 nejdůležitější otázky, a to jen na údaje, které výrazně mění množství nebo cenu. Na nic, co jde rozumně odhadnout, se neptej.' +
         (tradeHint ? `\n\nObor řemeslníka: ${tradeHint}` : ''),
