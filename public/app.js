@@ -2278,12 +2278,16 @@ async function openSendDialog(kind = 'quote') {
       <button type="button" data-act="sendSelf">Poslat jen sobě</button>
       <button type="submit" class="primary">Odeslat zákazníkovi</button>
     </div>
-  </form>`;
+    <div class="own-offer">
+      <p class="muted small">Nebo ji pošlete ze svého e-mailu, bez zadávání hesla.</p>
+      <button type="button" data-act="ownMail">Odeslat ze svého e-mailu</button>
+    </div>
+  </form><div id="ownBox" class="own-box" hidden></div>`;
   dlg.showModal();
   if (!q.customer_email) $('input[name=to]', dlg).focus();
   api('GET', `/api/quotes/${encodeURIComponent(q.id)}/emails`).then((r) => {
     const log = $('#sentLog');
-    if (log && r.emails.length) log.innerHTML = r.emails.slice(0, 5).map((m) => `<li>${m.status === 'sent' ? 'Odesláno' : 'Neodešlo'} ${new Date(m.created).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })} na ${esc(m.to_addr)}</li>`).join('');
+    if (log && r.emails.length) log.innerHTML = r.emails.slice(0, 5).map((m) => `<li>${m.status === 'own' ? 'Odesláno z vašeho e-mailu' : m.status === 'sent' ? 'Odesláno' : 'Neodešlo'} ${new Date(m.created).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })}${m.to_addr ? ` na ${esc(m.to_addr)}` : ''}</li>`).join('');
   }).catch(() => {});
 }
 
@@ -2302,6 +2306,95 @@ async function sendQuote(form, self) {
       if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
       if (r.share_token && !S.quote.share_token) { S.quote.share_token = r.share_token; if (S.docView === 'quote') showDocView('quote'); }
     }
+  } catch (e) { toast(e.message); }
+  busy(btn, false);
+}
+
+// ---------- Odeslání z vlastní pošty ----------
+// V mobilu se otevře sdílení s připojeným PDF, na počítači poštovní program (mailto přílohu neumí, proto odkaz).
+// Prohlížeč pustí sdílení jen hned po klepnutí, takže se PDF a odkaz připraví předem a sdílí se až dalším tlačítkem.
+async function ownMail(btn) {
+  const form = btn.closest('form');
+  const kind = S.sendKind || 'quote';
+  const q = S.quote;
+  const to = form.to.value.trim();
+  if (to && !form.to.reportValidity()) return;
+  busy(btn, true, 'Připravuji…');
+  try {
+    let url = '';
+    if (form.link && form.link.checked) {
+      url = (await api('POST', `/api/quotes/${encodeURIComponent(q.id)}/share`)).url;
+      q.share_token = url.split('/n/')[1];
+    }
+    let file = null;
+    if (isTouch() && navigator.canShare) {
+      const res = await fetch(docUrl(kind));
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'PDF se nepodařilo připravit. Zkuste to znovu.');
+      const name = `${kind === 'invoice' ? `Faktura-${q.invoice_no}` : `Nabidka-${q.number}`}`.replace(/[^\w-]/g, '');
+      const f = new File([await res.blob()], `${name}.pdf`, { type: 'application/pdf' });
+      if (navigator.canShare({ files: [f] })) file = f;
+    }
+    const std = defaultMessage(kind).trim();
+    let text = form.message.value.trim() || std;
+    // Bez přílohy by výchozí věta „v příloze posílám“ nebyla pravda.
+    if (!file && url && text === std) text = std.replace('v příloze posílám', 'posílám');
+    if (url) text += `\n\nNabídku si můžete prohlédnout a přijmout tady:\n${url}`;
+    const subject = `${kind === 'invoice' ? `Faktura ${q.invoice_no}` : `Cenová nabídka ${q.number}`}${q.title ? `: ${q.title}` : ''}`;
+    S.own = { kind, to, text, subject, file, url };
+    showOwnBox();
+  } catch (e) { toast(e.message || 'Nepodařilo se to připravit. Zkuste to znovu.'); }
+  busy(btn, false);
+}
+
+function showOwnBox() {
+  const o = S.own;
+  const what = o.kind === 'invoice' ? 'faktura' : 'nabídka';
+  const enc = (t) => encodeURIComponent(t.replace(/\r?\n/g, '\r\n'));
+  const base = `mailto:${encodeURIComponent(o.to).replace('%40', '@')}?subject=${enc(o.subject)}`;
+  // Některé poštovní programy delší adresu než asi 2 000 znaků uříznou.
+  const full = `${base}&body=${enc(o.text)}`;
+  const long = full.length > 1900;
+  const box = $('#ownBox');
+  box.innerHTML = `<h2>Odeslat ze svého e-mailu</h2>
+    ${o.file ? `<p>Vyberte svou poštu, třeba Gmail nebo Seznam. PDF bude připojené. ${o.to ? 'Adresu zákazníka si zkopírujte a vložte do e-mailu.' : 'Adresu zákazníka doplníte v e-mailu.'}</p>
+      ${o.to ? `<div class="share-row"><input readonly value="${esc(o.to)}" aria-label="E-mail zákazníka"><button type="button" data-act="ownCopy" data-what="to">Kopírovat adresu</button></div>` : ''}
+      <div class="row"><button type="button" class="primary" data-act="ownShare">Vybrat aplikaci</button><button type="button" data-act="ownCopy" data-what="text">Kopírovat text</button></div>`
+    : `<p>Otevře se vaše pošta s připraveným e-mailem. ${o.url ? 'Zákazník v něm najde odkaz na nabídku i s PDF.' : 'PDF si stáhněte a do e-mailu ho připojte, samo se připojit neumí.'}</p>
+      ${long ? '<p class="plan-note">Zpráva je na předvyplnění moc dlouhá. Zkopírujte text a vložte ho do e-mailu.</p>' : ''}
+      <div class="row"><a class="btn primary" href="${esc(long ? base : full)}" target="_blank" rel="noopener" data-act="ownOpen">Otevřít poštu</a>
+        <button type="button" data-act="ownCopy" data-what="text">Kopírovat text</button>
+        <a class="btn" href="${esc(docUrl(o.kind, true))}" download data-act="ownOpen">Stáhnout PDF</a></div>
+      <p class="muted small">Když se pošta neotevře, zkopírujte text a vložte ho do nového e-mailu.</p>`}
+    ${o.kind === 'quote' && settings().remind === 'customer' ? '<p class="muted small">Automatická připomínka zákazníkovi chodí jen u nabídek odeslaných přes Krafto.</p>' : ''}
+    <div class="own-ask" id="ownAsk" hidden><p><b>Je ${what} odeslaná?</b> Krafto to samo nepozná.</p>
+      <div class="row"><button type="button" class="primary" data-act="ownDone">Ano, je odeslaná</button></div></div>
+    <div class="row"><button type="button" class="quiet" data-act="ownBack">Zpět</button><button type="button" class="quiet" data-act="closeDlg">Zavřít</button></div>`;
+  $('#sendDlg form').hidden = true;
+  box.hidden = false;
+}
+
+const ownAsk = () => { const a = $('#ownAsk'); if (a) { a.hidden = false; a.scrollIntoView({ block: 'nearest' }); } };
+
+async function ownShare() {
+  const o = S.own;
+  try {
+    await navigator.share({ files: [o.file], title: o.subject, text: o.text });
+    ownAsk();
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('Sdílení se neotevřelo. Zkopírujte text a PDF stáhněte z náhledu.');
+  }
+}
+
+async function ownDone(btn) {
+  const o = S.own;
+  busy(btn, true, 'Ukládám…');
+  try {
+    const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/sent-own`, { to: o.to, doc: o.kind });
+    $('#sendDlg').close();
+    toast(o.kind === 'invoice' ? 'Uloženo, faktura je odeslaná.' : 'Uloženo, nabídka je odeslaná.');
+    if (o.to && !S.quote.customer_email) { S.quote.customer_email = o.to; const f = $('[data-q=customer_email]'); if (f) f.value = o.to; scheduleSave(); }
+    if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
+    if (o.url && S.docView === 'quote') showDocView('quote');
   } catch (e) { toast(e.message); }
   busy(btn, false);
 }
@@ -2937,6 +3030,16 @@ const actions = {
   issueInvoice: (el) => issueInvoice(el),
   sendSelf: (el) => sendQuote(el.closest('form'), true),
   closeDlg: (el) => el.closest('dialog').close(),
+  ownMail,
+  ownShare,
+  ownDone,
+  ownOpen: ownAsk,
+  ownBack: () => { $('#ownBox').hidden = true; $('#sendDlg form').hidden = false; },
+  ownCopy: async (el) => {
+    const addr = el.dataset.what === 'to';
+    try { await navigator.clipboard.writeText(addr ? S.own.to : S.own.text); toast(addr ? 'Adresa zkopírována.' : 'Text zkopírován.'); } catch { toast('Kopírování prohlížeč nepovolil.'); return; }
+    if (!addr) ownAsk();
+  },
   orderPack: (el) => orderPack(el),
   addItemOpen: () => { S.addOpen = true; renderItemsPanel(); $('form[data-form=addItem] [name=name]').focus(); },
   addItemClose: () => { S.addOpen = false; S.addDefaults = null; renderItemsPanel(); },

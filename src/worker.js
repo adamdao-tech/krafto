@@ -1362,6 +1362,30 @@ route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) 
   return json({ ok: true, to: recipients[0], status: !self && kind === 'quote' && q.status === 'koncept' ? 'odeslana' : q.status, share_token: link ? link.split('/n/')[1] : undefined });
 });
 
+// Řemeslník poslal nabídku ze své pošty (sdílení v mobilu, mailto na počítači). Krafto to samo nepozná, proto to potvrdí ručně.
+// V email_log má stav „own“, aby se nepočítala do limitů e-mailů a neposílaly se na ni připomínky zákazníkovi.
+route('POST', '/api/quotes/:id/sent-own', async ({ env, request, session, params }) => {
+  const b = await readJson(request);
+  const to = str(b.to, 200).toLowerCase();
+  if (to && !emailOk(to)) throw new HttpError(400, 'Zadejte platný e-mail zákazníka.');
+  const kind = docKind(b.doc);
+  const q = await env.DB.prepare(
+    'SELECT id, status, invoice_no, (SELECT COUNT(*) FROM quote_lines l WHERE l.quote_id = q.id AND l.tenant_id = q.tenant_id) AS n FROM quotes q WHERE id = ?1 AND tenant_id = ?2'
+  ).bind(params.id, session.tenantId).first();
+  if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
+  if (!q.n) throw new HttpError(400, 'Nabídka nemá žádné položky.');
+  if (kind === 'invoice' && !q.invoice_no) throw noInvoice();
+  await hitLimit(env, `sentown:${session.tenantId}`, 200, 86400000, 'Dnes už je označených odeslání příliš mnoho. Zkuste to zítra.');
+  const stmts = [env.DB.prepare('INSERT INTO email_log (id, tenant_id, quote_id, to_addr, kind, status, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+    .bind(uid(), session.tenantId, q.id, to, kind, 'own', now())];
+  if (kind === 'quote') {
+    stmts.push(env.DB.prepare(`UPDATE quotes SET sent_at = ?3, reminded_at = NULL, status = CASE WHEN status = 'koncept' THEN 'odeslana' ELSE status END
+      WHERE id = ?1 AND tenant_id = ?2`).bind(q.id, session.tenantId, now()));
+  }
+  await env.DB.batch(stmts);
+  return json({ ok: true, status: kind === 'quote' && q.status === 'koncept' ? 'odeslana' : q.status });
+});
+
 // ---------- Odkaz na nabídku pro zákazníka ----------
 
 async function ensureShareToken(env, tenantId, id) {
