@@ -35,8 +35,8 @@ export const PRICES = {
 export const PAID = Object.keys(PRICES);
 
 // Dokoupení AI dotazů navíc k tarifu (jen Profi a Tým). Dotazy nepropadají a čerpají se až po vyčerpání
-// měsíčního limitu tarifu. Cena vychází z průměrné ceny dotazu (cca 0,71 Kč, viz Excel s cenami AI)
-// s rezervou na náročné dotazy s fotkami: i kdyby šly všechny dotazy s fotkami (cca 1 Kč), balíček se nedostane do ztráty.
+// měsíčního limitu tarifu. Dotaz stojí v průměru 0,57 Kč, se 6 fotkami asi 1,02 Kč (měření 22. 12. 2026, bez DPH),
+// takže balíček vydělá, i kdyby šly všechny dotazy s fotkami a připočetlo se 21 % DPH.
 export const PACKS = {
   ai100: { name: 'AI balíček 100 dotazů', calls: 100, price: 149 },
   ai300: { name: 'AI balíček 300 dotazů', calls: 300, price: 399 },

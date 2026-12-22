@@ -16,11 +16,18 @@ class H(BaseHTTPRequestHandler):
         print('call', body['model'], rng, 'cache' if 'cache_control' in json.dumps(body) else '-', flush=True)
         if DELAY:
             time.sleep(DELAY)
-        if 'Ceník řemeslníka' in texts:
+        if 'Přehled ceníku' in texts:
+            bad_step = 'selze-hledani' in texts
+            data = {'needs': 'x' if bad_step else [{'what': 'plotový panel 3D 153 cm antracit', 'search': ['panel 3D 1530 RAL 7016']}, {'what': 'sloupky', 'search': ['sloupek 60x40']}]}
+        elif 'Ceník řemeslníka' in texts:
             data = {'summary': 'Plot', 'lines': [{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': 2, 'reason': 'r'}], 'questions': []}
             if 'obklad-material' in texts:
                 data['lines'] = [{'item_no': 0, 'name': 'Obklad 30×60 – materiál', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'},
                                  {'item_no': 0, 'name': 'Penetrace podkladu stěn', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'}]
+            f = re.search(r'najdi: (.+)', texts)
+            if f:  # vrátí čísla položek, které v poslaném výběru opravdu jsou
+                rows = dict((r.split(' | ')[1], int(r.split(' | ')[0])) for r in re.findall(r'^\d+ \| .+$', texts, re.M))
+                data['lines'] = [{'item_no': rows.get(n.strip(), 0), 'name': 'nenalezeno', 'unit': 'x', 'qty': len(rows), 'reason': 'r'} for n in f.group(1).split(';')]
             job = texts.split('Popis zakázky od řemeslníka:')[-1].split('Navrhni položky')[0]
             # „plot1 25“ v popisu → AI použije sadu; „neznama 5“ → zkratka, kterou účet nemá.
             kits = [{'code': c, 'amount': float(n), 'reason': 'z popisu'} for c, n in re.findall(r'\b(plot1|neznama) (\d+)', job)]
@@ -34,6 +41,8 @@ class H(BaseHTTPRequestHandler):
             data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': 'Panel', 'u': 'ks', 'p': 121}, {'n': 'Brána', 'u': 'ks', 'p': 21790}]}], 'vat': 's', 'vat_rate': 0, 'warnings': []}
         else:
             data = {'groups': [{'c': 'Panely', 'k': 'material', 'rows': [{'n': f'Panel {rng[0]}-{rng[1]}', 'u': 'ks', 'p': 100}]}], 'warnings': []}
+        if 'summary' in data:
+            data['summary'] = f"{body['model']}/{body.get('output_config', {}).get('effort')}"
         # Stejná pravidla jako skutečné API u modelů 5.6: zakázaná nastavení vrací 400.
         bad = [k for k in ('temperature', 'top_p', 'top_k', 'tools', 'tool_choice', 'output_format') if k in body]
         if body.get('thinking', {}).get('type', 'adaptive') != 'adaptive':

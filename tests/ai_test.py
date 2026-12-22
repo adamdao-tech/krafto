@@ -3,7 +3,7 @@
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md).
 """
 import sys, time
-from helpers import ok, client, FAILS, B
+from helpers import ok, sql, client, FAILS, B
 
 PW = 'heslo-bezpecne-1'
 run = str(int(time.time()))[-6:]
@@ -52,6 +52,35 @@ A.post(B + '/api/items/bulk', json={'items': [{'name': n, 'category': c, 'unit':
 l = post('obklad-material').json()['lines']
 ok(l[0]['item_id'] is None and l[0]['unit_price'] == 0, f"materiál mimo ceník se nepřiřadí ke kontejneru ({l[0]['name']})")
 ok(l[1]['name'] == 'Penetrace podkladu' and l[1]['unit_price'] == 35, 'podobný název se stejnou jednotkou (m² = m2) se přiřadí')
+
+print('--- 6. Všechny tarify mají stejnou AI')
+import datetime
+day = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+L = client(f'{net}.8')
+L.post(B + '/api/auth/register', json={'email': f'uroven{run}@x.cz', 'password': PW})
+level = lambda: L.post(B + '/api/ai/intake', json={'text': 'plot', 'images': [], 'plan': 'tym'}).json()['summary']
+want = level()
+ok(want.startswith('claude-'), f'zkušební verze: {want}')
+for plan in ('start', 'profi', 'tym', 'tester'):
+    sql(f"UPDATE tenants SET plan = '{plan}', plan_until = '{day(20)}' WHERE id = (SELECT tenant_id FROM memberships WHERE user_id = (SELECT id FROM users WHERE email = 'uroven{run}@x.cz'))")
+    got = level()
+    ok(got == want, f'{plan}: {got}')
+ok('claude' not in A.get(B + '/api/plans').text, 'veřejný ceník neuvádí modely')
+
+print('--- 7. Velký ceník (2 000 položek)')
+V = client(f'{net}.9')
+V.post(B + '/api/auth/register', json={'email': f'velky{run}@x.cz', 'password': PW})
+big = [{'name': f'{t} výška {1000 + h * 10} mm {c}', 'category': t, 'unit': 'ks', 'price': 100 + h, 'kind': 'material'}
+       for t in ('Plotový panel 3D', 'Plotový panel 2D', 'Sloupek 60×40', 'Sloupek 80×60', 'Branka') for h in range(100) for c in ('pozink', 'RAL 6005', 'RAL 7016', 'RAL 8017')]
+big += [{'name': n, 'category': 'Ostatní', 'unit': u, 'price': 50, 'kind': k} for n, u, k in (('Montáž plotu', 'bm', 'prace'), ('Beton pytel 25 kg', 'pytel', 'beton'), ('Doprava', 'km', 'doprava'))]
+ok(V.post(B + '/api/items/bulk', json={'items': big}).status_code == 201, f'ceník s {len(big)} položkami')
+ask = lambda t: V.post(B + '/api/ai/intake', json={'text': t, 'images': []}).json()['lines']
+want = 'Plotový panel 3D výška 1530 mm RAL 7016;Montáž plotu;Beton pytel 25 kg;Doprava'
+l = ask(f'plot 30 m\nnajdi: {want}')
+ok([x['name'] for x in l] == want.split(';'), f"AI dostane správný panel i práci, beton a dopravu ({[x['name'] for x in l]})")
+ok(l[0]['qty'] <= 160, f"do AI jde nejvýš 160 položek ({l[0]['qty']})")
+l = ask('selze-hledani, plotový panel 3D 1530 RAL 7016\nnajdi: ' + want)
+ok(all(x['item_id'] for x in l), 'když první krok selže, hledá se podle popisu')
 
 if FAILS:
     print(f'\n{len(FAILS)} TESTŮ SELHALO'); sys.exit(1)
