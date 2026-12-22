@@ -931,7 +931,9 @@ async function viewItems() {
   const st = settings();
   render(`
     <div class="head">
-      <div><h1>Ceník</h1><p class="muted">Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([k, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(k, st))} %`).join(', ')} (změníte v <a href="#/nastaveni">Nastavení</a>).</p></div>
+      <div><h1>Ceník</h1><p class="muted">${Object.keys(KIND).every((k) => !kindMarkup(k, st))
+        ? 'Ceny bez DPH. Do nabídky jdou tak, jak jsou. Když máte v ceníku nákupní ceny od dodavatele, nastavte si přirážku v <a href="#/nastaveni">Nastavení</a>.'
+        : `Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([k, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(k, st))} %`).join(', ')} (změníte v <a href="#/nastaveni">Nastavení</a>).`}</p></div>
       <button class="primary" data-act="toggleImport">Nahrát ceník</button>
     </div>
     <section class="section" id="import" ${S.imp.open || !S.items.length ? '' : 'hidden'}></section>
@@ -1303,7 +1305,8 @@ function viewSettings() {
         <label>Splatnost faktur (dní)<input name="dueDays" value="${esc(st.dueDays)}" inputmode="numeric"></label>
         <label class="wide">Výchozí poznámka (nepovinné)<textarea name="quoteNote" rows="2">${esc(st.quoteNote)}</textarea></label>
       </div>
-      <p class="muted small">Obor pomáhá AI lépe pochopit vaše zakázky. Šablona oboru navíc AI řekne, na co se u zakázky ptát, a v Ceníku nabídne vzorové položky. Změna přirážky se projeví u nově přidaných položek, hotové nabídky zůstanou beze změny.</p>
+      <p class="muted small">Přirážka 0 % znamená, že ceny z ceníku jdou do nabídky beze změny. Přirážku nastavte, když máte v ceníku nákupní ceny od dodavatele. Změna přirážky se projeví u nově přidaných položek, hotové nabídky zůstanou beze změny.</p>
+      <p class="muted small">Obor pomáhá AI lépe pochopit vaše zakázky. Šablona oboru navíc AI řekne, na co se u zakázky ptát, a v Ceníku nabídne vzorové položky.</p>
       <h2 class="sub-h">Připomínky nabídek</h2>
       <div class="grid">
         <label>Když zákazník neodpoví<select name="remind">

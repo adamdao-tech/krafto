@@ -29,8 +29,8 @@ const DEFAULT_SETTINGS = {
   remind: 'off',        // připomínka neodpovězené nabídky: off | me (e-mail řemeslníkovi) | customer (zdvořilá připomínka zákazníkovi)
   remindDays: 3,
   settingsSaved: false, // řemeslník aspoň jednou uložil Nastavení (krok průvodce nastavením účtu)
-  markupWork: 30,       // výchozí přirážka na práci v %
-  markupMaterial: 30,   // výchozí přirážka na materiál v %
+  markupWork: 0,        // výchozí přirážka na práci v % (nové účty 0 %, starší mají 30 % uložené, viz migrace 0018)
+  markupMaterial: 0,    // výchozí přirážka na materiál v %
   markupTransport: null, // přirážka na dopravu v %, null = stejná jako na práci
   markupConcrete: null,  // přirážka na beton v %, null = stejná jako na materiál
   vatRate: 21,

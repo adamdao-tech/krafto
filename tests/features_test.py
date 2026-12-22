@@ -161,6 +161,18 @@ ok(set(pl) == {'trial', 'plans', 'packs'} and all(set(p) <= {'id', 'name', 'aiMo
 ok(pl.get('trial') == {'days': 14, 'quotes': 3, 'ai': 15}, f"zkušební verze v ceníku: {pl.get('trial')}")
 ok('max-age=300' in r.headers.get('cache-control', '') and 'public' in r.headers.get('cache-control', ''), f"ceník jde cachovat ({r.headers.get('cache-control')})")
 
+print('--- Výchozí přirážka nového účtu je 0 %')
+M = client(f'10.{int(run) % 200 + 30}.9.9')
+ok(M.post(B + '/api/auth/register', json={'email': f'mk{run}@x.cz', 'password': PW}).status_code == 201, 'registrace nového účtu')
+st = M.get(B + '/api/me').json().get('tenant', {}).get('settings', {})
+ok(st.get('markupWork') == 0 and st.get('markupMaterial') == 0, f"přirážka na práci i materiál 0 % ({st.get('markupWork')}, {st.get('markupMaterial')})")
+it = M.post(B + '/api/items', json={'name': 'Montáž plotu', 'unit': 'bm', 'price': 390, 'kind': 'prace'}).json()
+items = M.get(B + '/api/items').json().get('items', [])
+ok(any(i['name'] == 'Montáž plotu' and i['final_price'] == 390 for i in items), 'cena z ceníku jde do nabídky beze změny (390 Kč)')
+ok(M.put(B + '/api/settings', json={'markupWork': 20}).status_code == 200, 'přirážku jde nastavit')
+items = M.get(B + '/api/items').json().get('items', [])
+ok(any(i['name'] == 'Montáž plotu' and i['final_price'] == 468 for i in items), 'po nastavení 20 % je prodejní cena 468 Kč')
+
 print()
 if FAILS:
     print(f'NEPROŠLO {len(FAILS)} TESTŮ'); sys.exit(1)
