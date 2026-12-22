@@ -711,3 +711,8 @@ form[data-form=kit] > p:first-child { margin-top: 0; }
   .acc-table th:nth-child(3), .acc-table td:nth-child(3), .acc-table th:nth-child(4), .acc-table td:nth-child(4), .acc-table th:nth-child(6), .acc-table td:nth-child(6) { display: none; }
 }
 [data-form='accDelete'] .row { margin-top: 14px; }
+.tile.bad b { color: var(--danger); }
+#invList { margin-bottom: 20px; }
+#payBoxInv .list.plain { margin-bottom: 14px; }
+#payBoxInv form .row { margin-top: 14px; }
+@media (max-width: 420px) { .tile { padding: 12px; } .tile b { font-size: 21px; } }

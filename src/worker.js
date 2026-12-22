@@ -23,6 +23,7 @@ import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parse
 import { runBackup, backupList, dbSize, scheduledBackup, checkBackupAge } from './backup.js';
 import { listAccounts, accountDetail, grant, outreach, aiToday } from './accounts.js';
 import { exportZip, deleteAccount, purgeFiles, purgePending, unpaidInvoices } from './account.js';
+import { listPayments, addPayment, deletePayment, invoiceOverview, invoiceState, accountantZip } from './income.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
 // ---------- Nastavení účtu ----------
@@ -694,10 +695,12 @@ function withTerms(q, settings) {
 
 route('GET', '/api/quotes', async ({ env, session }) => {
   const { results } = await env.DB.prepare(
-    `SELECT id, number, status, title, customer_name, total, vat_payer, invoice_no, created, updated
+    `SELECT id, number, status, title, customer_name, total, vat_payer, invoice_no, invoice_due, created, updated,
+            CASE WHEN invoice_no IS NULL THEN 0 ELSE (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.tenant_id = ?1 AND p.quote_id = quotes.id) END AS paid
        FROM quotes WHERE tenant_id = ?1 ORDER BY created DESC LIMIT 500`
   ).bind(session.tenantId).all();
-  return json({ quotes: results });
+  const day = pragueDate(now());
+  return json({ quotes: results.map(({ invoice_due, paid, ...q }) => ({ ...q, pay: q.invoice_no ? invoiceState(q.total, paid, invoice_due, day) : null })) });
 });
 
 route('POST', '/api/quotes', async ({ env, session }) => {
@@ -723,8 +726,8 @@ route('POST', '/api/quotes', async ({ env, session }) => {
 });
 
 route('GET', '/api/quotes/:id', async ({ env, session, params }) => {
-  const [q, { settings }] = await Promise.all([loadQuote(env, session.tenantId, params.id), getSettings(env, session.tenantId)]);
-  return json({ quote: withTerms(q, settings) });
+  const [q, { settings }, payments] = await Promise.all([loadQuote(env, session.tenantId, params.id), getSettings(env, session.tenantId), listPayments(env, session.tenantId, params.id)]);
+  return json({ quote: { ...withTerms(q, settings), payments } });
 });
 
 route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
@@ -1222,6 +1225,24 @@ route('POST', '/api/quotes/:id/invoice', async ({ env, request, session, params 
       WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL`
   ).bind(params.id, session.tenantId, number, issued, duzp, due, now()).run();
   return json({ invoice_no: number, invoice_issued: issued, invoice_duzp: duzp, invoice_due: due, status: 'fakturovana' });
+});
+
+// ---------- Faktury: platby, přehled a podklady pro účetní ----------
+
+route('POST', '/api/quotes/:id/payments', async ({ env, request, session, params }) =>
+  json({ payments: await addPayment(env, session.tenantId, params.id, await readJson(request)) }, 201));
+
+route('DELETE', '/api/payments/:id', async ({ env, session, params }) => json({ payments: await deletePayment(env, session.tenantId, params.id) }));
+
+route('GET', '/api/invoices', async ({ env, session }) => json(await invoiceOverview(env, session.tenantId)));
+
+route('GET', '/api/invoices/export', async ({ env, session, url }) => {
+  await hitLimit(env, `accexp:${session.tenantId}`, 20, 3600000, 'Podklady jde stáhnout nejvýš 20× za hodinu.');
+  const body = await accountantZip(env, session.tenantId, url.searchParams);
+  return new Response(body, { headers: {
+    'content-type': 'application/zip', 'content-disposition': `attachment; filename="podklady-${url.searchParams.get('from')}-${url.searchParams.get('to')}.zip"`,
+    'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+  } });
 });
 
 route('GET', '/api/quotes/:id/pdf', async ({ env, session, params, url }) => {

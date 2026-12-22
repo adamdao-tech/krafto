@@ -2,21 +2,16 @@
 // nebo z adminové cesty, nikdy z těla požadavku.
 import { HttpError, now } from './util.js';
 import { zipStream } from './zip.js';
+import { csv } from './csv.js';
 
 const enc = new TextEncoder();
 
 // Tabulky s daty účtu. Nová tabulka s tenant_id patří i sem (hlídá to tests/account_test.py).
 // Pořadí je pořadí mazání: nejdřív to, co na ostatní odkazuje.
-export const TENANT_TABLES = ['quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'companies', 'email_log', 'subscriptions'];
+export const TENANT_TABLES = ['payments', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'companies', 'email_log', 'subscriptions'];
 
 // ---------- Export ----------
 
-const cell = (v) => {
-  let s = v == null ? '' : typeof v === 'number' ? String(v).replace('.', ',') : String(v);
-  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`; // ať Excel text nespustí jako vzorec
-  return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-const csv = (head, rows) => enc.encode(`\uFEFF${[head, ...rows].map((r) => r.map(cell).join(';')).join('\r\n')}\r\n`);
 const safe = (s, max = 60) => String(s || '').replace(/[^\p{L}\p{N}._ -]+/gu, '-').replace(/^[.\s]+/, '').slice(0, max) || 'soubor';
 const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : '');
 
