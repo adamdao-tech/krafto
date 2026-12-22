@@ -13,6 +13,7 @@ python3 tests/flows_test.py
 python3 tests/billing_test.py    # limity požadavků (Rate Limiting) a fakturace Krafta v adminu
 python3 tests/support_test.py    # zkušební verze na 14 dní a podpora s tikety
 python3 tests/ai_test.py         # převod cen s DPH při importu ceníku počítá aplikace
+#   tests/mimo_obor.js – dotazy mimo zakázky na skutečném modelu, spouští se ručně v konzoli na dev.krafto.cz (po změně modelu nebo pokynů)
 python3 tests/kits_test.py       # sady položek pod zkratkou: výpočet, izolace účtů, AI, výměna ceníku
 python3 tests/photos_test.py     # fotky z rychlého zadání se uloží k nabídce (potřebuje Playwright s Chromiem)
 python3 tests/account_test.py    # správa účtů, prodloužení zkušební verze, export a smazání účtu

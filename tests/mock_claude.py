@@ -21,6 +21,9 @@ class H(BaseHTTPRequestHandler):
             data = {'needs': 'x' if bad_step else [{'what': 'plotový panel 3D 153 cm antracit', 'search': ['panel 3D 1530 RAL 7016']}, {'what': 'sloupky', 'search': ['sloupek 60x40']}]}
         elif 'Ceník řemeslníka' in texts:
             data = {'summary': 'Plot', 'lines': [{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': 2, 'reason': 'r'}], 'questions': []}
+            data['off_topic'] = 'mimo-obor' in texts
+            if 'mimo-obor' in texts:  # nejhorší případ: model dotaz označí, ale stejně na něj odpoví
+                data.update(lines=[{'item_no': 0, 'name': 'RECEPT mouka 250 g', 'unit': 'g', 'qty': 250, 'reason': 'RECEPT pečte'}], questions=['RECEPT chcete kakao?'])
             if 'obklad-material' in texts:
                 data['lines'] = [{'item_no': 0, 'name': 'Obklad 30×60 – materiál', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'},
                                  {'item_no': 0, 'name': 'Penetrace podkladu stěn', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'}]
