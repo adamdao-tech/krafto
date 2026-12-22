@@ -124,6 +124,8 @@ X.post(B + '/api/auth/register', json={'email': f'cizi{run}@x.cz', 'password': P
 ok(X.post(B + '/api/2fa/disable', json={'password': PW, 'code': rec[2]}).status_code == 409, 'cizí účet záložní kódy jiného nepoužije')
 
 print('--- 4. Zálohy a úložiště')
+P.post(B + '/api/items/bulk', json={'items': [{'name': f"Položka {i} s 'uvozovkou' a ěščř", 'category': 'Záloha', 'unit': 'ks', 'price': i, 'kind': 'material'} for i in range(1200)]})
+count_items = sql('SELECT COUNT(*) AS n FROM price_items')[0]['n']
 ok(P.get(B + '/api/admin/storage').status_code in (403, 404), 'zákazník úložiště adminu neuvidí')
 ok(P.post(B + '/api/admin/backup').status_code in (403, 404), 'zákazník zálohu nespustí')
 r = ADM.post(B + '/api/admin/backup')
@@ -144,9 +146,20 @@ try:
     users = db.execute('SELECT COUNT(*) FROM users').fetchone()[0]
     tenants = db.execute('SELECT COUNT(*) FROM tenants').fetchone()[0]
     ok(users >= 5 and tenants >= 5, f'záloha jde obnovit do prázdné databáze ({users} uživatelů, {tenants} účtů)')
+    got = db.execute('SELECT COUNT(*), COUNT(DISTINCT id) FROM price_items').fetchone()
+    ok(got == (count_items, count_items) and count_items >= 1200, f'záloha po částech má všechny položky a žádnou dvakrát ({got}, v databázi {count_items})')
     ok('totp_secret' in dump and 'ai_extra' in dump, 'záloha obsahuje i nové sloupce')
 except Exception as e:
     ok(False, f'obnova zálohy: {e}')
+stale = lambda: len(sql("SELECT id FROM error_log WHERE path = 'cron:backup'"))
+n0 = stale()
+requests.get(B + '/__scheduled?cron=7+8+*+*+*')
+time.sleep(1)
+ok(stale() == n0, 'ranní kontrola čerstvou zálohu nehlásí')
+subprocess.run(['npx', 'wrangler', 'r2', 'object', 'delete', 'krafto-files/sys/backup/denni.sql.gz', '--local', '-c', 'wrangler.mock.jsonc'], capture_output=True, cwd=ROOT)
+requests.get(B + '/__scheduled?cron=7+8+*+*+*')
+time.sleep(1)
+ok(stale() == n0 + 1, 'ranní kontrola ohlásí chybějící zálohu')
 ok(ADM.get(B + '/api/files/..%2Fsys%2Fbackup%2Fdenni.sql.gz').status_code == 404, 'záloha nejde stáhnout přes API souborů')
 
 print('--- 5. Veřejný ceník tarifů (/api/plans)')
