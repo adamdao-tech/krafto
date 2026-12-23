@@ -36,7 +36,7 @@ export function quoteDocHtml(q, c) {
   return `<div class="doc">
     <div class="doc-head"><h1>Cenová nabídka</h1><div class="docno">č. ${esc(q.number)}</div></div>
     <div class="parties">
-      ${party('Dodavatel', c.name, [c.street, [c.zip, c.city].filter(Boolean).join(' '), c.ico && `IČO: ${c.ico}`, c.dic && `DIČ: ${c.dic}`, c.phone && `Tel.: ${c.phone}`, c.email])}
+      ${party('Dodavatel', c.name, [c.street, [c.zip, c.city].filter(Boolean).join(' '), c.ico && `IČO: ${c.ico}`, c.dic && `DIČ: ${c.dic}`, vatPayer ? 'Plátce DPH' : 'Neplátce DPH', c.phone && `Tel.: ${c.phone}`, c.email])}
       ${party('Odběratel', q.customer_name, [q.customer_address, q.customer_ico && `IČO: ${q.customer_ico}`, q.customer_phone && `Tel.: ${q.customer_phone}`, q.customer_email])}
     </div>
     <div class="meta">${meta.map(([k, v]) => `<div>${k}: <b>${esc(v)}</b></div>`).join('')}</div>
@@ -54,7 +54,6 @@ export function quoteDocHtml(q, c) {
     ${q.payment_terms ? `<div class="doc-pay"><div class="lbl">Platební podmínky</div>${multi(q.payment_terms)}</div>` : ''}
     ${q.extra_work ? `<div class="doc-pay"><div class="lbl">Vícepráce</div>${multi(q.extra_work)}</div>` : ''}
     ${q.note ? `<p class="doc-note">${multi(q.note)}</p>` : ''}
-    ${vatPayer ? '' : '<p class="doc-foot">Dodavatel není plátcem DPH.</p>'}
   </div>`;
 }
 

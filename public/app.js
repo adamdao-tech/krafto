@@ -130,6 +130,7 @@ async function route() {
     $('#bar .wordmark').after(b);
   }
   loadNotice();
+  helpCount();
   const isAdmin = !!S.me.user.isAdmin;
   $('#adminTab').hidden = !isAdmin;
   const lo = $('.bar .logout');
@@ -619,6 +620,7 @@ async function viewQuote(id) {
           ? S.companies.map((c) => `<option value="${esc(c.id)}" ${qq.company_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.vat_payer ? ' (plátce DPH)' : ''}</option>`).join('')
           : '<option value="">Nejdřív přidejte firmu v záložce Firmy</option>'}</select></label>
         ${f('valid_until', 'Platná do', 'type="date"')}
+        <div class="wide vat-box">${vatSwitch()}</div>
         <label class="wide">Platební podmínky<textarea data-q="payment_terms" rows="2">${esc(qq.payment_terms)}</textarea>
           <span class="muted small">Když text obsahuje procento (např. „70 % předem“), nabídka ukáže zálohu, doplatek a QR platbu zálohy.</span></label>
         <label class="wide">Vícepráce<textarea data-q="extra_work" rows="2">${esc(qq.extra_work)}</textarea></label>
@@ -661,11 +663,44 @@ async function viewQuote(id) {
 function quoteTotals() {
   const q = S.quote;
   const company = S.companies.find((c) => c.id === q.company_id);
-  const vatPayer = company ? !!company.vat_payer : false;
+  // Plátce DPH se volí na dokladu (vatSwitch), firma dává jen výchozí hodnotu.
+  const vatPayer = company ? !!q.vat_payer : false;
   // Slevy stejně jako discountOf v src/docs.js na serveru: nejdřív podle druhu, pak na celou nabídku; DPH až ze základu po slevě.
   const d = discountOf(q.lines, q.discount_kinds, q.discount_pct);
   const vat = vatPayer ? r2(d.base * toNum(q.vat_rate) / 100) : 0;
   return { vatPayer, subtotal: d.subtotal, pct: d.pct, rows: d.rows, discount: d.discount, base: d.base, vat, total: r2(d.base + vat), rate: q.vat_rate, company };
+}
+
+// Přepínač na dokladu: vystavuji jako plátce, nebo neplátce DPH. Vystavená faktura už se nemění.
+function vatSwitch() {
+  const q = S.quote;
+  const t = quoteTotals();
+  const c = t.company;
+  if (!c || q.invoice_no) return '';
+  const differs = !!c.vat_payer !== t.vatPayer;
+  const opt = (v, l) => `<label><input type="radio" name="vatPayer" value="${v}" data-vat ${t.vatPayer === !!v ? 'checked' : ''}><span>${l}</span></label>`;
+  return `<fieldset class="vat-switch"><legend>DPH na dokladu</legend>
+    <div class="vat-opts">${opt(0, 'Nejsem plátce DPH')}${opt(1, `Jsem plátce DPH (${nf.format(t.rate)} %)`)}</div>
+    ${t.vatPayer && !c.dic ? '<p class="muted small">Firma nemá vyplněné DIČ, na dokladu plátce chybět nesmí. <a href="#/firmy/' + esc(c.id) + '">Doplnit DIČ</a></p>' : ''}
+    ${differs ? `<p class="muted small">U firmy ${esc(c.name)} máte uloženo „${c.vat_payer ? 'plátce DPH' : 'neplátce DPH'}“, tahle volba platí jen pro tento doklad.
+      <button type="button" class="linkish" data-act="vatToCompany">Uložit i k firmě</button></p>` : ''}
+  </fieldset>`;
+}
+function renderVat() {
+  $$('.vat-box').forEach((el) => { el.innerHTML = vatSwitch(); });
+  const dep = $('#vatDep'); if (dep) dep.hidden = !quoteTotals().vatPayer;
+}
+
+// Změna plátcovství mění celkovou cenu, proto se uloží hned (PDF a faktura berou uložené částky).
+async function setVat(on) {
+  S.quote.vat_payer = on ? 1 : 0;
+  updateTotals();
+  renderVat();
+  const chosen = $(`${S.docView && S.docView !== 'edit' ? '#docview' : '#editor'} [data-vat][value="${on ? 1 : 0}"]`);
+  if (chosen) chosen.focus();
+  if (S.docView && S.docView !== 'edit' && $('.paper')) $('.paper').innerHTML = docHtml(S.docView);
+  scheduleSave();
+  await saveNow();
 }
 
 const DISCOUNT_KINDS = { prace: 'práci', material: 'materiál', doprava: 'dopravu', beton: 'beton' };
@@ -779,7 +814,7 @@ function addLine(line) {
 }
 
 // ---------- Ukládání nabídky ----------
-const QUOTE_FIELDS = ['discount_pct', 'discount_kinds', 'company_id', 'status', 'title', 'customer_name', 'customer_address', 'customer_email', 'customer_phone', 'customer_ico', 'valid_until', 'note', 'payment_terms', 'extra_work', 'invoice_issued', 'invoice_duzp', 'invoice_due'];
+const QUOTE_FIELDS = ['vat_payer', 'discount_pct', 'discount_kinds', 'company_id', 'status', 'title', 'customer_name', 'customer_address', 'customer_email', 'customer_phone', 'customer_ico', 'valid_until', 'note', 'payment_terms', 'extra_work', 'invoice_issued', 'invoice_duzp', 'invoice_due'];
 
 function setSaved(text) { const el = $('#saved'); if (el) el.textContent = text; }
 
@@ -800,6 +835,8 @@ async function saveQuote() {
   try {
     const r = await api('PUT', `/api/quotes/${q.id}`, payload);
     const accepted = r.accepted_at && !q.accepted_at;
+    // Přepnutí DPH během ukládání: odpověď na starší uložení ho nesmí vrátit.
+    if (S.save.timer || S.save.again) delete r.vat_payer;
     Object.assign(q, r);
     const sel = $('[data-q=status]'); if (sel && r.status && sel.value !== r.status) sel.value = r.status;
     if (accepted) toast(`Zákazník nabídku přijal${r.accepted_by ? ` (${r.accepted_by})` : ''}.`);
@@ -810,6 +847,15 @@ async function saveQuote() {
   } finally {
     S.save.running = false;
     if (S.save.again) { S.save.again = false; saveQuote(); }
+  }
+}
+
+// Počká, až je uložené úplně všechno (i ukládání, které právě běží).
+async function saveNow() {
+  for (;;) {
+    if (S.save.timer) { clearTimeout(S.save.timer); await saveQuote(); }
+    if (!S.save.running && !S.save.timer) return;
+    await new Promise((r) => setTimeout(r, 50));
   }
 }
 
@@ -1079,7 +1125,7 @@ function docHtml(kind) {
   return `<div class="doc">
     <div class="doc-head"><h1>${title}</h1><div class="docno">č. ${esc(number)}</div></div>
     <div class="parties">
-      ${party('Dodavatel', c.name, [c.street, [c.zip, c.city].filter(Boolean).join(' '), c.ico && `IČO: ${c.ico}`, c.dic && `DIČ: ${c.dic}`, c.phone && `Tel.: ${c.phone}`, c.email])}
+      ${party('Dodavatel', c.name, [c.street, [c.zip, c.city].filter(Boolean).join(' '), c.ico && `IČO: ${c.ico}`, c.dic && `DIČ: ${c.dic}`, t.vatPayer ? 'Plátce DPH' : 'Neplátce DPH', c.phone && `Tel.: ${c.phone}`, c.email])}
       ${party('Odběratel', q.customer_name, [q.customer_address, q.customer_ico && `IČO: ${q.customer_ico}`, q.customer_phone && `Tel.: ${q.customer_phone}`, q.customer_email])}
     </div>
     <div class="meta">${meta.map(([k, v]) => `<div>${k}: <b>${esc(v)}</b></div>`).join('')}</div>
@@ -1099,7 +1145,6 @@ function docHtml(kind) {
     ${!inv && q.payment_terms ? `<div class="doc-pay"><div class="lbl">Platební podmínky</div>${multi(q.payment_terms)}</div>` : ''}
     ${!inv && q.extra_work ? `<div class="doc-pay"><div class="lbl">Vícepráce</div>${multi(q.extra_work)}</div>` : ''}
     ${q.note ? `<p class="doc-note">${multi(q.note)}</p>` : ''}
-    ${t.vatPayer ? '' : '<p class="doc-foot">Dodavatel není plátcem DPH.</p>'}
   </div>`;
 }
 
@@ -1130,6 +1175,7 @@ async function showDocView(view) {
         <label>DUZP<input type="date" id="invDuzp" data-draft="duzp" value="${S.invDraft.duzp}"></label>
         <label>Splatnost<input type="date" id="invDue" data-draft="due" value="${S.invDraft.due}"></label>
       </div>
+      <div class="vat-box">${vatSwitch()}</div>
       <h3>Zaplatil už zákazník zálohu?</h3>
       <p class="muted small">Odečte se od částky k úhradě i od QR platby. ${agreed ? `Podle nabídky má záloha být ${kc(agreed.amount)}. ` : ''}Když nic nezaplatil, nechte částku prázdnou.</p>
       <div class="grid">
@@ -1137,11 +1183,11 @@ async function showDocView(view) {
         <label>Zaplaceno dne<input type="date" id="depDate" value="${today}" max="${today}"></label>
         <label>Jak zaplatil<select id="depMethod">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
       </div>
-      ${quoteTotals().vatPayer ? '<p class="muted small">Jste plátce DPH: Krafto zálohu jen odečte od částky k úhradě, DPH na faktuře počítá z celé zakázky. Jak zálohu správně vyúčtovat, ověřte s účetní.</p>' : ''}
+      <p class="muted small" id="vatDep" ${quoteTotals().vatPayer ? '' : 'hidden'}>Pro plátce DPH: Krafto zálohu jen odečte od částky k úhradě, DPH na faktuře počítá z celé zakázky. Jak zálohu správně vyúčtovat, ověřte s účetní.</p>
       <div class="row"><button class="primary" data-act="issueInvoice">Vystavit fakturu</button></div>
     </section>`;
   } else {
-    top = `<div class="doc-actions">
+    top = `${inv ? '' : `<div class="vat-box">${vatSwitch()}</div>`}<div class="doc-actions">
       ${inv ? `<label>Vystaveno<input type="date" data-q="invoice_issued" value="${esc(q.invoice_issued)}"></label>
         <label>DUZP<input type="date" data-q="invoice_duzp" value="${esc(q.invoice_duzp)}"></label>
         <label>Splatnost<input type="date" data-q="invoice_due" value="${esc(q.invoice_due)}"></label>` : ''}
@@ -1188,7 +1234,9 @@ function eetNote() {
 async function issueInvoice(btn) {
   busy(btn, true, 'Vystavuji…');
   try {
+    await saveNow();
     const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/invoice`, {
+      vat_payer: !!quoteTotals().vatPayer,
       invoice_issued: $('#invIssued').value, invoice_duzp: $('#invDuzp').value, invoice_due: $('#invDue').value,
       deposit: { amount: $('#depAmount').value, paid_on: $('#depDate').value, method: $('#depMethod').value },
     });
@@ -2744,41 +2792,49 @@ async function deviceLogin(token, quoteId) {
 }
 
 // ---------- Podpora (tikety) ----------
-const TK_CLASS = { nova: '', odpovezeno: 'prijata', uzavreno: 'odeslana' };
-const tkStatus = (st, statuses) => `<span class="status ${TK_CLASS[st] || ''}">${esc((statuses && statuses[st]) || st)}</span>`;
+const TK_CLASS = { nova: 'wait', odpovezeno: 'answered', uzavreno: 'solved' };
+const TK_CATS = [['dotaz', 'Dotaz', 'Nevím, jak něco udělat'], ['chyba', 'Něco nefunguje', 'Chyba nebo divné chování'], ['platby', 'Platby a faktury', 'Tarif, platba, doklad'], ['napad', 'Nápad', 'Co by se v Kraftu hodilo']];
+const tkStatus = (st, statuses) => `<span class="tk-status ${TK_CLASS[st] || ''}">${esc((statuses && statuses[st]) || st)}</span>`;
 const tkWhen = (ms) => new Intl.DateTimeFormat('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
 const tkCount = (n) => `${n} ${n === 1 ? 'zpráva' : n > 1 && n < 5 ? 'zprávy' : 'zpráv'}`;
 
-function tkThread(messages, fileUrl, me) {
-  return `<div class="thread">${messages.map((m) => `<div class="msg ${m.author === 'admin' ? 'admin' : 'user'}">
-    <div class="who">${m.author === 'admin' ? 'Krafto podpora' : esc(me)} · ${tkWhen(m.created)}</div>
-    <p>${esc(m.body)}</p>
-    ${m.file_id ? `<a class="shot" href="${fileUrl(m.file_id)}" target="_blank" rel="noopener"><img src="${fileUrl(m.file_id)}" alt="Přiložený obrázek" loading="lazy"></a>` : ''}
-  </div>`).join('')}</div>`;
+// Počet nepřečtených odpovědí u tlačítka Podpora v liště.
+function helpCount() {
+  const a = $('.bar .help');
+  if (!a) return;
+  const n = (S.me && S.me.unreadTickets) || 0;
+  let c = $('.count', a);
+  if (n && !c) { c = document.createElement('span'); c.className = 'count'; a.append(c); }
+  if (c) { if (n) c.textContent = n; else c.remove(); }
+  a.setAttribute('aria-label', n ? `Podpora, nové odpovědi: ${n}` : 'Podpora');
 }
 
+function tkThread(messages, fileUrl, me, initials) {
+  return `<div class="thread">${messages.map((m) => {
+    const adm = m.author === 'admin';
+    return `<article class="msg ${adm ? 'admin' : 'user'}">
+      <span class="ava" aria-hidden="true">${adm ? 'K' : esc(initials)}</span>
+      <div class="msg-body"><header><b>${adm ? 'Krafto podpora' : esc(me)}</b><time>${tkWhen(m.created)}</time></header>
+      <p>${esc(m.body)}</p>
+      ${m.file_id ? `<a class="shot" href="${fileUrl(m.file_id)}" target="_blank" rel="noopener"><img src="${fileUrl(m.file_id)}" alt="Přiložený obrázek" loading="lazy"></a>` : ''}</div>
+    </article>`;
+  }).join('')}</div>`;
+}
+
+// Boční panel s údaji o požadavku (stejný pro řemeslníka i správce).
+const tkInfo = (rows, extra = '') => `<aside class="section tk-info"><h2>Údaje</h2><dl>${rows.filter(Boolean).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>${extra}</aside>`;
+
 async function viewSupport(id) {
+  if (id === 'novy') return viewNewTicket();
   if (id) return viewTicket(id);
-  const r = await api('GET', '/api/tickets');
+  S.tk = await fresh(api('GET', '/api/tickets'));
+  S.tkFilter = 'open';
+  S.me.unreadTickets = S.tk.tickets.filter((t) => t.unread).length;
+  helpCount();
   render(`
-    <div class="head"><div><h1>Podpora</h1><p class="muted">Když něco nefunguje nebo nevíte, jak dál, napište nám. Odpověď přijde e-mailem a uvidíte ji i tady.</p></div></div>
-    <form class="section" data-form="ticket" novalidate>
-      <h2>Nový požadavek</h2>
-      <div class="grid">
-        <label>Předmět<input id="tkSubject" name="subject" maxlength="150" placeholder="Např. nejde nahrát ceník" required></label>
-        <label>E-mail pro odpověď<input id="tkEmail" name="email" type="email" autocomplete="email" value="${esc(S.me.user.email)}" required></label>
-      </div>
-      <label>Co se stalo<textarea id="tkBody" name="body" rows="6" maxlength="5000" placeholder="Co jste dělali, co se stalo a co jste čekali. Čím víc podrobností, tím rychleji pomůžeme."></textarea></label>
-      <label>Snímek obrazovky (nepovinné)<input id="tkFile" name="file" type="file" accept="image/*"></label>
-      <div class="row"><button class="primary" type="submit">Odeslat požadavek</button></div>
-    </form>
-    <section class="section">
-      <h2>Vaše požadavky</h2>
-      ${r.tickets.length ? `<ul class="list">${r.tickets.map((t) => `<li><a class="item" href="#/podpora/${esc(t.id)}">
-        <span class="no">#${t.number}</span><span class="who">${esc(t.subject)}</span><span class="sum">${tkStatus(t.status, r.statuses)}</span>
-        <span class="meta">aktualizováno ${tkWhen(t.updated)}, odpověď na ${esc(t.email)}</span></a></li>`).join('')}</ul>`
-        : '<p class="muted">Zatím jste nám nepsali.</p>'}
-    </section>
+    <div class="head"><div><h1>Podpora</h1><p class="muted">Napište nám, když něco nefunguje nebo nevíte, jak dál. Odpověď přijde na e-mail a najdete ji i tady.</p></div>
+      <a class="btn primary" href="#/podpora/novy">Nový požadavek</a></div>
+    <div id="tkList"></div>
     <section class="section faq">
       <h2>Časté otázky</h2>
       <details id="eet">
@@ -2786,27 +2842,74 @@ async function viewSupport(id) {
         <p>Od 1. 1. 2027 se v EET 2.0 evidují platby, které zákazník zaplatí při osobním kontaktu: hotově, kartou nebo QR kódem přímo na místě. Fakturu, kterou zákazník zaplatí převodem později, třeba z domova, evidovat nemusíte. Když ale QR kód z faktury naskenuje přímo u vás na zakázce, jde o evidovanou tržbu. Krafto tržby do EET neposílá, zaevidujete je pokladnou nebo státní aplikací MOJE EET. Živnostníci v 1. pásmu paušální daně s příjmy do 1 milionu Kč si mohou zvolit režim EET OFF a tržby neevidovat. Leden 2027 je zkušební měsíc. Zda se vás EET týká, ověřte s účetní nebo na <a href="https://eet.gov.cz" target="_blank" rel="noopener">eet.gov.cz</a>.</p>
       </details>
     </section>`);
+  tkRenderList();
+}
+
+function tkRenderList() {
+  const box = $('#tkList');
+  if (!box) return;
+  const { tickets, statuses, categories } = S.tk;
+  const open = tickets.filter((t) => t.status !== 'uzavreno' || t.unread), done = tickets.filter((t) => !open.includes(t));
+  const list = S.tkFilter === 'done' ? done : open;
+  if (!tickets.length) {
+    box.innerHTML = `<section class="section tk-empty"><h2>Zatím jste nám nepsali</h2><p class="muted">Vaše požadavky a naše odpovědi budou pohromadě tady.</p></section>`;
+    return;
+  }
+  const tab = (k, l, n) => `<button type="button" data-act="tkFilter" data-k="${k}" aria-pressed="${S.tkFilter === k}">${l} <span>${n}</span></button>`;
+  box.innerHTML = `<section class="section tk-box">
+    <div class="tk-filter" role="group" aria-label="Které požadavky zobrazit">${tab('open', 'Otevřené', open.length)}${tab('done', 'Vyřešené', done.length)}</div>
+    ${list.length ? `<ul class="tk-list">${list.map((t) => `<li><a href="#/podpora/${esc(t.id)}" class="${t.unread ? 'unread' : ''}">
+      <span class="t"><b>${esc(t.subject)}</b><small>#${t.number}, ${esc(categories[t.category] || '')}</small></span>
+      <span class="s">${t.unread ? '<span class="tk-new">Nová odpověď</span>' : tkStatus(t.status, statuses)}</span>
+      <time>${tkWhen(t.updated)}</time></a></li>`).join('')}</ul>`
+      : `<p class="muted tk-none">${S.tkFilter === 'done' ? 'Zatím nic vyřešeného.' : 'Nic otevřeného. Všechno je vyřešené.'}</p>`}
+  </section>`;
+}
+
+function viewNewTicket() {
+  render(`
+    <p><a href="#/podpora">← Podpora</a></p>
+    <div class="head"><div><h1>Nový požadavek</h1><p class="muted">Popište, co potřebujete. Čím víc podrobností, tím rychleji pomůžeme.</p></div></div>
+    <form class="section tk-form" data-form="ticket" novalidate>
+      <fieldset class="tk-cats"><legend>Čeho se to týká</legend>${TK_CATS.map(([k, l, d], i) => `<label><input type="radio" name="category" value="${k}" ${i === 0 ? 'checked' : ''}><span><b>${l}</b><small>${d}</small></span></label>`).join('')}</fieldset>
+      <label>Předmět<input id="tkSubject" name="subject" maxlength="150" placeholder="Např. nejde nahrát ceník" required></label>
+      <label>Popis<textarea id="tkBody" name="body" rows="7" maxlength="5000" placeholder="Co jste dělali, co se stalo a co jste čekali."></textarea></label>
+      <div class="grid">
+        <label>Snímek obrazovky (nepovinné)<input id="tkFile" name="file" type="file" accept="image/*"></label>
+        <label>E-mail pro odpověď<input id="tkEmail" name="email" type="email" autocomplete="email" value="${esc(S.me.user.email)}" required></label>
+      </div>
+      <div class="row"><button class="primary" type="submit">Odeslat požadavek</button><a class="btn quiet" href="#/podpora">Zrušit</a></div>
+    </form>`);
 }
 
 async function viewTicket(id) {
-  const r = await api('GET', `/api/tickets/${encodeURIComponent(id)}`);
+  const r = await fresh(api('GET', `/api/tickets/${encodeURIComponent(id)}`));
   const t = r.ticket;
+  if (t.unread) { S.me.unreadTickets = Math.max(0, (S.me.unreadTickets || 0) - 1); helpCount(); }
+  const done = t.status === 'uzavreno';
+  const waiting = t.status === 'nova';
   render(`
     <p><a href="#/podpora">← Podpora</a></p>
-    <div class="head"><div><h1>#${t.number} ${esc(t.subject)}</h1><p class="muted">${tkStatus(t.status, r.statuses)} Odpověď pošleme na ${esc(t.email)}.</p></div></div>
-    <section class="section">${tkThread(r.messages, (f) => `/api/files/${esc(f)}`, 'Vy')}</section>
-    <form class="section" data-form="ticketMsg" data-id="${esc(t.id)}" novalidate>
-      <h2>${t.status === 'uzavreno' ? 'Napsat znovu' : 'Doplnit'}</h2>
-      <label>Zpráva<textarea id="tkMsg" name="body" rows="4" maxlength="5000"></textarea></label>
-      <label>Snímek obrazovky (nepovinné)<input id="tkMsgFile" name="file" type="file" accept="image/*"></label>
-      <div class="row"><button class="primary" type="submit">Odeslat</button></div>
-    </form>`);
+    <div class="head"><div><h1>${esc(t.subject)}</h1><p class="muted">${waiting ? `Zprávu máme. Odpověď pošleme na ${esc(t.email)} a uvidíte ji i tady.` : done ? 'Požadavek je vyřešený. Když napíšete znovu, zase ho otevřeme.' : 'Odpověděli jsme vám. Když to nestačí, napište nám dál.'}</p></div></div>
+    <div class="tk-detail">
+      <div>
+        <section class="section">${tkThread(r.messages, (f) => `/api/files/${esc(f)}`, 'Vy', (S.me.user.email[0] || '?').toUpperCase())}</section>
+        <form class="section tk-form" data-form="ticketMsg" data-id="${esc(t.id)}" novalidate>
+          <label>${done ? 'Napsat znovu' : waiting ? 'Doplnit zprávu' : 'Odpovědět'}<textarea id="tkMsg" name="body" rows="4" maxlength="5000"></textarea></label>
+          <label>Snímek obrazovky (nepovinné)<input id="tkMsgFile" name="file" type="file" accept="image/*"></label>
+          <div class="row"><button class="primary" type="submit">Odeslat</button></div>
+        </form>
+      </div>
+      ${tkInfo([['Stav', tkStatus(t.status, r.statuses)], ['Číslo', `#${t.number}`], ['Týká se', esc(r.categories[t.category] || '')], ['Založeno', tkWhen(t.created)], ['Poslední změna', tkWhen(t.updated)], ['Odpověď na', esc(t.email)]],
+        done ? '' : `<button type="button" data-act="tkResolve" data-id="${esc(t.id)}">Označit za vyřešené</button>`)}
+    </div>`);
 }
 
 // Formulář tiketu: obrázek se zmenší v prohlížeči, přidá se stránka, ze které řemeslník přišel, a prohlížeč.
 async function ticketData(f) {
   const fd = new FormData();
   for (const k of ['subject', 'email', 'body']) { const el = f.elements[k]; if (el) fd.append(k, el.value); }
+  if (f.elements.category) fd.append('category', f.elements.category.value);
   const file = f.elements.file && f.elements.file.files[0];
   if (file) {
     const cv = await loadCanvas(file, 2000);
@@ -2842,7 +2945,7 @@ async function viewAdminTickets() {
     <div class="head"><div><h1>Podpora</h1><p class="muted">Nahoře tikety, které čekají na odpověď. Odpověď odejde e-mailem na adresu z tiketu a řemeslník ji uvidí i v aplikaci.</p></div></div>
     <section class="section">${r.tickets.length ? `<ul class="list">${r.tickets.map((t) => `<li><a class="item" href="#/admin/podpora/${esc(t.id)}">
       <span class="no">#${t.number}</span><span class="who">${esc(t.subject)}</span><span class="sum">${tkStatus(t.status, r.statuses)}</span>
-      <span class="meta">${esc(t.tenant_name)}, ${esc(t.email)}, ${tkCount(t.messages)}, ${tkWhen(t.updated)}</span></a></li>`).join('')}</ul>`
+      <span class="meta">${esc(t.tenant_name)}, ${esc(t.email)}, ${esc(r.categories[t.category] || '')}, ${tkCount(t.messages)}, ${tkWhen(t.updated)}</span></a></li>`).join('')}</ul>`
       : '<p class="muted">Zatím žádné tikety.</p>'}</section>`);
 }
 
@@ -2852,17 +2955,20 @@ async function viewAdminTicket(id) {
   render(`
     ${adminTabs('podpora')}
     <p><a href="#/admin/podpora">← Všechny tikety</a></p>
-    <div class="head"><div><h1>#${t.number} ${esc(t.subject)}</h1>
-      <p class="muted">${tkStatus(t.status, r.statuses)} ${esc(t.tenant_name)}, tarif ${esc(({ free: 'Zkušební', tester: 'Tester' })[t.plan] || PLAN_NAME(t.plan))}, odpověď na <b>${esc(t.email)}</b></p>
-      ${t.context ? `<p class="muted small">${esc(t.context)}</p>` : ''}</div>
-      <div class="row">${t.status !== 'uzavreno' ? `<button class="quiet" data-act="tkStatus" data-id="${esc(t.id)}" data-status="uzavreno">Uzavřít bez odpovědi</button>` : `<button class="quiet" data-act="tkStatus" data-id="${esc(t.id)}" data-status="nova">Znovu otevřít</button>`}</div></div>
-    <section class="section">${tkThread(r.messages, (f) => `/api/admin/ticket-files/${esc(f)}`, 'Řemeslník')}</section>
-    <form class="section" data-form="tkReply" data-id="${esc(t.id)}" novalidate>
-      <h2>Odpověď</h2>
-      <label>Text odpovědi<textarea id="tkReply" name="body" rows="6" placeholder="Dobrý den, …"></textarea></label>
-      <label class="check"><input id="tkClose" type="checkbox" name="close"> Po odeslání tiket uzavřít</label>
-      <div class="row"><button class="primary" type="submit">Odeslat odpověď e-mailem</button></div>
-    </form>`);
+    <div class="head"><div><h1>${esc(t.subject)}</h1></div></div>
+    <div class="tk-detail">
+      <div>
+        <section class="section">${tkThread(r.messages, (f) => `/api/admin/ticket-files/${esc(f)}`, t.tenant_name, (t.email[0] || '?').toUpperCase())}</section>
+        <form class="section tk-form" data-form="tkReply" data-id="${esc(t.id)}" novalidate>
+          <label>Text odpovědi<textarea id="tkReply" name="body" rows="6" placeholder="Dobrý den, …"></textarea></label>
+          <label class="check"><input id="tkClose" type="checkbox" name="close"> Po odeslání označit za vyřešené</label>
+          <div class="row"><button class="primary" type="submit">Odeslat odpověď e-mailem</button></div>
+        </form>
+      </div>
+      ${tkInfo([['Stav', tkStatus(t.status, r.statuses)], ['Číslo', `#${t.number}`], ['Týká se', esc(r.categories[t.category] || '')], ['Účet', esc(t.tenant_name)], ['Tarif', esc(({ free: 'Zkušební', tester: 'Tester' })[t.plan] || PLAN_NAME(t.plan))],
+        ['Odpověď na', esc(t.email)], ['Založeno', tkWhen(t.created)], ['Poslední změna', tkWhen(t.updated)], t.context && ['Odkud psal', `<span class="small">${esc(t.context)}</span>`]],
+        t.status !== 'uzavreno' ? `<button type="button" data-act="tkStatus" data-id="${esc(t.id)}" data-status="uzavreno">Vyřešit bez odpovědi</button>` : `<button type="button" data-act="tkStatus" data-id="${esc(t.id)}" data-status="nova">Znovu otevřít</button>`)}
+    </div>`);
 }
 
 // ---------- Admin: grafy ----------
@@ -3159,6 +3265,23 @@ const actions = {
       viewAdminBilling();
     } catch (e) { toast(e.message); }
   },
+  vatToCompany: async (el) => {
+    const c = quoteTotals().company;
+    if (!c) return;
+    busy(el, true, 'Ukládám…');
+    try {
+      await api('PUT', `/api/companies/${encodeURIComponent(c.id)}`, { ...c, vat_payer: !!S.quote.vat_payer, is_default: !!c.is_default });
+      c.vat_payer = S.quote.vat_payer ? 1 : 0;
+      const o = $(`[data-q=company_id] option[value="${c.id}"]`);
+      if (o) o.textContent = `${c.name}${c.vat_payer ? ' (plátce DPH)' : ''}`;
+      renderVat();
+      toast('Uloženo k firmě, nové nabídky to budou mít stejně.');
+    } catch (e) { toast(e.message); busy(el, false); }
+  },
+  tkFilter: (el) => { S.tkFilter = el.dataset.k; tkRenderList(); },
+  tkResolve: async (el) => {
+    try { await api('POST', `/api/tickets/${encodeURIComponent(el.dataset.id)}/resolve`); toast('Požadavek je vyřešený.'); viewTicket(el.dataset.id); } catch (e) { toast(e.message); }
+  },
   instTab: (el) => { S.instTab = el.dataset.k; const box = $('#install'); if (box) box.innerHTML = installSection(); },
   phoneQr: (el) => openPhoneQr(el.dataset.id || ''),
   tkStatus: async (el) => {
@@ -3363,6 +3486,7 @@ document.addEventListener('input', (e) => {
   if (el.id === 'accQ') { clearTimeout(S.accTimer); S.accTimer = setTimeout(() => refreshAccounts({ q: el.value.trim() }), 250); return; }
   if (el.dataset.q && S.quote) {
     S.quote[el.dataset.q] = el.dataset.q === 'discount_pct' ? Math.min(100, Math.max(0, toNum(el.value))) : el.value;
+    if (el.dataset.q === 'company_id') { const c = S.companies.find((x) => x.id === el.value); S.quote.vat_payer = c && c.vat_payer ? 1 : 0; renderVat(); }
     if (el.dataset.q === 'company_id' || el.dataset.q === 'discount_pct') updateTotals();
     scheduleSave();
     if (S.docView === 'invoice' && el.dataset.q.startsWith('invoice_') && $('.paper')) $('.paper').innerHTML = docHtml('invoice');
@@ -3437,6 +3561,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.id === 'regTrade') { $('#regTradeOther').hidden = el.value !== 'jine'; return; }
+  if ('vat' in el.dataset && S.quote) { setVat(el.value === '1'); return; }
   if (el.id === 'intakePhotos') { addIntakePhotos([...el.files]); el.value = ''; }
   else if (el.id === 'importFile') {
     const picked = [...el.files];
