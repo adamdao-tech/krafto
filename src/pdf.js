@@ -114,7 +114,7 @@ export async function docPdf(kind, q, c) {
   };
   const y1 = party(M, 'Dodavatel', c.name, [
     c.street, [c.zip, c.city].filter(Boolean).join(' '), c.ico && `IČO: ${c.ico}`, c.dic && `DIČ: ${c.dic}`,
-    c.phone && `Tel.: ${c.phone}`, c.email,
+    vatPayer ? 'Plátce DPH' : 'Neplátce DPH', c.phone && `Tel.: ${c.phone}`, c.email,
   ]);
   const y2 = party(M + W / 2 + 12, 'Odběratel', q.customer_name, [
     q.customer_address, q.customer_ico && `IČO: ${q.customer_ico}`, q.customer_phone && `Tel.: ${q.customer_phone}`, q.customer_email,
@@ -248,7 +248,6 @@ export async function docPdf(kind, q, c) {
     y -= 4;
     for (const l of wrap(q.note, reg, 9.5, W)) { ensure(14); text(l, M, y); y -= 13; }
   }
-  if (!vatPayer) { y -= 8; ensure(14); text('Dodavatel není plátcem DPH.', M, y, { color: MUTED }); y -= 14; }
 
   // ---------- Patička na každé straně ----------
   pages.forEach((p, i) => {
