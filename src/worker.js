@@ -15,6 +15,7 @@ import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
 import { czIban, discountOf, dueOf, depositSet, legacyDeposit, DEPOSIT_TYPES } from './docs.js';
 import { snapshotOf, fromVersion, latestVersion, getVersion, listVersions, assertSendable, ensureVersion, publishVersion, acceptVersion, restoreVersion } from './versions.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
+import { addMonths, planAt, remaining, schedule, changeOptions } from './schedule.js';
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
@@ -54,7 +55,7 @@ const DEFAULT_SETTINGS = {
 };
 
 async function getSettings(env, tenantId) {
-  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, ai_extra, quote_extra, plan, plan_until, trial_until FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const row = await env.DB.prepare('SELECT name, settings, status, ai_limit, ai_extra, quote_extra, plan, plan_until, plan_segments, trial_until FROM tenants WHERE id = ?1').bind(tenantId).first();
   if (!row) throw new HttpError(401, 'Účet neexistuje.');
   let s = {};
   try { s = JSON.parse(row.settings || '{}'); } catch { /* poškozené nastavení → výchozí */ }
@@ -62,7 +63,7 @@ async function getSettings(env, tenantId) {
   if (/^Případné vícepráce/.test(s.quoteNote || '')) s.quoteNote = '';
   // Účty z doby, kdy se záloha četla z textu: výchozí záloha odpovídá jejich textu.
   if (s.depositType === undefined && s.quotePayment !== undefined) { const d = legacyDeposit(s.quotePayment); s.depositType = d.type; s.depositValue = d.value; }
-  const ep = effectivePlan(row.plan, row.plan_until);
+  const ep = effectivePlan(row);
   return {
     name: row.name, status: row.status, aiLimit: row.ai_limit, aiExtra: row.ai_extra || 0, quoteExtra: row.quote_extra || 0, plan: ep.plan, planInfo: ep, trialUntil: row.trial_until || null,
     settings: { ...DEFAULT_SETTINGS, ...s },
@@ -361,6 +362,8 @@ route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
   return json({ ok: true }, 200, { 'set-cookie': clearCookie(secure) });
 }, { auth: false });
 
+const planNext = (info) => info.next.map((s) => ({ ...s, name: PLANS[s.plan].name }));
+
 route('GET', '/api/me', async ({ env, session }) => {
   const [{ name, settings, status, plan, planInfo, aiLimit, aiExtra, quoteExtra, trialUntil }, usage, tk, un] = await Promise.all([
     getSettings(env, session.tenantId),
@@ -378,7 +381,7 @@ route('GET', '/api/me', async ({ env, session }) => {
     tenant: { name, settings, status },
     plan: {
       id: plan, name: p.name, quotes: p.quotes == null ? null : p.quotes + quoteExtra, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
-      until: planInfo.until, expired: planInfo.expired, expiredPlan: planInfo.expired ? PLANS[planInfo.stored].name : null,
+      until: planInfo.until, next: planNext(planInfo), expired: planInfo.expired, expiredPlan: planInfo.expired ? PLANS[planInfo.stored].name : null,
       trialUntil: plan === 'free' ? trialUntil : null, trialOver: plan === 'free' ? trialOver(trialUntil) : false,
     },
     mail: !!env.EMAIL,
@@ -1243,6 +1246,7 @@ route('PUT', '/api/admin/tenants/:id', async ({ env, request, params }) => {
   const res = await env.DB.prepare(
     `UPDATE tenants SET status = COALESCE(?2, status), ai_limit = ?3, plan = COALESCE(?4, plan),
             plan_until = CASE WHEN ?4 IS NOT NULL AND ?4 <> plan THEN NULL ELSE plan_until END,
+            plan_segments = CASE WHEN ?4 IS NOT NULL AND ?4 <> plan THEN NULL ELSE plan_segments END,
             trial_until = CASE WHEN ?4 = 'free' AND plan <> 'free' THEN date('now', '+14 days') ELSE trial_until END
       WHERE id = ?1`)
     .bind(params.id, status, aiLimit, plan).run();
@@ -1600,17 +1604,19 @@ async function handlePublic(request, env, url, ctx) {
 const REMIND_CRON = '7 8 * * *';
 // ---------- Připomínky neodpovězených nabídek (zapíná si řemeslník v Nastavení) ----------
 // Jednou denně: nabídky odeslané zákazníkovi před X dny (výchozí 3), které nikdo nepřijal ani nezamítl.
-// Režim „me“: souhrnný e-mail řemeslníkovi. Režim „customer“: zdvořilá připomínka zákazníkovi s odkazem na nabídku.
+// Režim „me“: souhrnný e-mail řemeslníkovi. Režim „customer“: zdvořilá připomínka zákazníkovi s odkazem na nabídku,
+// jen když odkaz platí.
 async function runReminders(env) {
   if (!mailReady(env)) return { sent: 0 };
   const t = now();
   const { results } = await env.DB.prepare(
     `SELECT q.id, q.tenant_id, q.number, q.title, q.total, q.customer_name, q.valid_until, q.company_id,
-            json_extract(t.settings, '$.remind') AS mode, t.plan, t.plan_until, t.name AS tenant_name,
+            json_extract(t.settings, '$.remind') AS mode, t.plan, t.plan_until, t.plan_segments, t.name AS tenant_name,
             (SELECT e.to_addr FROM email_log e WHERE e.tenant_id = q.tenant_id AND e.quote_id = q.id AND e.kind = 'quote' AND e.status = 'sent' ORDER BY e.created DESC LIMIT 1) AS to_addr
        FROM quotes q JOIN tenants t ON t.id = q.tenant_id
       WHERE q.status = 'odeslana' AND q.sent_at IS NOT NULL AND q.reminded_at IS NULL AND q.accepted_at IS NULL AND q.invoice_no IS NULL
         AND t.status = 'active' AND json_extract(t.settings, '$.remind') IN ('me', 'customer')
+        AND (json_extract(t.settings, '$.remind') = 'me' OR q.share_token IS NOT NULL)
         AND q.sent_at < ?1 - COALESCE(json_extract(t.settings, '$.remindDays'), 3) * 86400000
         AND q.sent_at > ?1 - 60 * 86400000
       ORDER BY q.tenant_id LIMIT 300`
@@ -1626,7 +1632,7 @@ async function runReminders(env) {
   for (const [tenantId, list] of byTenant) {
     try {
       const mode = list[0].mode;
-      const plan = effectivePlan(list[0].plan, list[0].plan_until).plan;
+      const plan = effectivePlan(list[0]).plan;
       if (mode === 'me') {
         const to = await ownerEmails(env, tenantId);
         if (!to.length) continue;
@@ -1646,7 +1652,10 @@ async function runReminders(env) {
           if (q.valid_until && q.valid_until < day) continue;
           const senderName = (c && c.name) || r.tenant_name;
           const replyTo = (c && emailOk(c.email || '') && c.email) || (await ownerEmails(env, tenantId))[0];
-          const link = shareUrl(env, await ensureShareToken(env, tenantId, r.id));
+          // Zrušený odkaz připomínka neobnoví: bez platného odkazu se zákazníkovi nepíše.
+          const live = await env.DB.prepare('SELECT share_token FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(r.id, tenantId).first();
+          if (!live || !live.share_token) continue;
+          const link = shareUrl(env, live.share_token);
           const sign = [senderName, c && c.phone, c && c.email].filter(Boolean).map(escHtml).join('<br>');
           await sendMail(env, {
             to: [r.to_addr], fromName: senderName, replyTo, subject: `Připomínka: cenová nabídka ${q.number}${q.title ? `: ${q.title}` : ''}`,
@@ -1700,13 +1709,18 @@ function payment(env, sub) {
 
 const publicSub = (s) => ({
   id: s.id, plan: s.plan, planName: productName(s.plan), pack: isPack(s.plan), months: s.months, amount: s.amount_czk,
-  vs: s.vs, status: s.status, period_from: s.period_from, period_to: s.period_to, created: s.created, paid_at: s.paid_at,
+  vs: s.vs, status: s.status, change: s.change_mode, period_from: s.period_from, period_to: s.period_to, created: s.created, paid_at: s.paid_at,
   invoice_id: s.invoice_id || null, invoice_no: s.invoice_no || null,
 });
 
 async function nextVs(env) {
   const r = await env.DB.prepare('SELECT MAX(CAST(vs AS INTEGER)) AS m FROM subscriptions').first();
   return String(Math.max(Number(r && r.m) || 0, 26000000) + 1);
+}
+
+async function restOf(env, tenantId) {
+  const t = await env.DB.prepare('SELECT plan, plan_until, plan_segments FROM tenants WHERE id = ?1').bind(tenantId).first();
+  return remaining(t, await paidPeriods(env, tenantId));
 }
 
 route('GET', '/api/billing', async ({ env, session }) => {
@@ -1717,9 +1731,13 @@ route('GET', '/api/billing', async ({ env, session }) => {
       WHERE s.tenant_id = ?1 ORDER BY s.created DESC LIMIT 20`
   ).bind(session.tenantId).all();
   const pending = results.find((s) => s.status === 'pending');
+  // Co by se stalo se zbytkem jiného tarifu, kdyby platba dorazila dnes. Počítá server, aplikace jen ukáže výsledek.
+  const rest = planInfo.expired || !PAID.includes(plan) ? [] : await restOf(env, session.tenantId);
+  const change = rest.length ? Object.fromEntries(PAID.map((p) => [p, Object.fromEntries(MONTHS.map((m) => [m, changeOptions(rest, { plan: p, months: m, amount: PRICES[p][m] })]))])) : null;
   return json({
+    change,
     plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, packs: PACK_PLANS.includes(k), prices: PRICES[k] })),
-    current: { id: plan, name: PLANS[plan].name, until: planInfo.until, expired: planInfo.expired, stored: planInfo.stored, aiExtra },
+    current: { id: plan, name: PLANS[plan].name, until: planInfo.until, next: planNext(planInfo), expired: planInfo.expired, stored: planInfo.stored, aiExtra },
     packs: Object.entries(PACKS).map(([id, x]) => ({ id, name: x.name, calls: x.calls, price: x.price })),
     canBuyPacks: PACK_PLANS.includes(plan),
     orders: results.map(publicSub),
@@ -1729,7 +1747,7 @@ route('GET', '/api/billing', async ({ env, session }) => {
 
 route('POST', '/api/billing/order', async ({ env, request, session, ctx }) => {
   const b = await readJson(request);
-  let plan, months, amount;
+  let plan, months, amount, change = 'keep';
   if (b.pack != null) {
     // Dokoupení AI dotazů: jen k aktivnímu tarifu Profi nebo Tým.
     if (!isPack(b.pack)) throw new HttpError(400, 'Vyberte balíček AI dotazů.');
@@ -1741,17 +1759,22 @@ route('POST', '/api/billing/order', async ({ env, request, session, ctx }) => {
     months = MONTHS.includes(Number(b.months)) ? Number(b.months) : null;
     if (!plan || !months) throw new HttpError(400, 'Vyberte tarif a délku předplatného.');
     amount = PRICES[plan][months];
+    if (b.change === 'convert') {
+      const opt = changeOptions(await restOf(env, session.tenantId), { plan, months, amount });
+      if (!opt || !opt.convert) throw new HttpError(400, 'Zbytek tarifu teď přepočítat nejde. Obnovte stránku a vyberte znovu.');
+      change = 'convert';
+    }
   }
   // Každá objednávka posílá e-maily zákazníkovi i nám, proto nejvýš 5 objednávek za den.
   await hitLimit(env, `order:${session.tenantId}`, 5, 86400000, 'Dnes jste vytvořili už 5 objednávek. Pokud potřebujete pomoct, napište na kontakt@krafto.cz.');
   // Nezaplacenou objednávku nahradí nová, ať zákazník nemá víc platebních údajů najednou.
   await env.DB.prepare("UPDATE subscriptions SET status = 'cancelled' WHERE tenant_id = ?1 AND status = 'pending'").bind(session.tenantId).run();
-  const sub = { id: uid(), plan, months, amount_czk: amount, status: 'pending', created: now() };
+  const sub = { id: uid(), plan, months, amount_czk: amount, status: 'pending', change_mode: change, created: now() };
   for (let attempt = 0; ; attempt++) {
     sub.vs = await nextVs(env);
     try {
-      await env.DB.prepare("INSERT INTO subscriptions (id, tenant_id, plan, months, amount_czk, vs, status, source, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 'order', ?7)")
-        .bind(sub.id, session.tenantId, plan, months, sub.amount_czk, sub.vs, sub.created).run();
+      await env.DB.prepare("INSERT INTO subscriptions (id, tenant_id, plan, months, amount_czk, vs, status, source, created, change_mode) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 'order', ?7, ?8)")
+        .bind(sub.id, session.tenantId, plan, months, sub.amount_czk, sub.vs, sub.created, change).run();
       break;
     } catch (e) { if (attempt >= 3) throw e; }
   }
@@ -1769,6 +1792,7 @@ route('DELETE', '/api/billing/order/:id', async ({ env, session, params }) => {
 
 async function orderMails(env, session, sub, pay) {
   const what = isPack(sub.plan) ? PACKS[sub.plan].name : `${PLANS[sub.plan].name} na ${monthsCz(sub.months)}`;
+  const change = sub.change_mode === 'convert' ? 'Zbytek současného tarifu přepočítáme na dny nového podle dne, kdy platba dorazí.' : '';
   const payHtml = pay.configured
     ? `<p>Zaplaťte prosím <b>${escHtml(kc(sub.amount_czk))}</b> na účet <b>${escHtml(pay.account)}</b>, variabilní symbol <b>${escHtml(sub.vs)}</b>.
        QR kód pro platbu najdete v aplikaci v části Předplatné. Tarif zapneme hned, jak platba dorazí.</p>`
@@ -1776,9 +1800,9 @@ async function orderMails(env, session, sub, pay) {
   await sendMail(env, {
     to: [session.email], fromName: 'Krafto', replyTo: 'kontakt@krafto.cz',
     subject: `Objednávka předplatného Krafto ${what}`,
-    html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>děkujeme za objednávku předplatného <b>${escHtml(what)}</b>.</p>${payHtml}<p style="margin:14px 0 0;">Tým Krafto</p>`,
+    html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>děkujeme za objednávku předplatného <b>${escHtml(what)}</b>.</p>${change ? `<p>${change}</p>` : ''}${payHtml}<p style="margin:14px 0 0;">Tým Krafto</p>`,
       'Krafto, cenové nabídky pro řemeslníky. Dotazy na kontakt@krafto.cz.'),
-    text: `Děkujeme za objednávku předplatného ${what}.\nČástka: ${kc(sub.amount_czk)}\n${pay.configured ? `Účet: ${pay.account}\n` : ''}Variabilní symbol: ${sub.vs}\n\nTým Krafto`,
+    text: `Děkujeme za objednávku předplatného ${what}.\n${change ? `${change}\n` : ''}Částka: ${kc(sub.amount_czk)}\n${pay.configured ? `Účet: ${pay.account}\n` : ''}Variabilní symbol: ${sub.vs}\n\nTým Krafto`,
   });
   const admin = String(env.ADMIN_EMAILS || '').split(',').map((x) => x.trim()).filter(emailOk)[0];
   if (admin) {
@@ -1790,36 +1814,56 @@ async function orderMails(env, session, sub, pay) {
   }
 }
 
-function addMonths(isoDate, months) {
-  const d = new Date(`${isoDate}T12:00:00Z`);
-  const day = d.getUTCDate();
-  d.setUTCMonth(d.getUTCMonth() + months);
-  if (d.getUTCDate() < day) d.setUTCDate(0); // 31. 1. + 1 měsíc = 28./29. 2.
-  return d.toISOString().slice(0, 10);
+// Zaplacené platby za tarif, ze kterých se počítá hodnota zbytku u účtů bez uloženého rozvrhu.
+async function paidPeriods(env, tenantId) {
+  const { results } = await env.DB.prepare("SELECT plan, amount_czk, period_from, period_to FROM subscriptions WHERE tenant_id = ?1 AND status = 'paid' AND period_to IS NOT NULL")
+    .bind(tenantId).all();
+  return results;
 }
 
-// Zaplacená objednávka prodlouží tarif: od konce stávajícího předplatného, nebo od dneška.
+// Zaplacená objednávka: stejný tarif se prodlouží, u jiného rozhodne volba zákazníka (viz schedule.js).
+// Zápis platí jen tehdy, když objednávka pořád čeká na platbu a rozvrh mezitím nikdo nezměnil. Jinak se počítá znovu.
 async function activateSubscription(env, sub) {
-  const t = await env.DB.prepare('SELECT plan, plan_until FROM tenants WHERE id = ?1').bind(sub.tenant_id).first();
-  if (!t) throw new HttpError(404, 'Účet nenalezen.');
-  // Zaplacený balíček AI dotazů jen přičte dotazy navíc, tarif ani jeho platnost nemění.
+  const pending = "EXISTS (SELECT 1 FROM subscriptions WHERE id = ?2 AND tenant_id = ?1 AND status = 'pending')";
   if (isPack(sub.plan)) {
-    await env.DB.batch([
-      env.DB.prepare("UPDATE subscriptions SET status = 'paid', paid_at = ?2 WHERE id = ?1").bind(sub.id, now()),
-      env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra + ?2 WHERE id = ?1').bind(sub.tenant_id, PACKS[sub.plan].calls),
+    // Zaplacený balíček AI dotazů jen přičte dotazy navíc, tarif ani jeho platnost nemění.
+    const res = await env.DB.batch([
+      env.DB.prepare(`UPDATE tenants SET ai_extra = ai_extra + ?3 WHERE id = ?1 AND ${pending}`).bind(sub.tenant_id, sub.id, PACKS[sub.plan].calls),
+      env.DB.prepare("UPDATE subscriptions SET status = 'paid', paid_at = ?2 WHERE id = ?1 AND status = 'pending'").bind(sub.id, now()),
     ]);
+    if (!res[0].meta.changes) throw new HttpError(409, 'Objednávka už je zaplacená nebo zrušená.');
     return { pack: sub.plan, calls: PACKS[sub.plan].calls };
   }
-  const day = today();
-  const from = PAID.includes(t.plan) && t.plan_until && t.plan_until >= day ? addMonths(t.plan_until, 0) : day;
-  const to = addMonths(from, sub.months);
-  await env.DB.batch([
-    env.DB.prepare("UPDATE subscriptions SET status = 'paid', paid_at = ?2, period_from = ?3, period_to = ?4 WHERE id = ?1")
-      .bind(sub.id, now(), from, to),
-    env.DB.prepare("UPDATE tenants SET plan = ?2, plan_until = ?3, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = ?1")
-      .bind(sub.tenant_id, sub.plan, to),
-  ]);
-  return { from, to };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const t = await env.DB.prepare('SELECT plan, plan_until, plan_segments FROM tenants WHERE id = ?1').bind(sub.tenant_id).first();
+    if (!t) throw new HttpError(404, 'Účet nenalezen.');
+    const day = today(), rest = remaining(t, await paidPeriods(env, sub.tenant_id), day);
+    const order = { plan: sub.plan, months: sub.months, amount: sub.amount_czk };
+    const plan = (sub.change_mode === 'convert' && schedule(rest, order, 'convert', day)) || schedule(rest, order, 'keep', day);
+    const cur = plan.segments[0];
+    const res = await env.DB.batch([
+      env.DB.prepare(`UPDATE tenants SET plan = ?3, plan_until = ?4, plan_segments = ?5, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END
+         WHERE id = ?1 AND ${pending} AND plan IS ?6 AND plan_until IS ?7 AND plan_segments IS ?8`)
+        .bind(sub.tenant_id, sub.id, cur.plan, cur.to, JSON.stringify(plan.segments), t.plan, t.plan_until, t.plan_segments),
+      env.DB.prepare("UPDATE subscriptions SET status = 'paid', paid_at = ?2, period_from = ?3, period_to = ?4 WHERE id = ?1 AND status = 'pending' AND EXISTS (SELECT 1 FROM tenants WHERE id = ?5 AND plan_segments = ?6)")
+        .bind(sub.id, now(), plan.from, plan.to, sub.tenant_id, JSON.stringify(plan.segments)),
+    ]);
+    if (res[0].meta.changes) return { from: plan.from, to: plan.to, creditDays: plan.creditDays || 0 };
+    const s = await env.DB.prepare('SELECT status FROM subscriptions WHERE id = ?1').bind(sub.id).first();
+    if (!s || s.status !== 'pending') break;
+  }
+  throw new HttpError(409, 'Objednávka už je zaplacená nebo zrušená.');
+}
+
+// Jednou denně posune účty, kterým začal další zaplacený úsek. Aplikace se řídí rozvrhem hned, tohle je kvůli přehledům v adminu.
+async function advancePlans(env) {
+  const { results } = await env.DB.prepare('SELECT id, plan, plan_until, plan_segments FROM tenants WHERE plan_segments IS NOT NULL AND plan_until < ?1').bind(today()).all();
+  for (const t of results) {
+    const a = planAt(t);
+    if (a.until !== t.plan_until) {
+      await env.DB.prepare('UPDATE tenants SET plan = ?2, plan_until = ?3 WHERE id = ?1 AND plan_until IS ?4 AND plan_segments = ?5').bind(t.id, a.plan, a.until, t.plan_until, t.plan_segments).run();
+    }
+  }
 }
 
 // ---------- Admin: předplatné ----------
@@ -1905,7 +1949,7 @@ route('GET', '/api/admin/invoicing', async ({ env, url }) => {
     ).all(),
     env.DB.prepare('SELECT * FROM platform_invoices WHERE issued LIKE ?1 ORDER BY number DESC').bind(`${year}-%`).all(),
     env.DB.prepare(
-      `SELECT t.id, t.name, t.plan, t.plan_until, t.ai_extra,
+      `SELECT t.id, t.name, t.plan, t.plan_until, t.plan_segments, t.ai_extra,
               (SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id ORDER BY m.created LIMIT 1) AS email
          FROM tenants t WHERE t.id IN (SELECT tenant_id FROM subscriptions WHERE status = 'paid')`
     ).all(),
@@ -1928,7 +1972,7 @@ route('GET', '/api/admin/invoicing', async ({ env, url }) => {
     }
   }
   const customers = [...per.values()].sort((a, b) => b.last - a.last).map((t) => ({
-    id: t.id, name: t.name, email: t.email, plan: t.plan, planName: PLANS[planKey(t.plan)].name, until: t.plan_until, aiExtra: t.ai_extra,
+    id: t.id, name: t.name, email: t.email, plan: t.plan, planName: PLANS[planKey(planAt(t).plan)].name, until: planAt(t).until, next: planNext(planAt(t)), aiExtra: t.ai_extra,
     total: t.total, count: t.count, last: t.last ? pragueDate(t.last) : null, payments: t.payments,
   }));
   return json({
@@ -2501,6 +2545,7 @@ export default {
       ctx.waitUntil(runReminders(env).catch((e) => logError(env, 'cron:reminders', 500, e && e.message).catch(() => {})));
       return;
     }
+    ctx.waitUntil(advancePlans(env).catch((e) => logError(env, 'cron:plans', 500, e && e.message).catch(() => {})));
     ctx.waitUntil(purgePending(env).catch((e) => logError(env, 'cron:purge', 500, e && e.message).catch(() => {})));
     ctx.waitUntil(scheduledBackup(env).catch((e) => logError(env, 'cron:backup', 500, e && e.message).catch(() => {})));
   },
