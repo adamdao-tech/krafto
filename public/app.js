@@ -951,10 +951,11 @@ function renderIntake() {
         ${askForm()}
         ${res.lines.length ? `
           ${res.lines.map(propLine).join('')}
+          ${(res.dropped || []).length ? `<p class="muted small" id="dropped">V novém návrhu už není: ${res.dropped.map((o) => `${esc(o.name)} (${kc(o.unit_price)} za ${esc(o.unit)})`).join(', ')}.</p>` : ''}
           ${it.images.length ? `<label class="check"><input type="checkbox" data-keepphotos ${it.keepPhotos === false ? '' : 'checked'}> Uložit k nabídce i fotky (zákazník je neuvidí)</label>` : ''}
           <div class="row" style="margin-top:12px"><button class="primary" data-act="applyIntake">Přidat vybrané do nabídky</button><button class="quiet" data-act="clearIntake">Zahodit návrh</button></div>`
           : res.off_topic ? '<p><b>Tohle není zakázka na nabídku.</b></p><p class="muted">Krafto umí jen naceňovat práci a materiál. Popište, co a kde budete dělat, třeba „vymalovat 80 m², dva nátěry“.</p>'
-          : '<p class="muted">Z popisu se nepodařilo poskládat žádné položky. Doplňte rozměry nebo typ práce a zkuste to znovu.</p>'}
+          : res.questions.length ? '' : '<p class="muted">Z popisu se nepodařilo poskládat žádné položky. Doplňte rozměry nebo typ práce a zkuste to znovu.</p>'}
       </div>` : ''}
   `;
 }
@@ -972,10 +973,43 @@ function propLine(l, i) {
       <label>Druh<select data-pf="kind" data-i="${i}">${l.kind ? '' : '<option value="">Vyberte druh…</option>'}${Object.entries(DISCOUNT_KIND_LABEL).map(([k, v]) => `<option value="${k}" ${l.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Cena za ${esc(l.unit)} (Kč)<input data-pf="unit_price" data-i="${i}" inputmode="decimal" autocomplete="off" value="${toNum(l.unit_price) ? esc(nf.format(l.unit_price)) : ''}" placeholder="doplňte"></label>
       <label class="check"><input type="checkbox" data-pf="save" data-i="${i}" ${l.save ? 'checked' : ''}> Uložit i do ceníku</label></div>`}
+    ${l.prev && !(toNum(l.unit_price) > 0) ? `<p class="prop-prev">Popis se změnil. U položky „${esc(l.prev.name)}“ jste předtím zadali ${kc(l.prev.unit_price)} za ${esc(l.prev.unit)}. Platí cena i teď? <button type="button" class="linkish" data-act="usePrev" data-i="${i}">Použít ${kc(l.prev.unit_price)}</button></p>` : ''}
   </div>`;
 }
 const lineKey = (l) => `${fold(l.name)}|${fold(l.unit)}`;
 const sameLine = (l) => (S.quote ? S.quote.lines.find((x) => (l.item_id && x.item_id === l.item_id) || lineKey(x) === lineKey(l)) : null);
+
+// Co řemeslník v návrhu vyplnil ručně, nesmí nový návrh zahodit. Stejná položka dostane cenu, druh i volby zpátky.
+// Když AI upřesnila název, cena se jen nabídne, protože může jít o jinou věc.
+const words = (s) => new Set(fold(s).split(/[^a-z0-9,.×]+/).filter(Boolean));
+function alike(a, b) {
+  if (fold(a.unit) !== fold(b.unit) || (a.kind && b.kind && a.kind !== b.kind)) return 0;
+  const x = words(a.name), y = words(b.name), same = [...x].filter((w) => y.has(w)).length;
+  return same / Math.min(x.size, y.size) >= 0.75 ? same / Math.max(x.size, y.size) : 0;
+}
+function keepManual(old, lines, dropped) {
+  const seen = new Set();
+  const same = (o) => lines.find((l) => !seen.has(l) && ((l.item_id && l.item_id === o.item_id) || (!l.item_id && !o.item_id && lineKey(l) === lineKey(o))));
+  const rest = [];
+  for (const o of old) {
+    const l = same(o);
+    if (!l) { if (!o.item_id) rest.push(o); continue; }
+    seen.add(l);
+    if (o.touched) l.checked = o.checked;
+    if (o.item_id) continue;
+    for (const k of ['touched', 'save']) if (o[k]) l[k] = o[k];
+    if (toNum(o.unit_price) > 0) l.unit_price = o.unit_price; else if (o.prev) l.prev = o.prev;
+    if (o.kindSet) { l.kind = o.kind; l.kindSet = true; }
+  }
+  // Přejmenované položky: vždy nejpodobnější volný řádek stejného druhu a jednotky.
+  const priced = [...rest.map((o) => (toNum(o.unit_price) > 0 ? { name: o.name, unit: o.unit, kind: o.kind, unit_price: toNum(o.unit_price), save: o.save } : o.prev)).filter(Boolean), ...dropped];
+  const lost = [];
+  for (const o of priced) {
+    const [best] = lines.filter((l) => !l.item_id && !seen.has(l)).map((l) => [alike(o, l), l]).filter(([n]) => n >= 0.5).sort((a, b) => b[0] - a[0]);
+    if (best) { seen.add(best[1]); best[1].prev = o; } else lost.push(o);
+  }
+  return lost;
+}
 
 // Doplňující otázky AI jako formulář. Odpovědi se pošlou spolu s původním popisem.
 function askForm() {
@@ -989,7 +1023,7 @@ function askForm() {
   };
   const main = ask.map((q, i) => [q, i]).filter(([q]) => q.important), rest = ask.map((q, i) => [q, i]).filter(([q]) => !q.important);
   return `<div class="ask"><h3>Upřesněte zakázku</h3>
-    ${main.length ? `<p class="muted small">Bez tohoto se hlavní část nedá přesně spočítat.</p><div class="grid">${main.map(([q, i]) => field(q, i)).join('')}</div>` : ''}
+    ${main.length ? `<p class="muted small">${it.result.lines.length ? 'Bez tohoto se hlavní část nedá přesně spočítat.' : 'Položky navrhneme, jakmile doplníte tyto údaje.'}</p><div class="grid">${main.map(([q, i]) => field(q, i)).join('')}</div>` : ''}
     ${rest.length ? `<p class="muted small">${main.length ? 'Další údaje, které změní cenu. Můžete je přeskočit.' : 'Co nevíte, přeskočte.'}</p><div class="grid">${rest.map(([q, i]) => field(q, i)).join('')}</div>` : ''}
     <div class="row"><button type="button" data-act="reIntake">Dopočítat nabídku</button><span class="muted small ai-left">${aiLeftText()}</span></div></div>`;
 }
@@ -1010,6 +1044,7 @@ async function runIntake(btn, again) {
     if (again) for (const [q, u] of Object.entries(units)) if (u) it.units[q] = u;
     const r = await api('POST', '/api/ai/intake', { text: it.text, images: it.images, answers: answers.map(([q, a]) => ({ q, a: `${a}${it.units[q] ? ` ${it.units[q]}` : ''}` })) });
     r.lines.forEach((l) => { const h = sameLine(l); l.checked = !h || toNum(h.qty) !== toNum(l.qty); });
+    r.dropped = keepManual(it.result ? it.result.lines : [], r.lines, (it.result && it.result.dropped) || []);
     it.result = r;
   } catch (e) {
     toast(e.message);
@@ -1417,6 +1452,10 @@ function shareNote() {
   const q = S.quote, v = (q.versions || [])[0];
   if (!v || !q.share_changed || q.invoice_no) return '';
   const now = quoteTotals().total;
+  // Bez odkazu zákazník poslední verzi online neotevře ani nepřijme, i když v historii zůstává.
+  if (!q.share_token && !v.accepted_at) return `<div class="plan-note ver-note"><p><b>Odkaz pro zákazníka teď není aktivní.</b>
+    Poslední zveřejněná je verze ${v.version} za ${kc(v.total)}, online ji ale nejde otevřít ani přijmout. Od té doby jste nabídku změnili${r2(now) !== r2(v.total) ? `, teď je za ${kc(now)}` : ''}.</p>
+    <div class="row"><button type="button" data-act="publishVer">Zveřejnit verzi ${v.version + 1} a vytvořit odkaz</button><button type="button" class="quiet" data-act="restoreVer" data-v="${v.version}">Vrátit na verzi ${v.version}</button></div></div>`;
   return `<div class="plan-note ver-note"><p><b>${v.accepted_at ? `Zákazník přijal verzi ${v.version} za ${kc(v.total)}.` : `Zákazník má verzi ${v.version} za ${kc(v.total)}.`}</b>
     Od té doby jste nabídku změnili${r2(now) !== r2(v.total) ? `, teď je za ${kc(now)}` : ''}. ${v.accepted_at ? 'Po zveřejnění změn ji bude muset přijmout znovu.' : 'Dokud změny nezveřejníte, uvidí a může přijmout jen tu původní.'}</p>
     <div class="row"><button type="button" data-act="publishVer">Zveřejnit jako verzi ${v.version + 1}</button><button type="button" class="quiet" data-act="restoreVer" data-v="${v.version}">Vrátit na verzi ${v.version}</button></div></div>`;
@@ -1444,7 +1483,7 @@ function shareBox() {
       <div class="share-row"><input readonly value="${esc(url)}" aria-label="Odkaz na nabídku" id="shareUrl">
       <button type="button" data-act="copyShare">Kopírovat</button><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Otevřít</a>
       <button type="button" class="quiet" data-act="unshare">Zrušit odkaz</button></div>`
-    : `<p class="muted">Vytvořte odkaz, který pošlete zákazníkovi třeba přes SMS nebo WhatsApp. Uvidí na něm nabídku a přijme ji jedním tlačítkem. Při odeslání e-mailem se odkaz přidá sám.</p>
+    : `${last ? `<p><b>Odkaz teď není aktivní.</b> Zákazník nabídku online neotevře ani nepřijme. Pro další sdílení vytvořte nový odkaz.</p>` : ''}<p class="muted">Vytvořte odkaz, který pošlete zákazníkovi třeba přes SMS nebo WhatsApp. Uvidí na něm nabídku a přijme ji jedním tlačítkem. Při odeslání e-mailem se odkaz přidá sám.</p>
       <div class="row"><button type="button" data-act="share">Vytvořit odkaz</button></div>`}
     ${versionList()}
   </section>`;
@@ -3518,7 +3557,7 @@ const actions = {
   },
   unshare: async () => {
     if (!confirm('Zrušit odkaz? Zákazník, který ho má, nabídku už neotevře. Nový odkaz můžete kdykoli vytvořit.')) return;
-    try { await api('DELETE', `/api/quotes/${encodeURIComponent(S.quote.id)}/share`); S.quote.share_token = null; showDocView('quote'); toast('Odkaz zrušen.'); } catch (e) { toast(e.message); }
+    try { await api('DELETE', `/api/quotes/${encodeURIComponent(S.quote.id)}/share`); S.quote.share_token = null; renderShareNote(); showDocView('quote'); toast('Odkaz zrušen.'); } catch (e) { toast(e.message); }
   },
   installApp: async () => {
     if (!S.installPrompt) return;
@@ -3631,6 +3670,12 @@ const actions = {
   },
   freeLine: (el) => { const l = S.quote.lines[Number(el.dataset.i)]; if (l) { l.free = 1; l.unit_price = 0; renderLines(); scheduleSave(); } },
   applyIntake: (el) => applyIntake(el),
+  usePrev: (el) => {
+    const l = S.intake.result.lines[Number(el.dataset.i)];
+    if (!l || !l.prev) return;
+    l.unit_price = l.prev.unit_price; l.save = l.save || l.prev.save; l.prev = null;
+    renderIntake();
+  },
   clearIntake: () => { S.intake.result = null; renderIntake(); },
   delIntakeImg: (el) => { S.intake.images.splice(Number(el.dataset.i), 1); renderIntake(); },
   delFile: async (el) => {
@@ -3868,8 +3913,9 @@ document.addEventListener('input', (e) => {
   } else if (el.dataset.pf && S.intake.result) {
     const l = S.intake.result.lines[Number(el.dataset.i)], f = el.dataset.pf;
     l[f] = f === 'save' ? el.checked : f === 'unit_price' ? toNum(el.value) : el.value;
+    if (f === 'kind') l.kindSet = true;
   } else if (el.dataset.prop) {
-    S.intake.result.lines[Number(el.dataset.prop)].checked = el.checked;
+    Object.assign(S.intake.result.lines[Number(el.dataset.prop)], { checked: el.checked, touched: true });
   }
 });
 

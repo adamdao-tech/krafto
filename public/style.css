@@ -852,3 +852,4 @@ form[data-form=kit] > p:first-child { margin-top: 0; }
 #icoErr:empty, #depOver:empty { display: none; }
 .setup-more summary::before { content: '▸'; margin-right: 8px; } .setup-more[open] summary::before { content: '▾'; }
 .row.issue { margin-top: 16px; }
+.prop-prev { grid-column: 2 / 4; margin: 0 0 6px; font-size: 14px; }

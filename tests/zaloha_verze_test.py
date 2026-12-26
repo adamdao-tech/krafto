@@ -175,6 +175,21 @@ with sync_playwright() as p:
     ok(get(q5)['accepted_at'] is None, 'zákazník se starou stránkou novou cenu nepotvrdí')
     cu.click('#potvrzeni button'); cu.wait_for_selector('.pub-box.ok')
     ok(get(q5)['versions'][0]['accepted_at'] and get(q5)['versions'][0]['version'] == 3, 'po kontrole potvrdí verzi 3')
+    print('--- Zrušený odkaz')
+    q6 = new(); put(q6); u6 = A.post(B + f'/api/quotes/{q6}/share', json={'publish': True}).json()['url']
+    put(q6, lines=L([('Práce', 'ks', 1, 120000, 'prace')])); A.post(B + f'/api/quotes/{q6}/share', json={'publish': True})
+    A.post(B + f'/api/quotes/{q6}/versions/1/restore')
+    pg.goto(B + f'/app#/nabidka/{q6}'); pg.wait_for_selector(f"h1:text-is('{get(q6)['number']}')"); pg.click('[data-view=quote]'); pg.wait_for_selector('[data-act=unshare]')
+    ok('Zákazník má verzi 2 za 120 000 Kč' in txt('#docview .ver-note, #shareNote .ver-note'), 'dokud odkaz platí, editor říká, co zákazník vidí')
+    pg.click('[data-act=unshare]'); pg.wait_for_selector('[data-act=share]')
+    for when in ('hned', 'po novém otevření'):
+        page = flat(pg.inner_text('main'))
+        ok('Odkaz pro zákazníka teď není aktivní' in page and 'Odkaz teď není aktivní' in txt('.share') and 'Zákazník má verzi' not in page and 'může přijmout' not in page, f'zrušený odkaz se netváří aktivně ({when})')
+        SHOTS and shot('zruseny-odkaz')
+        pg.reload(); pg.wait_for_selector('[data-view=quote]'); pg.click('[data-view=quote]'); pg.wait_for_selector('.share')
+    ok('Historie verzí (2)' in txt('.share') and X.get(B + '/n/' + u6.split('/n/')[1]).status_code == 404, 'historie zůstane a starý odkaz nefunguje')
+    pg.click('[data-act=publishVer]:visible'); pg.wait_for_selector('#shareUrl')
+    ok('verzi 3 za 100 000 Kč' in txt('.share') and pg.input_value('#shareUrl') != u6 and pg.locator('.ver-note').count() == 0, 'nový odkaz ukazuje novou verzi')
     ok(not errs, f'bez chyb v aplikaci ({errs})')
     b.close()
 

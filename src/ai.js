@@ -280,7 +280,7 @@ const INTAKE_SCHEMA = {
           text: { type: 'string', description: 'Otázka, krátce a srozumitelně (např. „Jak dlouhý je plot?“).' },
           type: { type: 'string', enum: ['number', 'yesno', 'choice', 'text'], description: 'number = číslo s jednotkou, yesno = ano/ne, choice = výběr z options, text = jen když nejde nic z toho.' },
           unit: { type: 'string', description: 'Jednotka u number (m, m2, cm, ks, km), jinak prázdné.' },
-          options: { type: 'array', items: { type: 'string' }, description: '2 až 5 krátkých možností u choice, jinak prázdné pole.' },
+          options: { type: 'array', items: { type: 'string' }, description: '2 až 5 krátkých možností u choice, jinak prázdné pole. Možnost „Nevím“ nepřidávej, aplikace ji nabízí sama.' },
           important: { type: 'boolean', description: 'true, když se bez odpovědi nedá spočítat hlavní část zakázky.' },
         },
         required: ['text', 'type', 'unit', 'options', 'important'],
@@ -370,7 +370,7 @@ export async function planNeeds(env, { text, images, overview, trade, tradeHint 
 export function cleanQuestions(list) {
   return (Array.isArray(list) ? list : []).slice(0, 6).map((q) => {
     const o = q && typeof q === 'object' ? q : { text: q };
-    const options = (Array.isArray(o.options) ? o.options : []).map((x) => String(x).trim().slice(0, 60)).filter(Boolean).slice(0, 5);
+    const options = (Array.isArray(o.options) ? o.options : []).map((x) => String(x).trim().slice(0, 60)).filter((x, i, all) => x && !/^(nev[ií]m|nejsem si jist)/i.test(x) && all.indexOf(x) === i).slice(0, 5);
     const type = o.type === 'choice' && options.length < 2 ? 'text' : ['number', 'yesno', 'choice'].includes(o.type) ? o.type : 'text';
     return { text: String(o.text || '').trim().slice(0, 300), type, unit: type === 'number' ? String(o.unit || '').trim().slice(0, 10) : '', options: type === 'choice' ? options : [], important: o.important === true };
   }).filter((q) => q.text);
