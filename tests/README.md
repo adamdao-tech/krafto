@@ -1,5 +1,31 @@
 # Testy
 
+Všechno spustíš jedním příkazem. Připraví konfiguraci, databázi i náhradní Claude API v dočasné kopii repozitáře, pustí každou sadu na čisté databázi a po sobě uklidí. Vypíše jen výsledky a nepovedené kontroly.
+
+```
+tests/spustit.sh                # všechny sady, asi 5 minut
+tests/spustit.sh kits flows     # jen vybrané
+tests/spustit.sh --server       # jen server na http://127.0.0.1:8787, na ruční zkoušení nebo snímky obrazovky
+```
+
+Je potřeba Node, Python s balíčky `requests` a `playwright` (s Chromiem) a `pdftotext` z balíčku poppler-utils.
+
+| Měníš | Sady |
+| --- | --- |
+| nabídky, slevy, součty, sdílení zákazníkovi | `flows dph security` |
+| faktury, platby, výdaje, podklady pro účetní | `income dph` |
+| vzhled dokladu, PDF, DPH | `dph income flows` |
+| ceník, sady položek | `kits ai security` |
+| AI, import ceníku, fotky z rychlého zadání | `ai photos kits` |
+| tarify, předplatné, fakturace Krafta | `billing support features landing` |
+| přihlášení, hesla, dvoufázové ověření, e-maily | `security features flows` |
+| odeslání nabídky | `flows ownmail` |
+| migrace, tabulky, export a smazání účtu, zálohy | `account security features` |
+| podpora | `support dph` |
+| úvodní stránka | `landing` |
+
+## Ruční spuštění
+
 Bezpečnostní testy běží proti lokálnímu `wrangler dev` a náhradnímu Claude API (žádný skutečný klíč ani kredit).
 
 ```

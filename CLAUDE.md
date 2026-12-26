@@ -18,6 +18,7 @@ Krafto je aplikace na cenové nabídky pro řemeslníky. Běží na ní skutečn
 
 ## Kód a vzhled
 
+- `public/app.js` a `src/worker.js` nečti celé. Oddíl najdeš přes `node .claude/skills/krafto-mapa/scripts/osnova.mjs <slovo>`. Co se musí měnit společně, je ve skillu `krafto-mapa`, postup pro migrace ve skillu `krafto-databaze`.
 - Projekt nemá build krok: `public/` je čisté HTML, CSS a JS, `src/` jsou ES moduly. Framework nebo knihovnu přidej jen po dohodě.
 - CSP zakazuje inline skripty, proto se události v `public/app.js` obsluhují delegací (`data-act`, `data-form`), ne přes `onclick`.
 - Texty v aplikaci jsou česky, přirozeně, s velkým písmenem na začátku věty a bez nápisů verzálkami.
@@ -33,6 +34,6 @@ Krafto je aplikace na cenové nabídky pro řemeslníky. Běží na ní skutečn
 
 ## Testy
 
-- Postup je v `tests/README.md`. Během práce spusť testy k tomu, co měníš, a na konci jednou všechny sady na čisté databázi.
+- Během práce spusť `tests/spustit.sh <sady>` podle tabulky v `tests/README.md` a na konci jednou `tests/spustit.sh`, který projde všechny sady na čisté databázi.
 - U migrací, plateb a izolace účtů ověřuj tak důkladně, jak je potřeba.
 - Udělej, co je v zadání. Když narazíš na něco dalšího, napiš to na konec a neměň to.
