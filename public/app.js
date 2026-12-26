@@ -224,8 +224,9 @@ async function verifyEmail(token) {
   location.hash = '#/nabidky';
 }
 
-// Odkaz na podmínky a zpracování údajů při registraci (zapne se, až budou stránky s údaji provozovatele hotové).
-const LEGAL_NOTE = '';
+// Podmínky a zpracování údajů: u registrace a u objednávky předplatného.
+const LEGAL_LINK = '<a href="/podminky" target="_blank" rel="noopener">obchodními podmínkami</a>';
+const LEGAL_NOTE = `<p class="muted small">Založením účtu souhlasíte s ${LEGAL_LINK}. Jak pracujeme s vašimi údaji, popisuje <a href="/soukromi" target="_blank" rel="noopener">ochrana osobních údajů</a>.</p>`;
 
 // Turnstile (ochrana registrace před boty) se načte, jen když je na serveru zapnutý.
 async function mountTurnstile() {
@@ -2526,6 +2527,7 @@ function renderBilling() {
       </div>
       <p class="muted small">Platí se převodem nebo QR kódem z bankovní aplikace. Tarif zapneme, jakmile platba dorazí na účet. Platbu kartou, Apple Pay a Google Pay připravujeme. Dotazy na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>
     </section>
+    <p class="muted small">Objednáním souhlasíte s ${LEGAL_LINK}. Předplatné se samo neobnovuje a první platbu za tarif na požádání do 14 dnů vrátíme.</p>
     ${b.canBuyPacks && !cur.expired ? `<section class="section">
       <h2>Dokoupit AI dotazy</h2>
       <p class="muted">Dokoupené dotazy se čerpají až po vyčerpání měsíčního limitu tarifu a nepropadají.${cur.aiExtra ? ` Teď máte ${cur.aiExtra} dokoupených.` : ''}</p>
