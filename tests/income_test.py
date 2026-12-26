@@ -7,7 +7,7 @@ run = int(time.time())
 PW = 'Tajne-heslo-123'
 A, X = client(f'10.41.{run % 250}.1'), client(f'10.41.{run % 250}.2')
 for n, c in (('fa', A), ('fx', X)):
-    ok(c.post(B + '/api/auth/register', json={'email': f'{n}{run}@x.cz', 'password': PW}).status_code == 201, f'registrace {n}')
+    ok(c.post(B + '/api/auth/register', json={'terms': True, 'email': f'{n}{run}@x.cz', 'password': PW}).status_code == 201, f'registrace {n}')
 sql("UPDATE tenants SET plan = 'tester'")
 today = datetime.date.today()
 day = lambda n: (today + datetime.timedelta(days=n)).isoformat()
@@ -148,7 +148,7 @@ ok(any(n.startswith('uctenky/') for n in z.namelist()) and b'file_key' not in z.
 
 print('--- 5. Výdaje Krafta v adminu')
 reg = client(f'10.41.{run % 250}.3')
-reg.post(B + '/api/auth/register', json={'email': f'adm{run}@x.cz', 'password': PW})
+reg.post(B + '/api/auth/register', json={'terms': True, 'email': f'adm{run}@x.cz', 'password': PW})
 sql("DELETE FROM users WHERE email = 'boss@x.cz'")
 sql(f"UPDATE users SET email = 'boss@x.cz' WHERE email = 'adm{run}@x.cz'")
 ADM = client(f'10.41.{run % 250}.3')

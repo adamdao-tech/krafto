@@ -7,9 +7,8 @@
   <meta name="description" content="Jaké osobní údaje Krafto zpracovává, proč, jak dlouho a komu je předává.">
   <meta name="theme-color" content="#1C2226">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&display=swap">
+  <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/archivo-latin-ext.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/landing.css">
   <script src="/theme.js"></script>
@@ -44,7 +43,7 @@
 <tr><td>Zprávy pro podporu včetně snímků, stránky a typu prohlížeče</td><td>Vyřešení vašeho dotazu</td><td>Smlouva</td></tr>
 <tr><td>IP adresa, záznamy o přihlášení a chybách, počet dotazů na AI</td><td>Bezpečnost, ochrana před zneužitím a opravy chyb</td><td>Oprávněný zájem</td></tr>
 </tbody></table></div>
-    <p>Údaje neprodáváme a nepoužíváme je k reklamě.</p>
+    <p>Většinu údajů máme přímo od vás. Když zadáte IČO, načteme název a adresu firmy z veřejného registru ARES. Údaje neprodáváme a nepoužíváme je k reklamě.</p>
   </section>
   <section id="ai">
     <h2>3. Umělá inteligence</h2>
@@ -54,16 +53,16 @@
   </section>
   <section id="prijemci">
     <h2>4. Komu údaje předáváme</h2>
-    <ul><li><b>Cloudflare</b>: provoz aplikace, databáze, soubory, odesílání e-mailů, přepis řeči a ochrana proti robotům.</li><li><b>Anthropic</b>: umělá inteligence, viz bod 3.</li><li><b>Google</b>: písmo Archivo na webu. Prohlížeč si ho stahuje ze serverů Googlu a ten přitom vidí vaši IP adresu.</li><li><b>Banka, účetní a úřady</b>: v rozsahu, který vyžaduje platba nebo zákon.</li></ul>
-    <p>Část těchto firem může údaje zpracovávat i mimo Evropskou unii, hlavně v USA. Předání stojí na rozhodnutí Evropské komise o odpovídající ochraně nebo na jejích standardních smluvních doložkách.</p>
+    <ul><li><b>Cloudflare</b>: provoz aplikace, databáze, soubory, odesílání e-mailů, přepis řeči a ochrana proti robotům.</li><li><b>Anthropic</b>: umělá inteligence, viz bod 3.</li><li><b>Banka, účetní a úřady</b>: v rozsahu, který vyžaduje platba nebo zákon.</li></ul>
+    <p>Část těchto firem může údaje zpracovávat i mimo Evropskou unii, hlavně v USA. Předání stojí na rozhodnutí Evropské komise o odpovídající ochraně nebo na jejích standardních smluvních doložkách. O kopii těchto záruk nám můžete napsat na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>.</p>
   </section>
   <section id="doba">
     <h2>5. Jak dlouho údaje držíme</h2>
-    <ul><li>Data v účtu: dokud účet máte. Po jeho smazání je hned odstraníme a ze záloh zmizí nejpozději do 30 dnů.</li><li>Faktury za předplatné: po dobu, kterou ukládají daňové předpisy.</li><li>Záznamy o chybách: obvykle 30 dní.</li><li>Přihlášení na zařízení: 30 dní, potom se přihlásíte znovu.</li></ul>
+    <ul><li>Data v účtu: dokud účet máte. Po jeho smazání je hned odstraníme a ze záloh zmizí nejpozději do 30 dnů.</li><li>Faktury za předplatné: po dobu, kterou ukládají daňové předpisy.</li><li>Zprávy pro podporu: dokud účet máte.</li><li>Záznamy o chybách: obvykle 30 dní.</li><li>Počítadla pokusů o přihlášení a registraci s IP adresou: obvykle 1 den.</li><li>Přihlášení na zařízení: 30 dní, potom se přihlásíte znovu.</li></ul>
   </section>
   <section id="cookies">
     <h2>6. Cookies</h2>
-    <p>Používáme jen jednu nezbytnou cookie, která vás drží přihlášené. V prohlížeči si ještě pamatujeme zvolený světlý nebo tmavý vzhled a skrytou nápovědu. Ochrana registrace Cloudflare Turnstile může uložit vlastní technické údaje. Reklamní ani sledovací cookies nemáme, proto vás neotravujeme lištou.</p>
+    <p>Používáme jen jednu nezbytnou cookie, která vás drží přihlášené. V prohlížeči si ještě pamatujeme zvolený světlý nebo tmavý vzhled a skrytou nápovědu. Ochrana registrace Cloudflare Turnstile může uložit vlastní technické údaje. Reklamní ani analytické cookies nepoužíváme. Využíváme jen technické prostředky nezbytné pro fungování aplikace a zachování nastavení, která jste si zvolili.</p>
   </section>
   <section id="prava">
     <h2>7. Vaše práva</h2>
@@ -71,12 +70,19 @@
     <p>Když nebudete spokojení, můžete si stěžovat u Úřadu pro ochranu osobních údajů, <a href="https://uoou.gov.cz" target="_blank" rel="noopener">uoou.gov.cz</a>.</p>
   </section>
   <section id="zpracovani">
-    <h2>8. Údaje vašich zákazníků</h2>
-    <p>Tato část je smlouvou o zpracování osobních údajů podle článku 28 GDPR mezi vámi jako správcem a námi jako zpracovatelem. Platí po dobu, kdy máte účet.</p>
-    <ul><li><b>Čeho se týká:</b> jména, adresy, e-maily, telefony, IČO, obsah nabídek a faktur, platby a fotky zakázek vašich zákazníků. Když zákazník přijme nabídku online, uložíme i čas, zadané jméno a IP adresu jako doklad o přijetí.</li><li><b>Účel:</b> ukládání, výpočet, zobrazení a odeslání nabídek a faktur. Údaje zpracováváme jen podle vašich pokynů, tedy podle toho, co v aplikaci uděláte, a k ničemu jinému je nepoužijeme.</li><li><b>Mlčenlivost:</b> k údajům mají přístup jen lidé, kteří ho potřebují k provozu a podpoře, a jsou vázaní mlčenlivostí.</li><li><b>Zabezpečení:</b> šifrovaný přenos, oddělené účty, hesla uložená jen jako otisk, možnost dvoufázového přihlášení a pravidelné zálohy.</li><li><b>Další zpracovatelé:</b> souhlasíte se zapojením firem Cloudflare a Anthropic. O nové firmě vám dáme vědět e-mailem aspoň 14 dní předem a můžete proti ní vznést námitku. Další zpracovatele zavazujeme ke stejné ochraně údajů.</li><li><b>Pomoc:</b> pomůžeme vám vyřídit žádosti vašich zákazníků a splnit povinnosti kolem zabezpečení.</li><li><b>Únik údajů:</b> když ho zjistíme, dáme vám vědět bez zbytečného odkladu.</li><li><b>Konec:</b> data si můžete stáhnout. Po smazání účtu je odstraníme ve lhůtách z bodu 5.</li><li><b>Kontrola:</b> na požádání vám doložíme, že tyto povinnosti plníme, a umožníme přiměřený audit.</li></ul>
+    <h2>8. Údaje vašich zákazníků (zpracovatelská smlouva)</h2>
+    <p>Tato část je smlouvou o zpracování osobních údajů podle článku 28 GDPR mezi vámi jako správcem a námi jako zpracovatelem. Uzavíráte ji přijetím obchodních podmínek a platí po dobu, kdy máte účet.</p>
+    <ul><li><b>Čeho se týká:</b> jména, adresy, e-maily, telefony, IČO, obsah nabídek a faktur, platby a fotky zakázek vašich zákazníků. Když zákazník přijme nabídku online, uložíme i čas, zadané jméno a IP adresu jako doklad o přijetí.</li><li><b>Účel:</b> ukládání, výpočet, zobrazení a odeslání nabídek a faktur. Údaje zpracováváme jen podle vašich pokynů, tedy podle toho, co v aplikaci uděláte, a k ničemu jinému je nepoužijeme.</li><li><b>Umělá inteligence:</b> když spustíte návrh položek nebo načtení ceníku, pošleme společnosti Anthropic zadaný text, fotky, soubor ceníku a potřebné položky. Údaje z polí zákazníka v nabídce k tomu nepřidáváme. Bez vašeho kliknutí se do AI neposílá nic.</li><li><b>Vaše pokyny:</b> když podle nás některý pokyn porušuje předpisy o ochraně údajů, hned vás na to upozorníme.</li><li><b>Mlčenlivost:</b> k údajům mají přístup jen lidé, kteří ho potřebují k provozu a podpoře, a jsou vázaní mlčenlivostí.</li><li><b>Zabezpečení:</b> šifrovaný přenos, oddělené účty, hesla uložená jen jako otisk, možnost dvoufázového přihlášení a pravidelné zálohy.</li><li><b>Další zpracovatelé:</b> souhlasíte se zapojením firem Cloudflare a Anthropic a zavazujeme je ke stejné ochraně údajů. O nové firmě vám dáme vědět e-mailem aspoň 14 dní předem. Když s ní nebudete souhlasit, napište nám do té doby. Pokud nenajdeme jiné řešení, můžete smlouvu ukončit a vrátíme vám peníze za nevyužité období.</li><li><b>Předávání mimo EU:</b> mimo Evropský hospodářský prostor údaje předáme jen se zárukami popsanými v bodě 4.</li><li><b>Pomoc:</b> pomůžeme vám vyřídit žádosti vašich zákazníků a splnit povinnosti podle článků 32 až 36 GDPR, tedy zabezpečení, hlášení úniků, posouzení vlivu a konzultaci s úřadem.</li><li><b>Únik údajů:</b> když ho zjistíme, dáme vám vědět bez zbytečného odkladu.</li><li><b>Konec:</b> můžete si vybrat. Data si buď nejdřív stáhnete a potom smažete, nebo je necháte rovnou smazat. Kopie po smazání zmizí ve lhůtách z bodu 5.</li><li><b>Kontrola:</b> na požádání vám doložíme, že tyto povinnosti plníme, a umožníme přiměřený audit.</li></ul>
   </section>
+  <section id="zakaznici">
+    <h2>9. Dostali jste nabídku přes Krafto?</h2>
+    <p>Vaše údaje spravuje řemeslník nebo firma, od které nabídka je. Kontakt najdete přímo na nabídce. Krafto pro ně jen provozuje aplikaci.</p>
+    <p>Uložené máme údaje, které do nabídky zadali, tedy obvykle jméno, adresu, telefon, e-mail a popis zakázky. Když nabídku přijmete online, uložíme i jméno, které vyplníte, čas a IP adresu, aby šlo přijetí doložit. Údaje drží dodavatel tak dlouho, jak je potřebuje k zakázce a jak mu ukládají daňové předpisy.</p>
+    <p>S žádostí o přístup, opravu nebo výmaz se obraťte na dodavatele. Když napíšete nám na <a href="mailto:kontakt@krafto.cz">kontakt@krafto.cz</a>, žádost mu předáme. Stěžovat si můžete u Úřadu pro ochranu osobních údajů.</p>
+  </section>
+
   <section id="zmeny">
-    <h2>9. Změny</h2>
+    <h2>10. Změny</h2>
     <p>Když se způsob zpracování podstatně změní, upravíme tuto stránku a dáme vám vědět e-mailem.</p>
   </section>
 </main>

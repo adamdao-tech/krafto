@@ -226,7 +226,8 @@ async function verifyEmail(token) {
 
 // Podmínky a zpracování údajů: u registrace a u objednávky předplatného.
 const LEGAL_LINK = '<a href="/podminky" target="_blank" rel="noopener">obchodními podmínkami</a>';
-const LEGAL_NOTE = `<p class="muted small">Založením účtu souhlasíte s ${LEGAL_LINK}. Jak pracujeme s vašimi údaji, popisuje <a href="/soukromi" target="_blank" rel="noopener">ochrana osobních údajů</a>.</p>`;
+const LEGAL_NOTE = `<label class="check terms"><input type="checkbox" name="terms" required><span>Krafto používám k podnikání a souhlasím s ${LEGAL_LINK} včetně <a href="/soukromi#zpracovani" target="_blank" rel="noopener">zpracování údajů mých zákazníků</a>.</span></label>
+  <p class="muted small">Jak zacházíme s vašimi údaji, popisuje <a href="/soukromi" target="_blank" rel="noopener">ochrana osobních údajů</a>.</p>`;
 
 // Turnstile (ochrana registrace před boty) se načte, jen když je na serveru zapnutý.
 async function mountTurnstile() {
@@ -264,7 +265,7 @@ function showAuth(mode) {
         <label id="regTradeOther" hidden>Jiný obor<input name="trade" placeholder="např. kominík, klempíř"></label>` : ''}
       <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
       <label>Heslo<input name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="${reg ? 10 : 1}" required></label>
-      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma na 14 dní: 3 nabídky a 15 dotazů na AI, bez platební karty.</p><div id="ts" class="ts" hidden></div>' + LEGAL_NOTE : ''}
+      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma na 14 dní: 3 nabídky a 15 dotazů na AI, bez platební karty. Po jejím konci vám nic nenaúčtujeme.</p><div id="ts" class="ts" hidden></div>' + LEGAL_NOTE : ''}
       ${reg ? '' : '<p class="small"><a href="#" data-act="authMode" data-mode="forgot">Zapomenuté heslo?</a></p>'}
       <p class="err" id="authErr" role="alert"></p>
       <button class="primary" type="submit">${reg ? 'Založit účet' : 'Přihlásit se'}</button>
@@ -892,7 +893,7 @@ function renderIntake() {
               <span class="num">${l.item_id ? kc(l.qty * l.unit_price) : '<span class="warn">není v ceníku</span>'}</span>
               <span class="why">${esc(l.reason)}</span>
             </div>`).join('')}
-          ${it.images.length ? `<label class="check"><input type="checkbox" data-keepphotos ${it.keepPhotos === false ? '' : 'checked'}> Uložit k nabídce i fotky (uvidíte je jen vy)</label>` : ''}
+          ${it.images.length ? `<label class="check"><input type="checkbox" data-keepphotos ${it.keepPhotos === false ? '' : 'checked'}> Uložit k nabídce i fotky (zákazník je neuvidí)</label>` : ''}
           <div class="row" style="margin-top:12px"><button class="primary" data-act="applyIntake">Přidat vybrané do nabídky</button><button class="quiet" data-act="clearIntake">Zahodit návrh</button></div>`
           : res.off_topic ? '<p><b>Tohle není zakázka na nabídku.</b></p><p class="muted">Krafto umí jen naceňovat práci a materiál. Popište, co a kde budete dělat, třeba „vymalovat 80 m², dva nátěry“.</p>'
           : '<p class="muted">Z popisu se nepodařilo poskládat žádné položky. Doplňte rozměry nebo typ práce a zkuste to znovu.</p>'}
@@ -1510,7 +1511,7 @@ function openKit(id) {
         <label>Zkratka<input data-kit="code" value="${esc(k.code)}" maxlength="20" placeholder="např. plot1" autocapitalize="none" spellcheck="false"></label>
         <label>Jednotka<input data-kit="unit" value="${esc(k.unit)}" maxlength="20" list="kitUnits" placeholder="např. bm"></label>
         <label class="wide">Název<input data-kit="name" value="${esc(k.name)}" maxlength="200" placeholder="např. Panelový plot 1,53 m antracit"></label>
-        <label class="wide">Poznámka (nepovinné, vidíte ji jen vy)<input data-kit="note" value="${esc(k.note)}" maxlength="1000"></label>
+        <label class="wide">Poznámka (nepovinné, zákazník ji neuvidí)<input data-kit="note" value="${esc(k.note)}" maxlength="1000"></label>
       </div>
       <datalist id="kitUnits">${['bm', 'm', 'm²', 'm³', 'ks', 'hod'].map((u) => `<option value="${u}">`).join('')}</datalist>
       <h3>Položky v sadě</h3>
@@ -2590,7 +2591,7 @@ async function orderPack(btn) {
 async function orderPlan(btn) {
   const pl = S.billing.plans.find((x) => x.id === btn.dataset.plan);
   const m = S.billing.period;
-  if (!confirm(`Objednat ${pl.name} na ${monthsCz(m)} za ${kc(pl.prices[m])}?`)) return;
+  if (!confirm(`Objednat tarif ${pl.name}?\n\nDélka: ${monthsCz(m)}\nDotazy na AI: ${pl.aiMonth} měsíčně\nCelkem k úhradě: ${kc(pl.prices[m])}\n\nTarif zapneme po připsání platby. Sám se neobnovuje.\nPrvní platbu na požádání do 14 dnů vrátíme.`)) return;
   busy(btn, true, 'Objednávám…');
   try {
     await api('POST', '/api/billing/order', { plan: pl.id, months: m });

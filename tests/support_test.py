@@ -12,9 +12,9 @@ today = datetime.date.today()
 
 A, X, ADM = client(f'{net}.1'), client(f'{net}.2'), client(f'{net}.3')
 ea, ex = f'podpa{run}@x.cz', f'podpx{run}@x.cz'
-ok(A.post(B + '/api/auth/register', json={'email': ea, 'password': PW}).status_code == 201, 'registrace A')
-ok(X.post(B + '/api/auth/register', json={'email': ex, 'password': PW}).status_code == 201, 'registrace X')
-ok(ADM.post(B + '/api/auth/register', json={'email': f'adm{run}@x.cz', 'password': PW}).status_code == 201, 'registrace admina')
+ok(A.post(B + '/api/auth/register', json={'terms': True, 'email': ea, 'password': PW}).status_code == 201, 'registrace A')
+ok(X.post(B + '/api/auth/register', json={'terms': True, 'email': ex, 'password': PW}).status_code == 201, 'registrace X')
+ok(ADM.post(B + '/api/auth/register', json={'terms': True, 'email': f'adm{run}@x.cz', 'password': PW}).status_code == 201, 'registrace admina')
 sql("DELETE FROM users WHERE email = 'boss@x.cz'")
 sql(f"UPDATE users SET email = 'boss@x.cz' WHERE email = 'adm{run}@x.cz'")
 ADM = client(f'{net}.3')
@@ -91,6 +91,7 @@ ok(ADM.post(B + f"/api/admin/tickets/{t['id']}/status", json={'status': 'smazano
 r = ADM.post(B + f"/api/admin/tickets/{t['id']}/reply", json={'body': 'Ještě doplním.', 'close': True}).json()
 ok(r['status'] == 'uzavreno', 'odpověď s uzavřením')
 
+ok(client('10.61.1.1').post(B + '/api/auth/register', json={'email': 'nesouhlas@x.cz', 'password': PW}).status_code == 400, 'registrace bez souhlasu s podmínkami neprojde')
 print('--- 4b. Portál podpory: druh požadavku, nepřečtené odpovědi, vyřešení')
 r = A.post(B + '/api/tickets', data={'subject': 'Faktura za tarif', 'body': 'Kde ji najdu?', 'email': ea, 'category': 'platby'})
 t2 = r.json()['ticket']

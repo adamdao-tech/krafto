@@ -8,7 +8,7 @@ run = int(time.time())
 PW = 'Tajne-heslo-123'
 A, X, ADM = (client(f'10.57.{run % 250}.{i}') for i in (1, 2, 3))
 for n, c in (('a', A), ('x', X), ('adm', ADM)):
-    ok(c.post(B + '/api/auth/register', json={'email': f'dph{n}{run}@x.cz', 'password': PW}).status_code == 201, f'registrace {n}')
+    ok(c.post(B + '/api/auth/register', json={'terms': True, 'email': f'dph{n}{run}@x.cz', 'password': PW}).status_code == 201, f'registrace {n}')
 sql(f"DELETE FROM users WHERE email = 'boss@x.cz'; UPDATE users SET email = 'boss@x.cz' WHERE email = 'dphadm{run}@x.cz'; UPDATE tenants SET plan = 'tester'; UPDATE users SET email_verified = 1")
 ADM = client('10.57.9.9')
 ADM.post(B + '/api/auth/login', json={'email': 'boss@x.cz', 'password': PW})

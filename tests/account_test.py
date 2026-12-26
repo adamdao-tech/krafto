@@ -12,7 +12,7 @@ JPG = b'\xff\xd8\xff\xe0' + b'krafto' * 200
 
 def reg(name, i):
     c = client(f'{net}.{i}')
-    r = c.post(B + '/api/auth/register', json={'email': f'{name}{run}@x.cz', 'password': PW, 'name': name, 'companyName': f'Firma {name}'})
+    r = c.post(B + '/api/auth/register', json={'terms': True, 'email': f'{name}{run}@x.cz', 'password': PW, 'name': name, 'companyName': f'Firma {name}'})
     assert r.status_code == 201, r.text
     return c
 
