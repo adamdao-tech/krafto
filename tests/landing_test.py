@@ -68,7 +68,21 @@ with sync_playwright() as p:
     for l in links:
         pg.goto(B + l)
         ok('#' not in l or pg.locator('#' + l.split('#')[1]).count() == 1, f'odkaz {l} vede na existující místo')
+    for w in (390, 1280):
+        pg.set_viewport_size({'width': w, 'height': 900})
+        for name, path in (('Obchodní podmínky', '/podminky'), ('Ochrana osobních údajů', '/soukromi'), ('Reklamace', '/podminky#reklamace')):
+            pg.goto(B)
+            pg.click(f'.site-foot a:text-is("{name}")')
+            pg.wait_for_url(B + path)
+            ok(pg.locator('main.legal').count() == 1, f'{w} px: klik v patičce na „{name}“ otevře {path}')
+        pg.goto(f'{B}/app')
+        with pg.expect_popup() as pop:
+            pg.click('.app-foot a[href="/podminky"]')
+        ok('/podminky' in pop.value.url, f'{w} px: podmínky jdou otevřít i z aplikace')
+        pop.value.close()
+    pg = b.new_page()
     pg.goto(f'{B}/app#/registrace')
+    pg.wait_for_selector('.auth #regTrade')
     ok(pg.locator('.auth a[href="/podminky"]').count() == 1 and pg.locator('.auth a[href="/soukromi"]').count() == 1, 'registrace odkazuje na podmínky a ochranu údajů')
     b.close()
 print(f'\n{len(FAILS)} chyb')

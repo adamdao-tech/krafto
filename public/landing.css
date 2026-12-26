@@ -174,7 +174,12 @@
   max-width: 1160px; margin: 0 auto; padding: 28px 24px 40px;
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 20px 40px; border-top: 1px solid var(--line);
 }
-.site-foot .foot-id { max-width: 420px; }
+.site-foot .foot-col { display: grid; align-content: start; justify-items: start; font-size: 16px; }
+.site-foot h2 { font-size: 16px; font-weight: 700; margin: 0 0 6px; }
+.site-foot .foot-col a { display: flex; align-items: center; min-height: 36px; color: var(--ink); }
+.site-foot .foot-id { max-width: 300px; }
+.site-foot .foot-id p { margin: 6px 0 0; font-size: 15px; line-height: 1.5; }
+@media (max-width: 720px) { .site-foot { flex-direction: column; padding: 28px 16px 40px; } .site-foot .foot-col a { min-height: 44px; } }
 .site-foot img { height: 24px; width: auto; }
 .site-foot p { margin: 6px 0 0; }
 
