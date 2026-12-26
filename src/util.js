@@ -1,9 +1,10 @@
 // Drobné pomocné funkce sdílené celým Workerem.
 
 export class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 

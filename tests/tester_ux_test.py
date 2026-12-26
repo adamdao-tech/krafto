@@ -1,0 +1,119 @@
+"""Počítadla, přeplatek, položky mimo ceník, otázky AI a první spuštění. Potřebuje Playwright a maketu Claude API."""
+import os, sys, time
+from playwright.sync_api import sync_playwright
+from helpers import B, FAILS, client, ok, sql
+
+SHOTS = os.environ.get('SHOTS')
+run = int(time.time())
+PW = 'Tajne-heslo-123'
+A = client(f'10.62.{run % 250}.1')
+ok(A.post(B + '/api/auth/register', json={'terms': True, 'email': f'ux{run}@x.cz', 'password': PW, 'name': 'Adam Zkouška', 'companyName': 'Ploty Adam', 'tradeKey': 'ploty'}).status_code == 201, 'registrace')
+flat = lambda t: ' '.join(t.replace('\u00a0', ' ').replace('\u202f', ' ').split())
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    ctx = b.new_context(viewport={'width': 1280, 'height': 900}, locale='cs-CZ')
+    ctx.add_cookies([{'name': c.name, 'value': c.value, 'url': B} for c in A.cookies])
+    pg = ctx.new_page(); errs, dialogs = [], []
+    pg.on('pageerror', lambda e: errs.append(str(e)))
+    answer = {'ok': True}
+    pg.on('dialog', lambda d: (dialogs.append(d.message), d.accept() if answer['ok'] else d.dismiss()))
+    shot = lambda n, full=False: SHOTS and pg.screenshot(path=f'{SHOTS}/{n}.png', full_page=full)
+    txt = lambda sel: flat(pg.inner_text(sel))
+    saved = lambda: (pg.wait_for_timeout(150), pg.wait_for_selector('#saved:text-is("Uloženo")'))
+
+    print('--- 1. První spuštění')
+    pg.goto(B + '/app#/nabidky'); pg.wait_for_selector('.setup')
+    ok('Vítejte v Kraftu, Adam' in txt('.setup') and pg.locator('.setup-steps li').count() == 3, 'uvítání a tři kroky')
+    ok('Číslo účtu' not in txt('.setup-steps'), 'bankovní účet není mezi povinnými kroky')
+    shot('start')
+    pg.fill('.setup-ico input', '123'); pg.click('.setup-ico button'); pg.wait_for_selector('#icoErr:not(:empty)')
+    ok(pg.locator('.setup-ico').count() == 1, 'špatné IČO řekne chybu a nic nezaloží')
+    pg.click('.setup-ico a'); pg.wait_for_selector('form[data-form=company]')
+    ok(pg.input_value('[name=name]') == 'Ploty Adam' and pg.input_value('[name=email]') == f'ux{run}@x.cz', 'údaje z registrace se nepíšou podruhé')
+    pg.click('form[data-form=company] button[type=submit]')
+    pg.wait_for_url('**#/cenik*')
+    A.post(B + '/api/items', json={'name': 'Panel 3D', 'unit': 'ks', 'price': 820, 'kind': 'material', 'markup': 10})
+    pg.goto(B + '/app#/nabidky'); pg.reload(); pg.wait_for_selector('.setup')
+    ok('zbývají 3 nabídky a 15 dotazů' in txt('#planNote'), 'na začátku 3 nabídky a 15 dotazů')
+
+    print('--- 2. Otázky AI a počítadla')
+    pg.click('.setup [data-act=newQuote]'); pg.wait_for_selector('[data-intake=text]')
+    heads = pg.eval_on_selector_all('#editor .section h2', 'x => x.map(h => h.textContent)')
+    ok(heads.index('Rychlé zadání') < heads.index('Položky') < heads.index('Zákazník') < heads.index('Nabídka'), f'pořadí v editoru: {heads}')
+    ok('zbývá 15 dotazů' in txt('#intake .ai-left'), 'před návrhem je vidět spotřeba')
+    pg.fill('[data-intake=text]', 'otazky-ploty zelený plot s brankou'); pg.click('[data-act=runIntake]')
+    pg.wait_for_selector('.ask'); pg.wait_for_selector('.ai-left:has-text("14 dotazů")')
+    ok(True, 'počítadlo se změní bez obnovení stránky')
+    ok(pg.locator('.ask input').count() == 2 and pg.locator('.ask select').count() == 2, 'otázky jako číslo, ano/ne, výběr a text')
+    shot('otazky', True)
+    pg.click('[data-act=reIntake]'); pg.wait_for_timeout(300)
+    ok(pg.locator('.ask').count() == 1 and 'zbývá 14' in txt('.ask .ai-left'), 'bez odpovědi se dotaz neutratí')
+    pg.fill('[data-ans="0"]', '32'); pg.select_option('[data-ans="1"]', 'Ano'); pg.click('[data-act=reIntake]')
+    pg.wait_for_selector('.ask', state='detached')
+    ok('32 ks' in txt('.proposal') and '28 864 Kč' in txt('.proposal') and pg.input_value('[data-intake=text]').startswith('otazky-ploty'), 'množství se dopočítá z odpovědi, popis zůstane')
+
+    print('--- 3. Položky mimo ceník')
+    ok(pg.input_value('[data-pf=kind][data-i="1"]') == 'material', 'příchytka je navržená jako materiál')
+    ok(pg.input_value('[data-pf=kind][data-i="2"]') == '', 'nejistý druh aplikace nehádá')
+    pg.click('[data-act=applyIntake]')
+    ok(pg.locator('.proposal').count() == 1, 'bez druhu položku nepřidá')
+    pg.select_option('[data-pf=kind][data-i="2"]', 'prace')
+    pg.fill('[data-pf=unit_price][data-i="1"]', '12,50'); pg.check('[data-pf=save][data-i="1"]')
+    shot('mimo-cenik')
+    pg.click('[data-act=applyIntake]'); pg.wait_for_selector('.proposal', state='detached'); saved()
+    items = A.get(B + '/api/items').json()['items']
+    it = next((i for i in items if i['name'].startswith('Příchytka')), {})
+    ok(it.get('price') == 12.5 and it.get('kind') == 'material' and it.get('final_price') == 12.5, 'položka je i v ceníku se stejnou cenou')
+    qid = pg.url.split('/nabidka/')[1]
+    q = A.get(B + f'/api/quotes/{qid}').json()['quote']
+    ok(q['total'] == 29351.5 and len(q['lines']) == 3, f"nabídka za {q['total']}")
+    pg.click('[data-act=runIntake]'); pg.wait_for_selector('.proposal')
+    ok('už v nabídce je' in txt('.proposal') and not pg.is_checked('[data-prop="0"]'), 'opakovaný návrh pozná, co už v nabídce je')
+    pg.click('[data-act=clearIntake]')
+
+    print('--- 4. Cena 0 Kč')
+    ok('1 položka nemá cenu' in txt('#zeroNote'), 'chybějící cena je označená')
+    answer['ok'] = False
+    pg.click('[data-view=quote]'); pg.click('[data-act=share]'); pg.wait_for_timeout(300)
+    ok(any('Neznámá věc' in d for d in dialogs) and pg.locator('#shareUrl').count() == 0, 'sdílení se nejdřív zeptá')
+    answer['ok'] = True
+    pg.click('[data-view=edit]'); pg.click('[data-act=freeLine]'); saved()
+    ok(pg.locator('#zeroNote').count() == 0 and A.get(B + f'/api/quotes/{qid}').json()['quote']['lines'][2]['free'] == 1, 'položka potvrzená jako zdarma už neupozorňuje')
+    dialogs.clear(); pg.click('[data-view=quote]'); pg.click('[data-act=share]'); pg.wait_for_selector('#shareUrl')
+    ok(not dialogs, 'a sdílení se neptá')
+
+    print('--- 5. Přeplatek')
+    pg.click('[data-view=invoice]'); pg.fill('#depAmount', '30 000')
+    ok('o 648,50 Kč víc' in txt('#depOver') and 'Přeplatek: 648,50 Kč' in txt('.paper') and 'QR platba' not in txt('.paper'), 'přeplatek je vidět a QR kód na nulu nevznikne')
+    shot('preplatek')
+    ok(A.post(B + f'/api/quotes/{qid}/invoice', json={'deposit': {'amount': 30000, 'method': 'prevod', 'paid_on': q.get('x') or time.strftime('%Y-%m-%d')}}).status_code == 400, 'server fakturu s přeplatkem nevystaví')
+    pg.fill('#depAmount', '20 000'); ok(pg.inner_text('#depOver') == '', 'po opravě upozornění zmizí')
+
+    print('--- 6. Víc oken a skrytí průvodce')
+    pg.goto(B + '/app#/nabidky'); pg.wait_for_selector('#planNote')
+    ok('2 nabídky a 12 dotazů' in txt('#planNote'), f"seznam má aktuální stav: {txt('#planNote')}")
+    A.post(B + '/api/quotes')
+    pg.goto(B + '/app#/firmy'); pg.wait_for_selector('h1:text-is("Firmy")'); pg.goto(B + '/app#/nabidky')
+    pg.wait_for_selector('#planNote:has-text("1 nabídka")')
+    ok(True, 'nabídka založená v jiném okně se promítne bez obnovení')
+    pg.click('[data-act=hideSetup]'); ok(pg.locator('.setup').count() == 0, 'průvodce jde skrýt')
+    pg.goto(B + '/app#/nastaveni'); pg.click('[data-act=showSetup]'); pg.wait_for_selector('.setup'); ok(True, 'a v Nastavení znovu zapnout')
+
+    print('--- 7. Mobil')
+    pg.set_viewport_size({'width': 390, 'height': 844})
+    pg.goto(B + f'/app#/nabidka/{qid}'); pg.click('[data-view=edit]'); pg.wait_for_selector('[data-intake=text]')
+    ok(pg.locator('#editor [data-vat]:checked').count() == 1, 'volba DPH zůstane označená i po návratu z faktury')
+    ok(pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'editor se vejde na mobil'); shot('editor-mobil', True)
+    small = pg.evaluate("[...document.querySelectorAll('#editor button, #editor select, #editor input:not([type=checkbox]):not([hidden]):not([type=radio])')].filter(e => e.offsetParent && !e.classList.contains('linkish') && e.getBoundingClientRect().height < 40).map(e => e.outerHTML.slice(0, 80))")
+    ok(not small, f'ovládací prvky mají aspoň 40 px ({small[:3]})')
+    ok(not errs, f'bez chyb v aplikaci ({errs})')
+    b.close()
+
+print()
+if FAILS:
+    print(f'SELHALO {len(FAILS)}:')
+    for f in FAILS:
+        print(' -', f)
+    sys.exit(1)
+print('VŠECHNY TESTY POUŽITELNOSTI PROŠLY')

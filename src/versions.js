@@ -94,7 +94,7 @@ export async function restoreVersion(env, tenantId, quoteId, version) {
   const cols = [...QUOTE.filter((k) => k !== 'number'), 'deposit_type', 'deposit_value'];
   const open = 'EXISTS (SELECT 1 FROM quotes WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL)';
   const res = await env.DB.batch([
-    env.DB.prepare(`UPDATE quotes SET ${cols.map((k, i) => `${k} = ?${i + 4}`).join(', ')}, updated = ?3 WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL`)
+    env.DB.prepare(`UPDATE quotes SET ${cols.map((k, i) => `${k} = ?${i + 4}`).join(', ')}, updated = ?3, rev = rev + 1, editor = NULL WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL`)
       .bind(quoteId, tenantId, now(), ...cols.map((k) => s.q[k])),
     env.DB.prepare(`DELETE FROM quote_lines WHERE quote_id = ?1 AND tenant_id = ?2 AND ${open}`).bind(quoteId, tenantId),
     ...s.lines.map((l, i) => env.DB.prepare(

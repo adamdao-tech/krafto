@@ -27,6 +27,17 @@ class H(BaseHTTPRequestHandler):
             if 'obklad-material' in texts:
                 data['lines'] = [{'item_no': 0, 'name': 'Obklad 30×60 – materiál', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'},
                                  {'item_no': 0, 'name': 'Penetrace podkladu stěn', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'}]
+            if 'otazky-ploty' in texts:  # položky mimo ceník a otázky, po odpovědi se množství dopočítá
+                ans = re.search(r'Jak dlouhý je plot\? ([\d,]+) m', texts)
+                n = float(ans.group(1).replace(',', '.')) if ans else 0
+                data['lines'] = ([{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': n, 'kind': 'prace', 'reason': 'z odpovědi'}] if n else []) + [
+                    {'item_no': 0, 'name': 'Příchytka panelu zelená', 'unit': 'ks', 'qty': 39, 'kind': 'material', 'reason': 'odhad, ověřte'},
+                    {'item_no': 0, 'name': 'Neznámá věc', 'unit': 'ks', 'qty': 1, 'kind': 'nevim', 'reason': 'r'}]
+                data['questions'] = [] if n else [
+                    {'text': 'Jak dlouhý je plot?', 'type': 'number', 'unit': 'm', 'options': [], 'important': True},
+                    {'text': 'Chcete podhrabové desky?', 'type': 'yesno', 'unit': '', 'options': [], 'important': False},
+                    {'text': 'Jaký je terén?', 'type': 'choice', 'unit': '', 'options': ['Rovina', 'Svah'], 'important': False},
+                    {'text': 'Výběr bez možností', 'type': 'choice', 'unit': '', 'options': [], 'important': False}]
             f = re.search(r'najdi: (.+)', texts)
             if f:  # vrátí čísla položek, které v poslaném výběru opravdu jsou
                 rows = dict((r.split(' | ')[1], int(r.split(' | ')[0])) for r in re.findall(r'^\d+ \| .+$', texts, re.M))

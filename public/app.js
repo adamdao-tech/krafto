@@ -36,7 +36,7 @@ const S = {
   save: { timer: null, running: false, again: false },
 };
 
-class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+class ApiError extends Error { constructor(status, msg, code) { super(msg); this.status = status; this.code = code; } }
 
 async function api(method, path, body) {
   const opt = { method, headers: {}, credentials: 'same-origin' };
@@ -48,7 +48,7 @@ async function api(method, path, body) {
   // Odhlášení uprostřed práce vrátí na přihlášení. Když už přihlašovací obrazovka svítí, znovu ji nevykreslujeme
   // (jinak by se formulář při každém dotazu bez přihlášení překreslil a nešlo by do něj psát).
   if (res.status === 401 && !path.startsWith('/api/auth/')) { forget(); if (!S.authShown) showAuth(); throw new ApiError(401, data.error || 'Přihlaste se.'); }
-  if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`);
+  if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`, data.code);
   return data;
 }
 
@@ -301,7 +301,7 @@ async function submitAuth(form, kind) {
       return;
     }
     S.me = await api('GET', '/api/me');
-    const target = kind === 'register' ? '#/firmy/nova' : '#/nabidky';
+    const target = '#/nabidky';
     if (location.hash === target) router(); else location.hash = target;
   } catch (e) {
     $('#authErr').textContent = e.message;
@@ -318,7 +318,7 @@ function planNote() {
   if (p.expired) return `<div class="plan-note"><p>Předplatné ${esc(p.expiredPlan || '')} skončilo ${dateCz(p.until)}. <a href="#/predplatne">Prodloužit předplatné</a></p></div>`;
   if (p.id === 'free') {
     if (p.trialOver) return `<div class="plan-note"><p>Zkušební verze ${p.trialUntil ? `skončila ${dateCz(p.trialUntil)}` : 'skončila'}. Hotové nabídky zůstaly, nové vytvoříte s tarifem. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
-    const left = Math.max(0, p.aiLimit - p.usage.aiTotal) + (p.aiExtra || 0);
+    const left = aiLeft();
     const q = Math.max(0, p.quotes - p.usage.quotesCreated);
     return `<div class="plan-note"><p>Zkušební verze${p.trialUntil ? ` do ${dateCz(p.trialUntil)}` : ''}: ${q > 1 && q < 5 ? 'zbývají' : 'zbývá'} ${q} ${q === 1 ? 'nabídka' : q > 1 && q < 5 ? 'nabídky' : 'nabídek'} a ${left} ${left === 1 ? 'dotaz' : left > 1 && left < 5 ? 'dotazy' : 'dotazů'} na AI. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
   }
@@ -329,8 +329,24 @@ function planNote() {
   return '';
 }
 
+// Kolik zbývá dotazů na AI a nabídek. Počítá server, aplikace si stav po každé změně načte znovu,
+// i když se mezitím čerpalo v jiné kartě nebo na jiném zařízení.
+async function refreshMe() {
+  if (!S.me) return;
+  S.meAt = Date.now();
+  try { S.me = await api('GET', '/api/me'); } catch { return; }
+  const n = $('#planNote'); if (n) n.innerHTML = planNote();
+  $$('.ai-left').forEach((el) => { el.textContent = aiLeftText(); });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me && Date.now() - (S.meAt || 0) > 15000) refreshMe(); });
+function aiLeft() {
+  const p = S.me && S.me.plan;
+  return p ? Math.max(0, p.aiLimit - (p.aiPeriod === 'month' ? p.usage.aiMonth : p.usage.aiTotal)) + (p.aiExtra || 0) : 0;
+}
+const aiLeftText = () => { const n = aiLeft(); return `Použije 1 dotaz na AI, ${n > 1 && n < 5 ? 'zbývají' : 'zbývá'} ${pocet(n, 'dotaz', 'dotazy', 'dotazů')}.`; };
+
 async function viewQuotes() {
-  const [q, su] = await fresh(Promise.all([api('GET', '/api/quotes'), api('GET', '/api/setup').catch(() => null)]));
+  const [q, su] = await fresh(Promise.all([api('GET', '/api/quotes'), api('GET', '/api/setup').catch(() => null), refreshMe()]));
   S.quotes = q.quotes;
   if (su) S.setup = su;
   render(`
@@ -339,12 +355,12 @@ async function viewQuotes() {
       <div><h1>Nabídky</h1>${S.quotes.length ? `<p class="muted">${S.quotes.length} ${S.quotes.length === 1 ? 'nabídka' : S.quotes.length < 5 ? 'nabídky' : 'nabídek'}</p>` : ''}</div>
       <button class="primary" data-act="newQuote">Nová nabídka</button>
     </div>
-    ${planNote()}
+    <div id="planNote">${planNote()}</div>
     <div id="installSlot">${installHint()}</div>
     ${setupCard()}
     ${S.quotes.length
       ? `<ul class="list">${S.quotes.map(quoteRow).join('')}</ul>`
-      : `<div class="section empty"><h2>Zatím žádná nabídka</h2>
+      : setupSteps().some((x) => !x.done) && !setupHidden() ? '' : `<div class="section empty"><h2>Zatím žádná nabídka</h2>
           <p>Vytvořte první. Zakázku popíšete, nadiktujete nebo vyfotíte a položky se doplní z vašeho ceníku.</p>
           <button class="primary" data-act="newQuote">Nová nabídka</button></div>`}
   `);
@@ -512,7 +528,8 @@ function payBoxHtml() {
   const done = left < 1;
   const eet = pays.some((p) => p.method !== 'prevod' && p.paid_on >= '2027-01-01');
   return `<section class="section" id="payBoxInv">
-    <h2>${done ? 'Faktura je zaplacená' : paid > 0 ? `Zbývá zaplatit ${kc(left)}` : 'Platba'}</h2>
+    <h2>${r2(paid - total) >= 1 ? `Přeplaceno o ${kc(paid - total)}` : done ? 'Faktura je zaplacená' : paid > 0 ? `Zbývá zaplatit ${kc(left)}` : 'Platba'}</h2>
+    ${pays.length ? `<p class="muted">Celkem ${kc(total)}, zaplaceno ${kc(paid)}, zbývá ${kc(done ? 0 : left)}.</p>` : ''}
     ${pays.length ? `<ul class="list plain">${pays.map((p) => `<li class="row between"><span><b>${kc(p.amount)}</b> <span class="muted">${METHODS[p.method]}, ${dateCz(p.paid_on)}</span></span>
       <button type="button" class="quiet" data-act="delPayment" data-id="${esc(p.id)}">Smazat</button></li>`).join('')}</ul>` : ''}
     ${eet ? '<p class="plan-note"><b>Platbu při osobním setkání nejspíš musíte zaevidovat v EET 2.0.</b> Krafto ji do EET neposílá. Můžete použít bezplatnou aplikaci MOJE EET na <a href="https://eet.gov.cz" target="_blank" rel="noopener">eet.gov.cz</a>.</p>' : ''}
@@ -545,6 +562,7 @@ async function newQuote(btn) {
   busy(btn, true, 'Zakládám…');
   try {
     const r = await api('POST', '/api/quotes');
+    refreshMe();
     location.hash = `#/nabidka/${r.id}`;
   } catch (e) {
     busy(btn, false);
@@ -564,8 +582,9 @@ async function viewQuote(id) {
   const [q, c, ki] = await fresh(Promise.all([api('GET', `/api/quotes/${encodeURIComponent(id)}`), api('GET', '/api/companies'), api('GET', '/api/kits')]));
   S.depErr = '';
   S.quote = q.quote; S.companies = c.companies; S.kits = ki.kits;
+  clearTimeout(S.save.retry); S.save.failed = 0; S.save.conflict = false;
   fresh(items).then(() => { const p = $('#pickq'); if (p) { p.placeholder = pickHint(); if (p.value.trim()) renderPicker(p.value); } }, (e) => { if (!(e instanceof Stale) && e.status !== 401) toast(`Ceník se nenačetl: ${e.message}`); });
-  if (S.intake.quoteId !== id) { S.intake = { quoteId: id, text: '', images: [], result: null, busy: false }; S.docView = 'edit'; }
+  if (S.intake.quoteId !== id) { S.intake = { quoteId: id, text: '', images: [], result: null, busy: false, answers: {}, units: {} }; S.docView = 'edit'; }
   if (S.openDoc && S.openDoc.id === id) S.docView = S.openDoc.view;
   S.openDoc = null;
   const qq = S.quote;
@@ -580,20 +599,10 @@ async function viewQuote(id) {
       </div>
     </div>
 
+    <div id="conflict"></div>
     <div id="editor"${S.docView && S.docView !== 'edit' ? ' hidden' : ''}>
     ${qq.invoice_no ? `<p class="plan-note">K nabídce je vystavená faktura ${esc(qq.invoice_no)}. Položky, ceny a odběratele už nejde měnit, upravit jde jen poznámky a data faktury. Pro změnu vytvořte novou nabídku.</p>` : ''}
     <div id="shareNote">${shareNote()}</div>
-    <section class="section">
-      <h2>Zákazník</h2>
-      <div class="grid">
-        ${f('customer_name', 'Jméno nebo firma', 'autocomplete="off"')}
-        ${f('customer_phone', 'Telefon', 'inputmode="tel"')}
-        ${f('customer_email', 'E-mail', 'inputmode="email"')}
-        ${f('customer_ico', 'IČO (u firmy)', 'inputmode="numeric"')}
-        <label class="wide">Adresa / místo zakázky<input data-q="customer_address" value="${esc(qq.customer_address)}"></label>
-      </div>
-    </section>
-
     <section class="section">
       <h2>Rychlé zadání</h2>
       <div id="intake"></div>
@@ -617,6 +626,17 @@ async function viewQuote(id) {
     </section>
 
     <section class="section">
+      <h2>Zákazník</h2>
+      <div class="grid">
+        ${f('customer_name', 'Jméno nebo firma', 'autocomplete="off"')}
+        ${f('customer_phone', 'Telefon', 'inputmode="tel"')}
+        ${f('customer_email', 'E-mail', 'inputmode="email"')}
+        ${f('customer_ico', 'IČO (u firmy)', 'inputmode="numeric"')}
+        <label class="wide">Adresa / místo zakázky<input data-q="customer_address" value="${esc(qq.customer_address)}"></label>
+      </div>
+    </section>
+
+    <section class="section">
       <h2>Nabídka</h2>
       <div class="grid">
         ${f('title', 'Předmět nabídky', 'placeholder="např. Plot 30 m a brána"')}
@@ -624,7 +644,7 @@ async function viewQuote(id) {
           ? S.companies.map((c) => `<option value="${esc(c.id)}" ${qq.company_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.vat_payer ? ' (plátce DPH)' : ''}</option>`).join('')
           : '<option value="">Nejdřív přidejte firmu v záložce Firmy</option>'}</select></label>
         ${f('valid_until', 'Platná do', 'type="date"')}
-        <div class="wide vat-box">${vatSwitch()}</div>
+        <div class="wide vat-box">${vatSwitch('edit')}</div>
         <div class="wide grid" id="depBox">${depFields()}</div>
         <label class="wide">Platební podmínky<textarea data-q="payment_terms" rows="2">${esc(qq.payment_terms)}</textarea>
 </label>
@@ -677,13 +697,14 @@ function quoteTotals() {
 }
 
 // Přepínač na dokladu: vystavuji jako plátce, nebo neplátce DPH. Vystavená faktura už se nemění.
-function vatSwitch() {
+// Přepínač je na stránce dvakrát (úpravy a doklad), každý potřebuje vlastní skupinu, jinak zůstane označený jen jeden.
+function vatSwitch(group) {
   const q = S.quote;
   const t = quoteTotals();
   const c = t.company;
   if (!c || q.invoice_no) return '';
   const differs = !!c.vat_payer !== t.vatPayer;
-  const opt = (v, l) => `<label><input type="radio" name="vatPayer" value="${v}" data-vat ${t.vatPayer === !!v ? 'checked' : ''}><span>${l}</span></label>`;
+  const opt = (v, l) => `<label><input type="radio" name="vatPayer-${group}" value="${v}" data-vat ${t.vatPayer === !!v ? 'checked' : ''}><span>${l}</span></label>`;
   return `<fieldset class="vat-switch"><legend>DPH na dokladu</legend>
     <div class="vat-opts">${opt(0, 'Nejsem plátce DPH')}${opt(1, `Jsem plátce DPH (${nf.format(t.rate)} %)`)}</div>
     ${t.vatPayer && !c.dic ? '<p class="muted small">Firma nemá vyplněné DIČ, na dokladu plátce chybět nesmí. <a href="#/firmy/' + esc(c.id) + '">Doplnit DIČ</a></p>' : ''}
@@ -692,7 +713,7 @@ function vatSwitch() {
   </fieldset>`;
 }
 function renderVat() {
-  $$('.vat-box').forEach((el) => { el.innerHTML = vatSwitch(); });
+  $$('.vat-box').forEach((el) => { el.innerHTML = vatSwitch(el.closest('#editor') ? 'edit' : 'doc'); });
   const dep = $('#vatDep'); if (dep) dep.hidden = !quoteTotals().vatPayer;
 }
 
@@ -705,7 +726,7 @@ async function setVat(on) {
   if (chosen) chosen.focus();
   if (S.docView && S.docView !== 'edit' && $('.paper')) $('.paper').innerHTML = docHtml(S.docView);
   scheduleSave();
-  await saveNow();
+  await saveNow().catch(() => {});
 }
 
 const DISCOUNT_KINDS = { prace: 'práci', material: 'materiál', doprava: 'dopravu', beton: 'beton' };
@@ -778,13 +799,13 @@ function renderLines() {
     <div class="table-wrap"><table class="lines">
       <thead><tr><th>Položka</th><th>Druh</th><th class="right">Množství</th><th>Jedn.</th><th class="right">Cena/jedn.</th><th class="right">Celkem</th><th></th></tr></thead>
       <tbody>${lines.map((l, i) => `
-        <tr data-i="${i}" class="${toNum(l.unit_price) > 0 ? '' : 'zero'}">
+        <tr data-i="${i}" class="${toNum(l.unit_price) > 0 || l.free ? '' : 'zero'}">
           <td class="name"><input data-l="name" value="${esc(l.name)}" placeholder="Název položky" aria-label="Název položky"></td>
           <td class="kind"><select data-l="kind" aria-label="Druh položky">${Object.keys(DISCOUNT_KIND_LABEL).map((k) => `<option value="${k}"${(l.kind in DISCOUNT_KIND_LABEL ? l.kind : 'prace') === k ? ' selected' : ''}>${DISCOUNT_KIND_LABEL[k]}</option>`).join('')}</select></td>
           <td class="qty"><input data-l="qty" value="${esc(nf.format(l.qty))}" inputmode="decimal" placeholder="Množství" aria-label="Množství"></td>
           <td class="unit"><input data-l="unit" value="${esc(l.unit)}" placeholder="Jedn." aria-label="Jednotka"></td>
           <td class="price"><input data-l="unit_price" value="${esc(nf.format(l.unit_price))}" inputmode="decimal" placeholder="Cena/jedn." aria-label="Cena za jednotku bez DPH"></td>
-          <td class="total" data-total>${kc(toNum(l.qty) * toNum(l.unit_price))}</td>
+          <td class="total" data-total>${l.free && !toNum(l.unit_price) ? 'zdarma' : kc(toNum(l.qty) * toNum(l.unit_price))}</td>
           <td class="del"><button class="quiet icon" data-act="delLine" data-i="${i}" aria-label="Odebrat položku">×</button></td>
         </tr>`).join('')}
       </tbody></table></div>${zeroNote()}`
@@ -792,11 +813,17 @@ function renderLines() {
 }
 
 // Položky s cenou 0 Kč: v nabídce by vypadaly jako zdarma, proto na ně upozorníme v editoru, náhledu i při odeslání.
-const zeroLines = () => (S.quote ? S.quote.lines.filter((l) => !(toNum(l.unit_price) > 0)) : []);
+const zeroLines = () => (S.quote ? S.quote.lines.filter((l) => !(toNum(l.unit_price) > 0) && !l.free) : []);
 function zeroNote() {
   const z = zeroLines();
   if (!z.length) return '';
-  return `<p class="zero-note" id="zeroNote"><b>${z.length === 1 ? '1 položka nemá cenu' : `${z.length} ${z.length < 5 ? 'položky nemají' : 'položek nemá'} cenu`}</b> (${z.slice(0, 3).map((l) => esc(l.name)).join(', ')}${z.length > 3 ? '…' : ''}). Doplňte cenu, nebo položku odeberte.</p>`;
+  return `<div class="zero-note" id="zeroNote"><p><b>${z.length === 1 ? '1 položka nemá cenu' : `${z.length} ${z.length < 5 ? 'položky nemají' : 'položek nemá'} cenu`}.</b> Doplňte ji, nebo potvrďte, že je položka zdarma.</p>
+    <ul>${z.slice(0, 6).map((l) => `<li>${esc(l.name || 'Bez názvu')} <button type="button" class="linkish" data-act="freeLine" data-i="${S.quote.lines.indexOf(l)}">Je zdarma</button></li>`).join('')}${z.length > 6 ? `<li>a ještě ${z.length - 6}</li>` : ''}</ul></div>`;
+}
+// Před odesláním zákazníkovi: položky bez ceny by vypadaly jako zdarma.
+function zeroOk() {
+  const z = zeroLines();
+  return !z.length || confirm(`${z.length === 1 ? '1 položka nemá' : `${z.length} ${z.length < 5 ? 'položky nemají' : 'položek nemá'}`} cenu a zákazník ji uvidí za 0 Kč:\n\n${z.slice(0, 5).map((l) => `• ${l.name}`).join('\n')}\n\nPokračovat i tak?`);
 }
 
 function renderPicker(q) {
@@ -830,14 +857,19 @@ function scheduleSave() {
   S.save.timer = setTimeout(saveQuote, 700);
 }
 
+// Označení tohoto okna: podle něj server pozná, jestli nabídku mezitím neupravilo jiné okno nebo telefon.
+const EDITOR = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, '0')).join('');
+
 async function saveQuote() {
   S.save.timer = null;
-  if (!S.quote) return;
+  if (!S.quote || S.save.conflict) return;
   if (S.save.running) { S.save.again = true; return; }
   S.save.running = true;
   const q = S.quote;
   const payload = Object.fromEntries(QUOTE_FIELDS.map((k) => [k, q[k]]));
-  payload.lines = q.lines.map(({ item_id, kind, name, unit, qty, unit_price }) => ({ item_id, kind, name, unit, qty, unit_price }));
+  payload.lines = q.lines.map(({ item_id, kind, name, unit, qty, unit_price, free }) => ({ item_id, kind, name, unit, qty, unit_price, free: free ? 1 : 0 }));
+  if (q.rev !== undefined) payload.rev = q.rev;
+  payload.editor = EDITOR;
   try {
     const r = await api('PUT', `/api/quotes/${q.id}`, payload);
     const accepted = r.accepted_at && !q.accepted_at;
@@ -847,11 +879,21 @@ async function saveQuote() {
     Object.assign(q, r);
     const sel = $('[data-q=status]'); if (sel && r.status && sel.value !== r.status) sel.value = r.status;
     if (accepted) toast(`Zákazník nabídku přijal${r.accepted_by ? ` (${r.accepted_by})` : ''}.`);
-    setSaved('Uloženo');
+    S.save.failed = 0;
+    if (!S.save.timer && !S.save.again) setSaved('Uloženo');
     renderShareNote();
   } catch (e) {
     setSaved('Neuloženo');
-    toast(`Nabídku se nepodařilo uložit: ${e.message}`);
+    if (e.code === 'stale' && S.quote === q) {
+      S.save.conflict = true;
+      renderConflict();
+    } else {
+      // Výpadek připojení nebo serveru: úpravy zůstávají na obrazovce a ukládání se samo opakuje.
+      const retry = !e.status || e.status >= 500 || e.status === 429;
+      if (!S.save.failed) toast(retry ? 'Nejde uložit, asi vypadlo připojení. Nechte stránku otevřenou, zkusíme to znovu.' : `Nabídku se nepodařilo uložit: ${e.message}`);
+      S.save.failed = (S.save.failed || 0) + 1;
+      if (retry && S.quote === q && !S.save.again && !S.save.timer) S.save.retry = setTimeout(() => { if (S.quote === q && !S.save.timer) saveQuote(); }, Math.min(30000, 3000 * S.save.failed));
+    }
   } finally {
     S.save.running = false;
     if (S.save.again) { S.save.again = false; saveQuote(); }
@@ -859,12 +901,27 @@ async function saveQuote() {
 }
 
 // Počká, až je uložené úplně všechno (i ukládání, které právě běží).
+// Když se uložit nepodařilo, vyhodí chybu: odeslat, sdílet ani fakturovat se nesmí starší podoba, než je na obrazovce.
 async function saveNow() {
+  if (S.save.failed && !S.save.running && !S.save.timer) { clearTimeout(S.save.retry); await saveQuote(); }
   for (;;) {
     if (S.save.timer) { clearTimeout(S.save.timer); await saveQuote(); }
-    if (!S.save.running && !S.save.timer) return;
+    if (!S.save.running && !S.save.timer) {
+      if (S.save.conflict) { renderConflict(); throw new Error('Nejdřív nahoře vyberte, která podoba nabídky platí.'); }
+      if (S.save.failed) throw new Error('Nabídka není uložená. Zkontrolujte připojení a zkuste to znovu.');
+      return;
+    }
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+window.addEventListener('online', () => { if (S.save.failed && S.quote && !S.save.timer) { clearTimeout(S.save.retry); saveQuote(); } });
+
+function renderConflict() {
+  const el = $('#conflict'); if (!el) return;
+  el.innerHTML = S.save.conflict ? `<div class="zero-note" role="alert"><p><b>Tuhle nabídku mezitím upravilo jiné okno nebo zařízení.</b> Aby se nic nepřepsalo, ukládání je tady zastavené.</p>
+    <div class="row" style="margin-top:10px"><button type="button" class="primary" data-act="takeTheirs">Načíst novější podobu</button><button type="button" data-act="keepMine">Nechat, co je tady</button></div></div>` : '';
+  if (S.save.conflict) el.scrollIntoView({ block: 'center' });
 }
 
 async function flushSave() {
@@ -885,20 +942,15 @@ function renderIntake() {
         <input id="intakePhotos" type="file" accept="image/*" multiple hidden>
         <button class="primary" data-act="runIntake" ${it.busy ? 'disabled' : ''}>Navrhnout položky</button>
       </div>
+      <p class="muted small ai-left">${aiLeftText()}</p>
     </div>
     ${res ? `
       <div class="proposal">
         ${res.summary ? `<p><b>${esc(res.summary)}</b></p>` : ''}
         ${(res.warnings || []).map((w) => `<p class="err">${esc(w)}</p>`).join('')}
-        ${res.questions.length ? `<p>K přesné nabídce ještě chybí:</p><ul>${res.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+        ${askForm()}
         ${res.lines.length ? `
-          ${res.lines.map((l, i) => `
-            <div class="prop-line">
-              <input type="checkbox" data-prop="${i}" ${l.checked ? 'checked' : ''} aria-label="Přidat ${esc(l.name)}">
-              <span>${esc(l.name)} <span class="num">${nf.format(l.qty)} ${esc(l.unit)}</span></span>
-              <span class="num">${l.item_id ? kc(l.qty * l.unit_price) : '<span class="warn">není v ceníku</span>'}</span>
-              <span class="why">${esc(l.reason)}</span>
-            </div>`).join('')}
+          ${res.lines.map(propLine).join('')}
           ${it.images.length ? `<label class="check"><input type="checkbox" data-keepphotos ${it.keepPhotos === false ? '' : 'checked'}> Uložit k nabídce i fotky (zákazník je neuvidí)</label>` : ''}
           <div class="row" style="margin-top:12px"><button class="primary" data-act="applyIntake">Přidat vybrané do nabídky</button><button class="quiet" data-act="clearIntake">Zahodit návrh</button></div>`
           : res.off_topic ? '<p><b>Tohle není zakázka na nabídku.</b></p><p class="muted">Krafto umí jen naceňovat práci a materiál. Popište, co a kde budete dělat, třeba „vymalovat 80 m², dva nátěry“.</p>'
@@ -907,35 +959,93 @@ function renderIntake() {
   `;
 }
 
-async function runIntake(btn) {
+// Položka návrhu. Co není v ceníku, dostane druh a cenu rovnou tady a jde uložit i do ceníku.
+function propLine(l, i) {
+  const have = sameLine(l);
+  const est = /ověř/i.test(l.reason || '');
+  return `<div class="prop-line">
+    <input type="checkbox" data-prop="${i}" ${l.checked ? 'checked' : ''} aria-label="Přidat ${esc(l.name)}">
+    <span>${esc(l.name)} <span class="num">${nf.format(l.qty)} ${esc(l.unit)}</span>${est ? ' <span class="tag">odhad</span>' : ''}</span>
+    <span class="num">${l.item_id ? kc(l.qty * l.unit_price) : '<span class="warn">není v ceníku</span>'}</span>
+    <span class="why">${esc(l.reason)}${have ? ` <b>${toNum(have.qty) === toNum(l.qty) ? 'Tahle položka už v nabídce je.' : `V nabídce už je ${nf.format(have.qty)} ${esc(have.unit)}, množství se změní na ${nf.format(l.qty)}.`}</b>` : ''}</span>
+    ${l.item_id ? '' : `<div class="prop-edit">
+      <label>Druh<select data-pf="kind" data-i="${i}">${l.kind ? '' : '<option value="">Vyberte druh…</option>'}${Object.entries(DISCOUNT_KIND_LABEL).map(([k, v]) => `<option value="${k}" ${l.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label>Cena za ${esc(l.unit)} (Kč)<input data-pf="unit_price" data-i="${i}" inputmode="decimal" autocomplete="off" value="${toNum(l.unit_price) ? esc(nf.format(l.unit_price)) : ''}" placeholder="doplňte"></label>
+      <label class="check"><input type="checkbox" data-pf="save" data-i="${i}" ${l.save ? 'checked' : ''}> Uložit i do ceníku</label></div>`}
+  </div>`;
+}
+const lineKey = (l) => `${fold(l.name)}|${fold(l.unit)}`;
+const sameLine = (l) => (S.quote ? S.quote.lines.find((x) => (l.item_id && x.item_id === l.item_id) || lineKey(x) === lineKey(l)) : null);
+
+// Doplňující otázky AI jako formulář. Odpovědi se pošlou spolu s původním popisem.
+function askForm() {
+  const it = S.intake, ask = it.result.ask || it.result.questions.map((t) => ({ text: t, type: 'text', unit: '', options: [] }));
+  if (!ask.length) return '';
+  const field = (q, i) => {
+    const v = it.answers[q.text] || '';
+    if (q.type === 'number') return `<label>${esc(q.text)}<span class="pct"><input data-ans="${i}" inputmode="decimal" autocomplete="off" value="${esc(v)}">${esc(q.unit)}</span></label>`;
+    if (q.type === 'text') return `<label>${esc(q.text)}<input data-ans="${i}" autocomplete="off" maxlength="200" value="${esc(v)}"></label>`;
+    return `<label>${esc(q.text)}<select data-ans="${i}"><option value="">Nevím</option>${(q.type === 'yesno' ? ['Ano', 'Ne'] : q.options).map((o) => `<option ${v === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
+  };
+  const main = ask.map((q, i) => [q, i]).filter(([q]) => q.important), rest = ask.map((q, i) => [q, i]).filter(([q]) => !q.important);
+  return `<div class="ask"><h3>Upřesněte zakázku</h3>
+    ${main.length ? `<p class="muted small">Bez tohoto se hlavní část nedá přesně spočítat.</p><div class="grid">${main.map(([q, i]) => field(q, i)).join('')}</div>` : ''}
+    ${rest.length ? `<p class="muted small">${main.length ? 'Další údaje, které změní cenu. Můžete je přeskočit.' : 'Co nevíte, přeskočte.'}</p><div class="grid">${rest.map(([q, i]) => field(q, i)).join('')}</div>` : ''}
+    <div class="row"><button type="button" data-act="reIntake">Dopočítat nabídku</button><span class="muted small ai-left">${aiLeftText()}</span></div></div>`;
+}
+
+async function runIntake(btn, again) {
   const it = S.intake;
   if (!it.text.trim() && !it.images.length) { toast('Popište zakázku nebo přidejte fotku.'); return; }
+  if (it.busy) return;
+  // Nový popis = nová zakázka, staré odpovědi by ji mátly. Při dopočítání se naopak posílají všechny dosavadní.
+  const answers = again ? Object.entries(it.answers).filter(([, a]) => String(a).trim()) : [];
+  if (again && !answers.length) { toast('Odpovězte aspoň na jednu otázku.'); return; }
+  if (!again) it.answers = {};
   stopDictation();
   it.busy = true;
-  busy(btn, true, 'Navrhuji položky…');
+  busy(btn, true, again ? 'Dopočítávám…' : 'Navrhuji položky…');
   try {
-    const r = await api('POST', '/api/ai/intake', { text: it.text, images: it.images });
-    r.lines.forEach((l) => { l.checked = true; });
+    const units = Object.fromEntries(((it.result && it.result.ask) || []).map((q) => [q.text, q.unit]));
+    if (again) for (const [q, u] of Object.entries(units)) if (u) it.units[q] = u;
+    const r = await api('POST', '/api/ai/intake', { text: it.text, images: it.images, answers: answers.map(([q, a]) => ({ q, a: `${a}${it.units[q] ? ` ${it.units[q]}` : ''}` })) });
+    r.lines.forEach((l) => { const h = sameLine(l); l.checked = !h || toNum(h.qty) !== toNum(l.qty); });
     it.result = r;
   } catch (e) {
     toast(e.message);
   }
   it.busy = false;
-  renderIntake();
+  if ($('#intake')) renderIntake();
+  refreshMe();
 }
 
-function applyIntake() {
+async function applyIntake(btn) {
   const it = S.intake;
   const res = it.result;
   const chosen = res.lines.filter((l) => l.checked);
-  chosen.forEach(({ item_id, kind, name, unit, qty, unit_price }) => S.quote.lines.push({ item_id, kind, name, unit, qty, unit_price }));
-  S.intake.result = null;
+  if (!chosen.length) { toast('Vyberte aspoň jednu položku.'); return; }
+  const noKind = res.lines.findIndex((l) => l.checked && !l.kind);
+  if (noKind >= 0) { toast('U položky mimo ceník vyberte, jestli je to práce, nebo materiál.'); const el = $(`[data-pf=kind][data-i="${noKind}"]`); if (el) el.focus(); return; }
+  busy(btn, true, 'Přidávám…');
+  // Nové položky, které má řemeslník chtít i příště. Cena je už konečná, proto bez další přirážky.
+  let saved = 0, saveErr = '';
+  for (const l of chosen.filter((x) => !x.item_id && x.save && toNum(x.unit_price) > 0)) {
+    try { l.item_id = (await api('POST', '/api/items', { category: 'Z nabídek', name: l.name, unit: l.unit, kind: l.kind, price: toNum(l.unit_price), markup: 0 })).id; saved++; } catch (e) { saveErr = e.message; }
+  }
+  if (saved) { S.itemsV = null; loadItems().catch(() => {}); }
+  if (!S.quote || S.intake !== it) return;
+  let added = 0, changed = 0;
+  for (const { item_id, kind, name, unit, qty, unit_price } of chosen) {
+    const have = sameLine({ item_id, name, unit });
+    if (have) { have.qty = qty; if (!(toNum(have.unit_price) > 0) && toNum(unit_price) > 0) have.unit_price = unit_price; changed++; } else { S.quote.lines.push({ item_id, kind, name, unit, qty, unit_price }); added++; }
+  }
+  it.result = null;
   renderIntake();
   renderLines();
   updateTotals();
   scheduleSave();
-  const missing = chosen.filter((l) => !l.item_id).length;
-  toast(missing ? `Přidáno ${chosen.length} položek. U ${missing} doplňte cenu.` : `Přidáno ${chosen.length} položek.`);
+  const missing = zeroLines().length;
+  toast(saveErr ? `Do ceníku se nepodařilo uložit: ${saveErr}` : [added ? `Přidáno: ${polozek(added)}.` : '', changed ? `Upraveno množství: ${polozek(changed)}.` : '', missing ? `U ${missing} doplňte cenu.` : '', saved ? `Do ceníku uloženo: ${saved}.` : ''].filter(Boolean).join(' '));
   if (it.images.length && it.keepPhotos !== false) saveIntakePhotos(it);
 }
 
@@ -995,6 +1105,7 @@ function toggleDictation() {
       const fd = new FormData();
       fd.append('audio', new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), 'nahravka');
       try { appendIntake((await api('POST', '/api/ai/transcribe', fd)).text); } catch (e) { toast(e.message); }
+      refreshMe();
       setDictBtn(false);
     };
     mr.start();
@@ -1261,19 +1372,20 @@ async function showDocView(view) {
         <label>DUZP<input type="date" id="invDuzp" data-draft="duzp" value="${S.invDraft.duzp}"></label>
         <label>Splatnost<input type="date" id="invDue" data-draft="due" value="${S.invDraft.due}"></label>
       </div>
-      <div class="vat-box">${vatSwitch()}</div>
+      <div class="vat-box">${vatSwitch('doc')}</div>
       <h3>Zaplatil už zákazník zálohu?</h3>
       <p class="muted small">Odečte se od částky k úhradě i od QR platby. ${agreed ? `Podle nabídky má záloha být ${kc(agreed.amount)}. ` : ''}Když nic nezaplatil, nechte částku prázdnou.</p>
       <div class="grid">
         <label>Zaplacená záloha v Kč<input id="depAmount" data-draft="deposit" inputmode="decimal" autocomplete="off"></label>
         <label>Zaplaceno dne<input type="date" id="depDate" value="${today}" max="${today}"></label>
+        <p class="wide err" id="depOver" role="alert"></p>
         <label>Jak zaplatil<select id="depMethod">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
       </div>
       <p class="muted small" id="vatDep" ${quoteTotals().vatPayer ? '' : 'hidden'}>Pro plátce DPH: Krafto zálohu jen odečte od částky k úhradě, DPH na faktuře počítá z celé zakázky. Jak zálohu správně vyúčtovat, ověřte s účetní.</p>
-      <div class="row"><button class="primary" data-act="issueInvoice">Vystavit fakturu</button></div>
+      <div class="row issue"><button class="primary" data-act="issueInvoice">Vystavit fakturu</button></div>
     </section>`;
   } else {
-    top = `${inv ? '' : `<div class="vat-box">${vatSwitch()}</div>`}<div class="doc-actions">
+    top = `${inv ? '' : `<div class="vat-box">${vatSwitch('doc')}</div>`}<div class="doc-actions">
       ${inv ? `<label>Vystaveno<input type="date" data-q="invoice_issued" value="${esc(q.invoice_issued)}"></label>
         <label>DUZP<input type="date" data-q="invoice_duzp" value="${esc(q.invoice_duzp)}"></label>
         <label>Splatnost<input type="date" data-q="invoice_due" value="${esc(q.invoice_due)}"></label>` : ''}
@@ -1336,6 +1448,11 @@ function shareBox() {
       <div class="row"><button type="button" data-act="share">Vytvořit odkaz</button></div>`}
     ${versionList()}
   </section>`;
+}
+
+function applySent(r) {
+  Object.assign(S.quote, { versions: r.versions, share_changed: r.share_changed, accepted_at: r.accepted_at, accepted_by: r.accepted_by });
+  renderShareNote();
 }
 
 async function shareQuote(publish) {
@@ -1892,6 +2009,7 @@ async function runImport(btn) {
       const r = await importStream(fd, (done, total) => {
         if (total > 1) btn.innerHTML = `<span class="spinner" aria-hidden="true"></span> ${prefix}přečteno ${done} z ${total} částí`;
       });
+      refreshMe();
       r.items.forEach((i) => { i.checked = true; i.source = job.source; });
       all.items.push(...r.items);
       all.warnings.push(...r.warnings.map((w) => (jobs.length > 1 ? `${job.source}: ${w}` : w)));
@@ -1974,7 +2092,9 @@ async function viewCompanies(id) {
 }
 
 function companyForm(c) {
-  c = c || { vat_payer: 0, is_default: S.companies.length ? 0 : 1 };
+  // První firma: co víme z registrace, se nepíše znovu.
+  const acc = S.me.tenant.name || '';
+  c = c || { vat_payer: 0, is_default: S.companies.length ? 0 : 1, ...(S.companies.length ? {} : { name: acc.includes('@') ? '' : acc, email: S.me.user.email }) };
   render(`
     <div class="head"><div><p class="muted"><a href="#/firmy">Firmy</a></p><h1>${c.id ? esc(c.name) : 'Nová firma'}</h1></div></div>
     <form class="section" data-form="company" data-id="${esc(c.id || '')}">
@@ -2062,6 +2182,7 @@ function viewSettings() {
     </section>
     <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>
     <section class="section" id="install">${installSection()}</section>
+    ${setupHidden() ? '<section class="section"><h2>Průvodce prvními kroky</h2><div class="row"><button type="button" data-act="showSetup">Znovu zobrazit</button></div></section>' : ''}
     <section class="section" id="mydata">
       <h2>Vaše data</h2>
       <p>Stáhnete si ZIP s ceníkem a nabídkami pro Excel, s fotkami a se všemi daty účtu.</p>
@@ -2195,43 +2316,68 @@ function viewSignedIn(view) {
   </div>`);
 }
 
-// ---------- Průvodce nastavením účtu ----------
-// Ukazuje se, dokud řemeslník nemá hotové všechno potřebné: na Nabídkách celý seznam, jinde jen další krok.
+// ---------- Průvodce prvním spuštěním ----------
+// Tři kroky k první nabídce. Všechno ostatní je nepovinné a říká, k čemu bude potřeba.
 function setupSteps() {
   const s = S.setup;
   if (!s) return [];
   const companyHref = s.companyId ? `#/firmy/${s.companyId}` : '#/firmy/nova';
   return [
-    { id: 'company', page: 'firmy', title: 'Vaše firma z ARES', done: s.withIco > 0, href: companyHref,
-      text: s.companies && !s.withIco ? 'Doplňte k firmě IČO, ostatní údaje se načtou z registru ARES.' : 'Zadejte IČO a klikněte na Načíst z ARES. Firma bude na nabídkách jako dodavatel.' },
-    { id: 'bank', page: 'firmy', title: 'Číslo účtu', done: s.withBank > 0, href: companyHref,
-      text: 'Doplňte k firmě číslo účtu. Bez něj nebude na nabídce a faktuře QR platba.' },
-    { id: 'settings', page: 'nastaveni', title: 'Nastavení: obor, přirážky a platební podmínky', done: s.settingsSaved, href: '#/nastaveni',
-      text: 'Vyberte obor, zkontrolujte přirážky na práci a materiál, sazbu DPH a platební podmínky a uložte.' },
-    { id: 'items', page: 'cenik', title: 'Ceník', done: s.items > 0 && s.itemsNoPrice === 0, href: '#/cenik',
-      text: s.items ? `Doplňte ceny u ${s.itemsNoPrice} ${s.itemsNoPrice === 1 ? 'položky' : 'položek'} (teď mají 0 Kč).` : 'Nahrajte ceník od dodavatele (PDF, fotka nebo CSV), nebo začněte vzorovými položkami pro svůj obor.' },
-    { id: 'verify', page: '', title: 'Potvrzený e-mail', done: s.verified, act: 'resendVerify', actLabel: 'Poslat odkaz znovu',
-      text: `Klikněte na odkaz v e-mailu, který jsme poslali na ${esc(S.me.user.email)}. Pak půjde posílat nabídky zákazníkům.` },
-    { id: 'quote', page: 'nabidky', title: 'První nabídka', done: s.quotes > 0, act: 'newQuote', actLabel: 'Nová nabídka',
+    { id: 'company', page: 'firmy', title: 'Načtěte svou firmu podle IČO', done: s.companies > 0, href: companyHref,
+      text: 'Zadejte IČO, název a adresa se načtou z registru ARES. Firma bude na nabídkách jako dodavatel.' },
+    { id: 'items', page: 'cenik', title: 'Nahrajte ceník, nebo použijte vzorový', done: s.items > 0, href: '#/cenik',
+      text: 'Ceník od dodavatele (PDF, fotka nebo CSV), nebo vzorové položky pro váš obor.' },
+    { id: 'quote', page: 'nabidky', title: 'Naceňte první zakázku', done: s.quotes > 0, act: 'newQuote', actLabel: 'Nová nabídka',
       text: 'Popište, nadiktujte nebo vyfoťte zakázku a Krafto ji nacení z vašeho ceníku.' },
   ];
 }
+function setupExtra() {
+  const s = S.setup;
+  if (!s) return [];
+  const companyHref = s.companyId ? `#/firmy/${s.companyId}` : '#/firmy/nova';
+  return [
+    { title: 'Přirážky, záloha a platební podmínky', why: 'Aby ceny a texty seděly bez ručních úprav.', done: s.settingsSaved, href: '#/nastaveni' },
+    ...(s.itemsNoPrice ? [{ title: `Ceny u ${s.itemsNoPrice} ${s.itemsNoPrice === 1 ? 'položky' : 'položek'} ceníku`, why: 'Teď mají 0 Kč a v nabídce by cena chyběla.', done: false, href: '#/cenik' }] : []),
+    { title: 'Potvrzený e-mail', why: 'Potřeba k odesílání nabídek z Krafta. Odkaz jsme vám poslali při registraci.', done: s.verified, act: 'resendVerify', actLabel: 'Poslat odkaz znovu' },
+    ...(s.companies && !s.withIco ? [{ title: 'IČO firmy', why: 'Na faktuře musí být.', done: false, href: companyHref }] : []),
+    { title: 'Číslo účtu', why: 'Potřeba až pro fakturu a QR platbu.', done: s.withBank > 0, href: companyHref },
+  ];
+}
+const setupHidden = () => { try { return localStorage.getItem('krafto-setup-hidden') === '1'; } catch { return false; } };
 
 function setupCard() {
-  const steps = setupSteps();
-  if (!steps.length || steps.every((x) => x.done)) return '';
-  const done = steps.filter((x) => x.done).length;
+  const steps = setupSteps(), extra = setupExtra().filter((x) => !x.done);
+  if (!steps.length || setupHidden()) return '';
   const next = steps.find((x) => !x.done);
+  if (!next && !extra.length) return '';
+  const first = String(S.me.user.name || '').trim().split(/\s+/)[0];
+  const more = extra.length ? `<details class="setup-more" ${next ? '' : 'open'}><summary>${next ? `Nepovinné nastavení (${extra.length})` : 'Co ještě doplnit'}</summary><ul class="list plain">${extra.map((x) => `<li class="row between"><span><b>${esc(x.title)}</b><br><span class="muted small">${x.why}</span></span>${x.href ? `<a class="btn" href="${x.href}">Doplnit</a>` : `<button type="button" data-act="${x.act}">${x.actLabel}</button>`}</li>`).join('')}</ul></details>` : '';
+  const hide = '<button type="button" class="quiet" data-act="hideSetup">Skrýt</button>';
+  if (!next) return `<section class="section setup"><div class="section-head"><h2>Máte hotovo to hlavní</h2>${hide}</div>${more}</section>`;
   return `<section class="section setup">
-    <div class="section-head"><h2>Nastavení účtu</h2><span class="muted">Hotovo ${done} z ${steps.length}</span></div>
-    <div class="meter"><i style="width:${Math.round((done / steps.length) * 100)}%"></i></div>
+    <div class="section-head"><h2>${steps[0].done ? 'Pojďme na první nabídku' : `Vítejte v Kraftu${first ? `, ${esc(first)}` : ''}`}</h2>${hide}</div>
+    <p class="muted">Tři kroky k vaší první cenové nabídce.</p>
     <ol class="setup-steps">${steps.map((x) => `<li class="${x.done ? 'done' : x === next ? 'next' : ''}">
       <span class="mark" aria-hidden="true">${x.done ? '✓' : ''}</span>
-      <div><b>${esc(x.title)}</b>${x.done ? '<span class="muted small"> hotovo</span>' : `<p>${x.text}</p>`}</div>
-      ${x.done ? '' : x.href ? `<a class="btn${x === next ? ' primary' : ''}" href="${x.href}">${x === next ? 'Pokračovat' : 'Nastavit'}</a>`
-        : `<button type="button" class="${x === next ? 'primary' : ''}" data-act="${x.act}">${x.actLabel}</button>`}
-    </li>`).join('')}</ol>
+      <div><b>${esc(x.title)}</b>${x.done ? '<span class="muted small"> hotovo</span>' : `<p>${x.text}</p>`}
+        ${x.id === 'company' && !x.done ? `<form class="row setup-ico" data-form="setupIco" novalidate><input name="ico" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="IČO" aria-label="IČO"><button class="primary" type="submit">Načíst firmu</button><a class="small" href="#/firmy/nova">Vyplnit ručně</a></form><p class="err" id="icoErr" role="alert"></p>` : ''}
+        ${x.id === 'items' && !x.done && x === next ? `<div class="row"><a class="btn primary" href="#/cenik/nahrane">Nahrát ceník</a>${settings().tradeKey ? '<button type="button" data-act="tradeItems">Použít vzorový</button>' : ''}</div>` : ''}</div>
+      ${x.done || x.id === 'company' || (x.id === 'items' && x === next) ? '' : x.href ? `<a class="btn" href="${x.href}">Otevřít</a>` : `<button type="button" class="${x === next ? 'primary' : ''}" data-act="${x.act}">${x.actLabel}</button>`}
+    </li>`).join('')}</ol>${more}
   </section>`;
+}
+
+// IČO rovnou v průvodci: načte ARES a firmu založí, bez dlouhého formuláře.
+async function submitSetupIco(form) {
+  const btn = $('button', form), ico = form.elements.ico.value.replace(/\D/g, '');
+  $('#icoErr').textContent = '';
+  busy(btn, true, 'Hledám…');
+  try {
+    const d = await api('GET', `/api/ares/${ico || '0'}`);
+    await api('POST', '/api/companies', { name: d.name, ico, dic: d.dic || '', street: d.street || '', city: d.city || '', zip: d.zip || '', email: S.me.user.email, vat_payer: !!d.dic, is_default: true });
+    toast(`Firma ${d.name} uložena${d.dic ? ' jako plátce DPH, zkontrolujte to v záložce Firmy' : ''}.`);
+    viewQuotes();
+  } catch (e) { const er = $('#icoErr'); if (er) er.textContent = e.message; busy(btn, false); }
 }
 
 function hideSetupBar() { const b = $('#setupBar'); if (b) { b.hidden = true; b.innerHTML = ''; } }
@@ -2248,11 +2394,11 @@ function renderSetupBar(view) {
   const steps = setupSteps();
   const next = steps.find((x) => !x.done);
   // Na Nabídkách je celý seznam kroků, lišta by se opakovala.
-  if (!next || view === 'nabidky' || !view) { hideSetupBar(); return; }
+  if (!next || setupHidden() || view === 'nabidky' || !view) { hideSetupBar(); return; }
   const done = steps.filter((x) => x.done).length;
   const here = next.page === view;
   bar.className = 'setup-bar';
-  bar.innerHTML = `<span class="muted small">Nastavení účtu ${done} z ${steps.length}</span>
+  bar.innerHTML = `<span class="muted small">První nabídka, krok ${done + 1} z ${steps.length}</span>
     <span>${here ? `<b>Teď:</b> ${next.text}` : `<b>Další krok:</b> ${esc(next.title)}`}</span>
     ${here ? '' : next.href ? `<a class="btn" href="${next.href}">Pokračovat</a>` : `<button type="button" data-act="${next.act}">${next.actLabel}</button>`}
     <a class="small" href="#/nabidky">Celý seznam</a>`;
@@ -2437,7 +2583,7 @@ async function openPdf(kind = 'quote') {
   const url = docUrl(kind);
   // Okno otevřeme hned při kliknutí, jinak by ho prohlížeč po uložení zablokoval.
   const w = window.open('about:blank', '_blank');
-  await flushSave();
+  try { await saveNow(); } catch (e) { if (w) w.close(); toast(e.message); return; }
   if (w) w.location.href = url; else location.href = url;
   // Na počítači PDF rovnou i stáhneme; v mobilu ho stáhnete z náhledu (Sdílet → Uložit).
   if (!isTouch()) {
@@ -2456,7 +2602,7 @@ function defaultMessage(kind) {
 }
 
 async function openSendDialog(kind = 'quote') {
-  await flushSave();
+  try { await saveNow(); } catch (e) { toast(e.message); return; }
   const q = S.quote;
   S.sendKind = kind;
   if (!q.lines.length) { toast('Nabídka zatím nemá žádné položky.'); return; }
@@ -2496,6 +2642,7 @@ async function sendQuote(form, self) {
   const doc = S.sendKind || 'quote';
   const body = self ? { self: true, doc } : { to: form.to.value.trim(), message: form.message.value, copy: form.copy.checked, link: form.link ? form.link.checked : false, doc };
   if (!self && !body.to) { toast('Vyplňte e-mail zákazníka.'); form.to.focus(); return; }
+  if (!self && doc === 'quote' && !zeroOk()) return;
   busy(btn, true, 'Odesílám…');
   try {
     const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/send`, body);
@@ -2504,7 +2651,8 @@ async function sendQuote(form, self) {
     if (!self) {
       if (!S.quote.customer_email) { S.quote.customer_email = body.to; const f = $('[data-q=customer_email]'); if (f) f.value = body.to; scheduleSave(); }
       if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
-      if (r.share_token && !S.quote.share_token) { S.quote.share_token = r.share_token; if (S.docView === 'quote') showDocView('quote'); }
+      if (r.share_token) S.quote.share_token = r.share_token;
+      if (r.versions) { applySent(r); if (S.docView === 'quote') showDocView('quote'); }
     }
   } catch (e) { toast(e.message); }
   busy(btn, false);
@@ -2519,6 +2667,7 @@ async function ownMail(btn) {
   const q = S.quote;
   const to = form.to.value.trim();
   if (to && !form.to.reportValidity()) return;
+  if (kind === 'quote' && !zeroOk()) return;
   busy(btn, true, 'Připravuji…');
   try {
     let url = '';
@@ -2597,7 +2746,8 @@ async function ownDone(btn) {
     toast(o.kind === 'invoice' ? 'Uloženo, faktura je odeslaná.' : 'Uloženo, nabídka je odeslaná.');
     if (o.to && !S.quote.customer_email) { S.quote.customer_email = o.to; const f = $('[data-q=customer_email]'); if (f) f.value = o.to; scheduleSave(); }
     if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
-    if (o.url && S.docView === 'quote') showDocView('quote');
+    if (r.versions) applySent(r);
+    if (r.versions && S.docView === 'quote') showDocView('quote');
   } catch (e) { toast(e.message); }
   busy(btn, false);
 }
@@ -3334,12 +3484,14 @@ const actions = {
     const c = $('#impCount'); if (c) c.innerHTML = impCountText();
   },
   share: async (el) => {
+    if (!zeroOk()) return;
     busy(el, true, 'Vytvářím…');
     // Nový odkaz ukáže nabídku tak, jak je teď.
     try { await shareQuote(true); showDocView('quote'); } catch (e) { toast(e.message); busy(el, false); }
   },
   publishVer: async (el) => {
     const v = S.quote.versions[0];
+    if (!zeroOk()) return;
     if (v.accepted_at && !confirm(`Zákazník už verzi ${v.version} přijal. Zveřejnit novou verzi? Přijetí zůstane v historii a zákazník bude muset novou verzi potvrdit znovu.`)) return;
     busy(el, true, 'Zveřejňuji…');
     try {
@@ -3376,6 +3528,8 @@ const actions = {
     const box = $('#install'); if (box) box.innerHTML = installSection();
     const h = $('#installHint'); if (h) h.remove();
   },
+  hideSetup: () => { try { localStorage.setItem('krafto-setup-hidden', '1'); } catch { /* nic */ } $$('.setup').forEach((x) => x.remove()); hideSetupBar(); toast('Průvodce je skrytý. Znovu ho zapnete dole v Nastavení.'); },
+  showSetup: () => { try { localStorage.removeItem('krafto-setup-hidden'); } catch { /* nic */ } location.hash = '#/nabidky'; },
   hideInstall: () => { try { localStorage.setItem('krafto-install-hint', '0'); } catch { /* nic */ } const h = $('#installHint'); if (h) h.remove(); },
   resendVerify: async (el) => {
     busy(el, true, 'Posílám…');
@@ -3465,7 +3619,18 @@ const actions = {
   delLine: (el) => { S.quote.lines.splice(Number(el.dataset.i), 1); renderLines(); updateTotals(); scheduleSave(); },
   dictate: () => toggleDictation(),
   runIntake: (el) => runIntake(el),
-  applyIntake: () => applyIntake(),
+  reIntake: (el) => runIntake(el, true),
+  takeTheirs: () => { S.save.conflict = false; return viewQuote(S.quote.id); },
+  keepMine: async (el) => {
+    if (!confirm('Přepsat novější úpravy tím, co vidíte tady?')) return;
+    busy(el, true);
+    try {
+      S.quote.rev = (await api('GET', `/api/quotes/${encodeURIComponent(S.quote.id)}`)).quote.rev;
+      S.save.conflict = false; renderConflict(); await saveQuote();
+    } catch (e) { toast(e.message); busy(el, false); }
+  },
+  freeLine: (el) => { const l = S.quote.lines[Number(el.dataset.i)]; if (l) { l.free = 1; l.unit_price = 0; renderLines(); scheduleSave(); } },
+  applyIntake: (el) => applyIntake(el),
   clearIntake: () => { S.intake.result = null; renderIntake(); },
   delIntakeImg: (el) => { S.intake.images.splice(Number(el.dataset.i), 1); renderIntake(); },
   delFile: async (el) => {
@@ -3575,6 +3740,7 @@ document.addEventListener('submit', (e) => {
     }).catch((err) => { $('#authErr').textContent = err.message; busy(btn, false); });
   }
   if (kind === 'company') return submitCompany(f);
+  if (kind === 'setupIco') return submitSetupIco(f);
   if (kind === 'settings') return submitSettings(f);
   if (kind === 'sendQuote') return sendQuote(f, false);
   if (kind === 'twofaOn' || kind === 'twofaOff') {
@@ -3657,6 +3823,7 @@ document.addEventListener('input', (e) => {
     line[f] = f === 'qty' || f === 'unit_price' ? toNum(el.value) : el.value;
     $('[data-total]', tr).textContent = kc(toNum(line.qty) * toNum(line.unit_price));
     if (f === 'unit_price') {
+      line.free = 0;
       tr.classList.toggle('zero', !(toNum(line.unit_price) > 0));
       const note = $('#zeroNote'), html = zeroNote();
       if (note) { if (html) note.outerHTML = html; else note.remove(); } else if (html) $('#lines').insertAdjacentHTML('beforeend', html);
@@ -3665,6 +3832,8 @@ document.addEventListener('input', (e) => {
     scheduleSave();
   } else if (el.dataset.draft && S.invDraft) {
     S.invDraft[el.dataset.draft] = el.value;
+    const over = $('#depOver');
+    if (over) { const d = invoiceDue(quoteTotals().total); over.textContent = d.over > 0 ? `Zákazník zaplatil o ${kc(d.over)} víc, než je cena. Zkontrolujte výši přijaté platby. S touhle částkou fakturu nejde vystavit.` : ''; }
     if ($('.paper')) $('.paper').innerHTML = docHtml('invoice');
   } else if (el.dataset.intake === 'text') {
     S.intake.text = el.value;
@@ -3693,6 +3862,12 @@ document.addEventListener('input', (e) => {
     if (el.type === 'checkbox') { const c = $('#impCount'); if (c) c.innerHTML = impCountText(); }
   } else if (el.dataset.keepphotos !== undefined) {
     S.intake.keepPhotos = el.checked;
+  } else if (el.dataset.ans !== undefined && S.intake.result) {
+    const it = S.intake, q = it.result.ask ? it.result.ask[Number(el.dataset.ans)] : { text: it.result.questions[Number(el.dataset.ans)] };
+    it.answers[q.text] = el.value;
+  } else if (el.dataset.pf && S.intake.result) {
+    const l = S.intake.result.lines[Number(el.dataset.i)], f = el.dataset.pf;
+    l[f] = f === 'save' ? el.checked : f === 'unit_price' ? toNum(el.value) : el.value;
   } else if (el.dataset.prop) {
     S.intake.result.lines[Number(el.dataset.prop)].checked = el.checked;
   }
@@ -3738,7 +3913,7 @@ document.addEventListener('change', (e) => {
   }
 });
 
-window.addEventListener('beforeunload', (e) => { if (S.save.timer || S.save.running) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (S.save.timer || S.save.running || S.save.failed || S.save.conflict) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- Aplikace v mobilu (PWA) ----------
 // Service worker drží poslední verzi aplikace pro chvíle bez signálu; data se vždy berou ze serveru.
