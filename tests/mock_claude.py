@@ -43,6 +43,7 @@ class H(BaseHTTPRequestHandler):
                 again = 'rámečcích? ' in texts
                 row = lambda name, qty, kind: {'item_no': 0, 'name': name, 'unit': 'ks', 'qty': qty, 'kind': kind, 'reason': 'podle popisu'}
                 data['lines'] = [row('Vypínač bílý řazení 1 včetně rámečku' if more else 'Vypínač bílý řazení 1', 1, 'material'), row('Montáž vypínače řazení 1', 1, 'prace')]
+                data['lines'] += [row('Bezdrátový domovní zvonek (tlačítko + přijímač do zásuvky)' if more else 'Bezdrátový domovní zvonek', 1, 'material')]
                 data['lines'] += [] if again else [row('Krabice pod omítku', 1, 'material')]
                 data['questions'] = [{'text': 'Jsou zásuvky samostatně, nebo ve vícenásobných rámečcích?', 'type': 'choice', 'unit': '', 'options': ['Všechny samostatně', 'Některé ve vícenásobných rámečcích', 'Nevím'], 'important': False}]
             if 'chodba-dlazba' in texts:  # bez šířky nejde nic spočítat, jen se zeptá

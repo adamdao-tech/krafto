@@ -984,8 +984,9 @@ const sameLine = (l) => (S.quote ? S.quote.lines.find((x) => (l.item_id && x.ite
 const words = (s) => new Set(fold(s).split(/[^a-z0-9,.×]+/).filter(Boolean));
 function alike(a, b) {
   if (fold(a.unit) !== fold(b.unit) || (a.kind && b.kind && a.kind !== b.kind)) return 0;
-  const x = words(a.name), y = words(b.name), same = [...x].filter((w) => y.has(w)).length;
-  return same / Math.min(x.size, y.size) >= 0.75 ? same / Math.max(x.size, y.size) : 0;
+  // Kratší název má být skoro celý v delším: AI popis obvykle rozšíří. Rozhoduje člověk, cena se jen nabídne.
+  const x = words(a.name), y = words(b.name), same = [...x].filter((w) => y.has(w));
+  return same.some((w) => w.length > 2) && same.length / Math.min(x.size, y.size) >= 0.75 ? same.length / Math.max(x.size, y.size) : 0;
 }
 function keepManual(old, lines, dropped) {
   const seen = new Set();
@@ -1005,7 +1006,7 @@ function keepManual(old, lines, dropped) {
   const priced = [...rest.map((o) => (toNum(o.unit_price) > 0 ? { name: o.name, unit: o.unit, kind: o.kind, unit_price: toNum(o.unit_price), save: o.save } : o.prev)).filter(Boolean), ...dropped];
   const lost = [];
   for (const o of priced) {
-    const [best] = lines.filter((l) => !l.item_id && !seen.has(l)).map((l) => [alike(o, l), l]).filter(([n]) => n >= 0.5).sort((a, b) => b[0] - a[0]);
+    const [best] = lines.filter((l) => !l.item_id && !seen.has(l)).map((l) => [alike(o, l), l]).filter(([n]) => n > 0).sort((a, b) => b[0] - a[0]);
     if (best) { seen.add(best[1]); best[1].prev = o; } else lost.push(o);
   }
   return lost;
