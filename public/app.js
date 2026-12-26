@@ -562,6 +562,7 @@ async function viewQuote(id) {
   const items = loadItems();
   items.catch(() => {});
   const [q, c, ki] = await fresh(Promise.all([api('GET', `/api/quotes/${encodeURIComponent(id)}`), api('GET', '/api/companies'), api('GET', '/api/kits')]));
+  S.depErr = '';
   S.quote = q.quote; S.companies = c.companies; S.kits = ki.kits;
   fresh(items).then(() => { const p = $('#pickq'); if (p) { p.placeholder = pickHint(); if (p.value.trim()) renderPicker(p.value); } }, (e) => { if (!(e instanceof Stale) && e.status !== 401) toast(`Ceník se nenačetl: ${e.message}`); });
   if (S.intake.quoteId !== id) { S.intake = { quoteId: id, text: '', images: [], result: null, busy: false }; S.docView = 'edit'; }
@@ -581,6 +582,7 @@ async function viewQuote(id) {
 
     <div id="editor"${S.docView && S.docView !== 'edit' ? ' hidden' : ''}>
     ${qq.invoice_no ? `<p class="plan-note">K nabídce je vystavená faktura ${esc(qq.invoice_no)}. Položky, ceny a odběratele už nejde měnit, upravit jde jen poznámky a data faktury. Pro změnu vytvořte novou nabídku.</p>` : ''}
+    <div id="shareNote">${shareNote()}</div>
     <section class="section">
       <h2>Zákazník</h2>
       <div class="grid">
@@ -623,8 +625,9 @@ async function viewQuote(id) {
           : '<option value="">Nejdřív přidejte firmu v záložce Firmy</option>'}</select></label>
         ${f('valid_until', 'Platná do', 'type="date"')}
         <div class="wide vat-box">${vatSwitch()}</div>
+        <div class="wide grid" id="depBox">${depFields()}</div>
         <label class="wide">Platební podmínky<textarea data-q="payment_terms" rows="2">${esc(qq.payment_terms)}</textarea>
-          <span class="muted small">Když text obsahuje procento (např. „70 % předem“), nabídka ukáže zálohu, doplatek a QR platbu zálohy.</span></label>
+</label>
         <label class="wide">Vícepráce<textarea data-q="extra_work" rows="2">${esc(qq.extra_work)}</textarea></label>
         <label class="wide">Poznámka (nepovinné)<textarea data-q="note" rows="2">${esc(qq.note)}</textarea></label>
       </div>
@@ -766,6 +769,7 @@ function updateTotals() {
     : '<span>Neplátce DPH</span>');
   const dl = $('#discountAmt'); if (dl) dl.textContent = t.discount > 0 ? `−${kc(t.discount)} z ${kc(t.subtotal)}` : '';
   $('#grand').textContent = kc(t.total);
+  renderDep();
 }
 
 function renderLines() {
@@ -816,7 +820,7 @@ function addLine(line) {
 }
 
 // ---------- Ukládání nabídky ----------
-const QUOTE_FIELDS = ['vat_payer', 'discount_pct', 'discount_kinds', 'company_id', 'status', 'title', 'customer_name', 'customer_address', 'customer_email', 'customer_phone', 'customer_ico', 'valid_until', 'note', 'payment_terms', 'extra_work', 'invoice_issued', 'invoice_duzp', 'invoice_due'];
+const QUOTE_FIELDS = ['deposit_type', 'deposit_value', 'vat_payer', 'discount_pct', 'discount_kinds', 'company_id', 'status', 'title', 'customer_name', 'customer_address', 'customer_email', 'customer_phone', 'customer_ico', 'valid_until', 'note', 'payment_terms', 'extra_work', 'invoice_issued', 'invoice_duzp', 'invoice_due'];
 
 function setSaved(text) { const el = $('#saved'); if (el) el.textContent = text; }
 
@@ -839,10 +843,12 @@ async function saveQuote() {
     const accepted = r.accepted_at && !q.accepted_at;
     // Přepnutí DPH během ukládání: odpověď na starší uložení ho nesmí vrátit.
     if (S.save.timer || S.save.again) delete r.vat_payer;
+    if (S.save.timer || S.save.again) delete r.share_changed;
     Object.assign(q, r);
     const sel = $('[data-q=status]'); if (sel && r.status && sel.value !== r.status) sel.value = r.status;
     if (accepted) toast(`Zákazník nabídku přijal${r.accepted_by ? ` (${r.accepted_by})` : ''}.`);
     setSaved('Uloženo');
+    renderShareNote();
   } catch (e) {
     setSaved('Neuloženo');
     toast(`Nabídku se nepodařilo uložit: ${e.message}`);
@@ -1071,19 +1077,96 @@ function czIban(account) {
 }
 const ibanOf = (c) => (c && String(c.iban || '').replace(/\s/g, '').toUpperCase()) || (c && czIban(c.bank_account)) || '';
 const vsOf = (n) => String(n || '').replace(/\D/g, '').slice(0, 10);
-function depositOf(terms, total) {
-  const m = /(\d+(?:[.,]\d+)?)\s*%/.exec(String(terms || ''));
-  const pct = m ? Number(m[1].replace(',', '.')) : 0;
-  if (!(pct > 0 && pct < 100) || !(total > 0)) return null;
-  return { pct, amount: Math.round((total * pct) / 100) };
+// Záloha podle nastavení nabídky (stejný výpočet jako depositOf v src/docs.js). Text podmínek na ni nemá vliv.
+function depositOf(q, totalRaw) {
+  const cents = (n) => Math.round((Number(n) || 0) * 100);
+  const total = cents(totalRaw), v = toNum(q.deposit_value);
+  if (!q.deposit_type || q.deposit_type === 'none' || !(v > 0) || !(total > 0)) return null;
+  const pct = q.deposit_type === 'percentage' ? Math.min(100, v) : null;
+  const amount = pct == null ? cents(v) : Math.min(total, Math.round((total * pct) / 10000) * 100);
+  if (!(amount > 0)) return null;
+  return { type: q.deposit_type, pct, amount: amount / 100, rest: Math.max(0, total - amount) / 100, over: amount > total };
 }
+const depName = (d) => (d.pct == null ? 'Záloha' : `Záloha ${nf.format(d.pct)} %`);
+
+// Věta do platebních podmínek podle nastavené zálohy.
+function termsFor(type, value) {
+  const v = toNum(value);
+  if (type === 'percentage' && v >= 100) return 'Platba: celá částka předem na základě zálohové faktury.';
+  if (type === 'percentage' && v > 0) return `Platba: ${nf.format(v)} % předem na základě zálohové faktury, ${nf.format(r2(100 - v))} % při předání díla.`;
+  if (type === 'fixed' && v > 0) return `Platba: záloha ${kc(v)} předem na základě zálohové faktury, doplatek při předání díla.`;
+  return 'Platba: celá částka po předání díla.';
+}
+// Procento, které text podmínek výslovně spojuje se zálohou. Slouží jen k upozornění, nic se podle něj nepočítá.
+function termsPct(terms) {
+  for (const part of String(terms || '').split(/[;\n]|[,.](?!\d)/)) {
+    if (!/záloh|předem/i.test(part)) continue;
+    const m = /(\d+(?:[.,]\d+)?)\s*%(?!\s*DPH)/i.exec(part);
+    if (m) return Number(m[1].replace(',', '.'));
+  }
+  return null;
+}
+function termsClash() {
+  const q = S.quote, p = termsPct(q.payment_terms);
+  if (p == null) return '';
+  const set = q.deposit_type === 'percentage' ? toNum(q.deposit_value) : null;
+  if (set === p) return '';
+  return `V textu platebních podmínek je záloha ${nf.format(p)} %, ale nastavená je ${q.deposit_type === 'none' || !toNum(q.deposit_value) ? 'nabídka bez zálohy' : set == null ? `pevná částka ${kc(q.deposit_value)}` : `záloha ${nf.format(set)} %`}. Platí nastavení, text zákazníka jen zmate.`;
+}
+
+function depFields() {
+  const q = S.quote, type = q.deposit_type || 'none', off = q.invoice_no ? 'disabled' : '';
+  return `<label>Záloha<select data-dep="type" ${off}>${[['none', 'Bez zálohy'], ['percentage', 'Procenta z ceny'], ['fixed', 'Pevná částka']].map(([k, l]) => `<option value="${k}" ${type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    ${type === 'none' ? '' : `<label>${type === 'fixed' ? 'Výše zálohy (Kč)' : 'Výše zálohy (%)'}<input data-dep="value" inputmode="decimal" autocomplete="off" value="${toNum(q.deposit_value) ? esc(nf.format(q.deposit_value)) : ''}" ${off}></label>`}
+    <p class="wide small" id="depNote" aria-live="polite">${depNote()}</p>`;
+}
+function depNote() {
+  const q = S.quote, d = depositOf(q, quoteTotals().total);
+  const clash = q.invoice_no ? '' : termsClash();
+  return [S.depErr && `<span class="err">${esc(S.depErr)}</span>`,
+    d && d.over ? `<span class="err">Záloha ${kc(d.amount)} je vyšší než cena nabídky. Dokud ji neupravíte, nabídku nejde poslat.</span>`
+      : d ? `<span class="muted">Záloha ${kc(d.amount)}, doplatek ${kc(d.rest)}.</span>`
+        : !S.depErr && q.deposit_type !== 'none' && !toNum(q.deposit_value) ? '<span class="muted">Zadejte výši zálohy.</span>' : '',
+    clash && `<span class="err">${esc(clash)}</span> <button type="button" class="linkish" data-act="depTerms">Přepsat text podle zálohy</button>`].filter(Boolean).join('<br>');
+}
+function renderDep(all) {
+  const box = $('#depBox');
+  if (box && all) box.innerHTML = depFields();
+  else if ($('#depNote')) $('#depNote').innerHTML = depNote();
+}
+// Text, který si řemeslník sám nenapsal, se mění spolu se zálohou. Vlastní text zůstane a případný rozpor se ukáže.
+function setDeposit(type, value) {
+  const q = S.quote;
+  const auto = q.payment_terms.trim() === termsFor(q.deposit_type, q.deposit_value) || !q.payment_terms.trim();
+  q.deposit_type = type; q.deposit_value = value;
+  if (auto) { q.payment_terms = termsFor(type, value); const t = $('[data-q=payment_terms]'); if (t) t.value = q.payment_terms; }
+  scheduleSave();
+}
+function onDepInput(el) {
+  const q = S.quote;
+  S.depErr = '';
+  if (el.dataset.dep === 'type') {
+    const st = settings(), d = depositOf(q, quoteTotals().total);
+    setDeposit(el.value, el.value === 'percentage' ? (st.depositType === 'percentage' && st.depositValue) || 70 : el.value === 'fixed' ? (d ? d.amount : 0) : 0);
+    renderDep(true);
+    return;
+  }
+  const raw = el.value.replace(/\s/g, '').replace(',', '.'), v = raw === '' ? 0 : Number(raw);
+  // Neplatná hodnota se neuloží, platí poslední správná.
+  if (!Number.isFinite(v)) S.depErr = 'Zadejte číslo.';
+  else if (v < 0) S.depErr = 'Záloha nemůže být záporná.';
+  else if (q.deposit_type === 'percentage' && v > 100) S.depErr = 'Záloha může být nejvýš 100 %.';
+  else setDeposit(q.deposit_type, r2(v));
+  renderDep();
+}
+
 // Co zbývá na faktuře po odečtení plateb nejpozději ze dne vystavení (stejně jako dueOf v src/docs.js).
 function invoiceDue(total) {
   const q = S.quote, d = S.invDraft;
   const paid = q.invoice_no ? r2((q.payments || []).filter((p) => p.paid_on <= q.invoice_issued).reduce((a, p) => a + p.amount, 0))
     : Math.max(0, r2(toNum(d && d.deposit)));
   const left = r2(total - paid);
-  return { paid, left: paid > 0 && left < 1 ? 0 : left };
+  return { paid, left: paid > 0 && left < 1 ? 0 : left, over: left <= -1 ? -left : 0 };
 }
 function spayd(iban, amount, vs, msg) {
   if (!iban || !(amount > 0)) return '';
@@ -1111,14 +1194,14 @@ function docHtml(kind) {
       ['Datum splatnosti', dateCz(q.invoice_due || (S.invDraft && S.invDraft.due))],
       ['Způsob úhrady', 'Bankovní převod'], c.bank_account && ['Číslo účtu', c.bank_account], iban && ['IBAN', iban], ['Variabilní symbol', vs]]
     : [['Datum', dateCz(q.updated || Date.now())], q.valid_until && ['Platnost nabídky do', dateCz(q.valid_until)], q.title && ['Zakázka', q.title]]).filter(Boolean);
-  const dep = inv ? null : depositOf(q.payment_terms, t.total);
-  const due = inv ? invoiceDue(t.total) : { paid: 0, left: t.total };
+  const dep = inv ? null : depositOf(q, t.total);
+  const due = inv ? invoiceDue(t.total) : { paid: 0, left: t.total, over: 0 };
   const payAmount = inv ? due.left : dep ? dep.amount : 0;
   const qr = iban ? qrSvg(spayd(iban, payAmount, vs, inv ? `FAKTURA ${q.invoice_no || ''}` : `ZALOHA NABIDKA ${q.number}`)) : '';
   const qrBox = !qr ? '<div></div>' : inv
     ? `<div class="qr">${qr}<div>QR platba</div></div>`
     : `<div class="qr-dep"><div class="qr">${qr}<div>QR platba zálohy</div></div>${dep ? `<div class="qr-info">
-        <div class="lbl">Záloha ${nf.format(dep.pct)} % k úhradě</div>
+        <div class="lbl">${depName(dep)} k úhradě</div>
         <div>Částka: <b>${kc(dep.amount)}</b></div>
         ${c.bank_account ? `<div>Číslo účtu: <b>${esc(c.bank_account)}</b></div>` : ''}
         <div>IBAN: <b>${esc(iban)}</b></div>
@@ -1140,8 +1223,9 @@ function docHtml(kind) {
         ${t.discount > 0 ? `<div>Součet položek: <b>${kc(t.subtotal)}</b></div>${t.rows.map((r) => `<div>${esc(r.label)}: <b>−${kc(r.amount)}</b></div>`).join('')}` : ''}
         ${t.vatPayer ? `<div>Základ daně: <b>${kc(t.base)}</b></div><div>DPH ${nf.format(t.rate)} %: <b>${kc(t.vat)}</b></div>` : ''}
         ${due.paid > 0 ? `<div>Celkem: <b>${kc(t.total)}</b></div><div>Už zaplaceno: <b>−${kc(due.paid)}</b></div>` : ''}
+        ${due.over > 0 ? `<div>Přeplatek: <b>${kc(due.over)}</b></div>` : ''}
         <div class="big">${inv ? 'K úhradě' : 'Cena celkem'}: <b>${kc(due.left)}</b></div>
-        ${dep ? `<div>Záloha ${nf.format(dep.pct)} %: <b>${kc(dep.amount)}</b></div><div class="muted">Doplatek: <b>${kc(t.total - dep.amount)}</b></div>` : ''}
+        ${dep ? `<div>${depName(dep)}: <b>${kc(dep.amount)}</b></div><div class="muted">Doplatek: <b>${kc(dep.rest)}</b></div>` : ''}
       </div>
     </div>
     ${!inv && q.payment_terms ? `<div class="doc-pay"><div class="lbl">Platební podmínky</div>${multi(q.payment_terms)}</div>` : ''}
@@ -1168,7 +1252,7 @@ async function showDocView(view) {
   let top;
   if (inv && !q.invoice_no) {
     S.invDraft = { issued: today, duzp: today, due: plusDays(today, toNum(st.dueDays) || 14), deposit: '' };
-    const agreed = depositOf(q.payment_terms, quoteTotals().total);
+    const agreed = depositOf(q, quoteTotals().total);
     top = `<section class="section">
       <h2>Vystavit fakturu</h2>
       <p class="muted">Zkontrolujte náhled níže. Po vystavení dostane faktura číslo z vaší řady a nabídka se označí jako fakturovaná.</p>
@@ -1206,26 +1290,62 @@ async function showDocView(view) {
   const warnZero = zl ? `<p class="plan-note"><b>${zl === 1 ? '1 položka má' : `${zl} položek má`} cenu 0 Kč.</b> Před odesláním ji doplňte v Konceptu, jinak bude v nabídce zdarma.</p>` : '';
   const warn = warnZero + (!c ? '<p class="plan-note">Na dokumentu chybí dodavatel. Vyberte firmu v Konceptu, případně ji přidejte v záložce Firmy.</p>'
     : !ibanOf(c) ? '<p class="plan-note">QR platba se nezobrazí, protože firma nemá vyplněné číslo účtu ani IBAN. Doplníte ho v záložce Firmy.</p>' : '');
-  dv.innerHTML = `${top}${inv && q.invoice_no ? payBoxHtml() : ''}${warn}${view === 'quote' ? shareBox() : ''}${inv ? eetNote() : ''}<div class="paper">${docHtml(view)}</div>`;
+  const accV = (q.versions || []).find((v) => v.accepted_at);
+  const warnVer = view === 'quote' ? `<div id="shareNote2">${shareNote()}</div>`
+    : !q.invoice_no && accV && r2(accV.total) !== r2(quoteTotals().total) ? `<p class="plan-note"><b>Zákazník přijal ${kc(accV.total)}, faktura by byla na ${kc(quoteTotals().total)}.</b> Než ji vystavíte, domluvte se na změně, nebo se v Cenové nabídce vraťte na verzi ${accV.version}.</p>` : '';
+  const dep = view === 'quote' ? depositOf(q, quoteTotals().total) : null;
+  const warnDep = dep && dep.over ? `<p class="plan-note"><b>Záloha ${kc(dep.amount)} je vyšší než cena nabídky.</b> Upravte ji v Konceptu, jinak nabídku nejde stáhnout ani poslat.</p>` : '';
+  dv.innerHTML = `${top}${inv && q.invoice_no ? payBoxHtml() : ''}${warnVer}${warnDep}${warn}${view === 'quote' ? shareBox() : ''}${inv ? eetNote() : ''}<div class="paper">${docHtml(view)}</div>`;
   window.scrollTo(0, 0);
+}
+
+const verWhen = (ms) => new Date(ms).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' });
+// Co má zákazník a co je rozpracované. Bez zveřejnění se k zákazníkovi žádná úprava nedostane.
+function shareNote() {
+  const q = S.quote, v = (q.versions || [])[0];
+  if (!v || !q.share_changed || q.invoice_no) return '';
+  const now = quoteTotals().total;
+  return `<div class="plan-note ver-note"><p><b>${v.accepted_at ? `Zákazník přijal verzi ${v.version} za ${kc(v.total)}.` : `Zákazník má verzi ${v.version} za ${kc(v.total)}.`}</b>
+    Od té doby jste nabídku změnili${r2(now) !== r2(v.total) ? `, teď je za ${kc(now)}` : ''}. ${v.accepted_at ? 'Po zveřejnění změn ji bude muset přijmout znovu.' : 'Dokud změny nezveřejníte, uvidí a může přijmout jen tu původní.'}</p>
+    <div class="row"><button type="button" data-act="publishVer">Zveřejnit jako verzi ${v.version + 1}</button><button type="button" class="quiet" data-act="restoreVer" data-v="${v.version}">Vrátit na verzi ${v.version}</button></div></div>`;
+}
+function renderShareNote() { const el = $('#shareNote'); if (el) el.innerHTML = shareNote(); }
+
+function versionList() {
+  const q = S.quote, list = q.versions || [];
+  if (!list.length) return '';
+  return `<details class="ver-list"><summary>Historie verzí (${list.length})</summary><ul class="list plain">${list.map((v, i) => `<li class="row between"><span><b>Verze ${v.version}</b>, ${kc(v.total)} <span class="muted">${verWhen(v.created)}${v.accepted_at ? `, přijal zákazník${v.accepted_by ? ` (${esc(v.accepted_by)})` : ''} ${verWhen(v.accepted_at)}` : i ? ', neaktuální' : ''}</span></span>
+    <span class="row"><a class="btn quiet" href="/api/quotes/${encodeURIComponent(q.id)}/versions/${v.version}/pdf" target="_blank" rel="noopener">PDF</a>${q.invoice_no || (!i && !q.share_changed) ? '' : `<button type="button" class="quiet" data-act="restoreVer" data-v="${v.version}">Vrátit</button>`}</span></li>`).join('')}</ul></details>`;
 }
 
 // Odkaz pro zákazníka: nabídku si prohlédne a přijme tlačítkem, aniž by musel mít účet.
 function shareBox() {
   const q = S.quote;
   const url = q.share_token ? `${location.origin}/n/${q.share_token}` : '';
+  const last = (q.versions || [])[0];
   const accepted = q.accepted_at
-    ? `<p><b>Zákazník nabídku přijal ${esc(new Date(q.accepted_at).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' }))}</b>${q.accepted_by ? ` (${esc(q.accepted_by)})` : ''}.</p>` : '';
+    ? `<p><b>Zákazník nabídku přijal ${esc(verWhen(q.accepted_at))}</b>${q.accepted_by ? ` (${esc(q.accepted_by)})` : ''}.</p>` : '';
   return `<section class="section share">
     <h2>Odkaz pro zákazníka</h2>
     ${accepted}
-    ${url ? `<p class="muted">Zákazník na odkazu uvidí nabídku a může ji přijmout tlačítkem „Přijímám nabídku“. Přijde vám o tom e-mail.</p>
+    ${url ? `<p class="muted">${last ? `Zákazník na odkazu vidí verzi ${last.version} za ${kc(last.total)} a může ji přijmout.` : 'Zákazník na odkazu uvidí nabídku a může ji přijmout.'} Přijde vám o tom e-mail.</p>
       <div class="share-row"><input readonly value="${esc(url)}" aria-label="Odkaz na nabídku" id="shareUrl">
       <button type="button" data-act="copyShare">Kopírovat</button><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">Otevřít</a>
       <button type="button" class="quiet" data-act="unshare">Zrušit odkaz</button></div>`
     : `<p class="muted">Vytvořte odkaz, který pošlete zákazníkovi třeba přes SMS nebo WhatsApp. Uvidí na něm nabídku a přijme ji jedním tlačítkem. Při odeslání e-mailem se odkaz přidá sám.</p>
       <div class="row"><button type="button" data-act="share">Vytvořit odkaz</button></div>`}
+    ${versionList()}
   </section>`;
+}
+
+async function shareQuote(publish) {
+  await saveNow();
+  const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/share`, { publish: !!publish });
+  const again = publish && S.quote.accepted_at && !(r.versions[0] || {}).accepted_at;
+  Object.assign(S.quote, { share_token: r.url.split('/n/')[1], versions: r.versions, share_changed: r.share_changed });
+  if (again) { S.quote.accepted_at = null; S.quote.accepted_by = null; if (S.quote.status === 'prijata') { S.quote.status = 'odeslana'; const sel = $('[data-q=status]'); if (sel) sel.value = 'odeslana'; } }
+  renderShareNote();
+  return r;
 }
 
 // EET 2.0 od 1. 1. 2027: platba při osobním kontaktu (hotově, kartou i QR kódem na místě) se eviduje.
@@ -1914,6 +2034,8 @@ function viewSettings() {
         <label>Přirážka na beton (%)<input name="markupConcrete" value="${st.markupConcrete == null ? '' : esc(nf.format(st.markupConcrete))}" inputmode="decimal" placeholder="jako materiál (${esc(nf.format(st.markupMaterial))} %)"></label>
         <label>Sazba DPH (%)<input name="vatRate" value="${esc(nf.format(st.vatRate))}" inputmode="decimal"></label>
         <label>Platnost nabídky (dní)<input name="quoteValidDays" value="${esc(st.quoteValidDays)}" inputmode="numeric"></label>
+        <label>Výchozí záloha<select name="depositType"><option value="none" ${st.depositType === 'none' ? 'selected' : ''}>Bez zálohy</option><option value="percentage" ${st.depositType === 'percentage' ? 'selected' : ''}>Procenta z ceny</option><option value="fixed" ${st.depositType === 'fixed' ? 'selected' : ''}>Pevná částka</option></select></label>
+        <label>Výše zálohy (% nebo Kč)<input name="depositValue" value="${esc(nf.format(st.depositValue || 0))}" inputmode="decimal"></label>
         <label class="wide">Výchozí platební podmínky<textarea name="quotePayment" rows="2">${esc(st.quotePayment)}</textarea></label>
         <label class="wide">Výchozí text o víceprácích<textarea name="quoteExtra" rows="2">${esc(st.quoteExtra)}</textarea></label>
         <label>Splatnost faktur (dní)<input name="dueDays" value="${esc(st.dueDays)}" inputmode="numeric"></label>
@@ -2049,6 +2171,9 @@ function planSection() {
 async function submitSettings(form) {
   const btn = $('button[type=submit]', form);
   busy(btn, true, 'Ukládám…');
+  // Text podmínek, který si řemeslník nenapsal sám, se mění spolu s výchozí zálohou.
+  const st = settings(), f = form.elements;
+  if (f.quotePayment.value.trim() === termsFor(st.depositType, st.depositValue)) f.quotePayment.value = termsFor(f.depositType.value, f.depositValue.value);
   try {
     const r = await api('PUT', '/api/settings', Object.fromEntries(new FormData(form)));
     S.me.tenant.settings = r.settings;
@@ -2398,7 +2523,10 @@ async function ownMail(btn) {
   try {
     let url = '';
     if (form.link && form.link.checked) {
-      url = (await api('POST', `/api/quotes/${encodeURIComponent(q.id)}/share`)).url;
+      await saveNow();
+      const r = await api('POST', `/api/quotes/${encodeURIComponent(q.id)}/share`, { publish: true });
+      Object.assign(q, { versions: r.versions, share_changed: r.share_changed });
+      url = r.url;
       q.share_token = url.split('/n/')[1];
     }
     let file = null;
@@ -3207,11 +3335,30 @@ const actions = {
   },
   share: async (el) => {
     busy(el, true, 'Vytvářím…');
+    // Nový odkaz ukáže nabídku tak, jak je teď.
+    try { await shareQuote(true); showDocView('quote'); } catch (e) { toast(e.message); busy(el, false); }
+  },
+  publishVer: async (el) => {
+    const v = S.quote.versions[0];
+    if (v.accepted_at && !confirm(`Zákazník už verzi ${v.version} přijal. Zveřejnit novou verzi? Přijetí zůstane v historii a zákazník bude muset novou verzi potvrdit znovu.`)) return;
+    busy(el, true, 'Zveřejňuji…');
     try {
-      const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/share`);
-      S.quote.share_token = r.url.split('/n/')[1];
-      showDocView('quote');
+      const r = await shareQuote(true);
+      toast(`Zákazník teď na odkazu uvidí verzi ${r.version}. Dejte mu o změně vědět.`);
+      if (S.docView === 'quote') showDocView('quote');
     } catch (e) { toast(e.message); busy(el, false); }
+  },
+  restoreVer: async (el) => {
+    const v = Number(el.dataset.v), id = S.quote.id;
+    if (!confirm(`Vrátit rozpracovanou nabídku do podoby verze ${v}? Pozdější úpravy se ztratí.`)) return;
+    clearTimeout(S.save.timer); S.save.timer = null;
+    try { await saveNow(); await api('POST', `/api/quotes/${encodeURIComponent(id)}/versions/${v}/restore`); toast(`Nabídka je zpátky ve verzi ${v}.`); await viewQuote(id); } catch (e) { toast(e.message); }
+  },
+  depTerms: () => {
+    const q = S.quote;
+    q.payment_terms = termsFor(q.deposit_type, q.deposit_value);
+    const t = $('[data-q=payment_terms]'); if (t) t.value = q.payment_terms;
+    renderDep(); scheduleSave();
   },
   copyShare: async () => {
     const v = $('#shareUrl').value;
@@ -3491,8 +3638,11 @@ document.addEventListener('input', (e) => {
     S.quote[el.dataset.q] = el.dataset.q === 'discount_pct' ? Math.min(100, Math.max(0, toNum(el.value))) : el.value;
     if (el.dataset.q === 'company_id') { const c = S.companies.find((x) => x.id === el.value); S.quote.vat_payer = c && c.vat_payer ? 1 : 0; renderVat(); }
     if (el.dataset.q === 'company_id' || el.dataset.q === 'discount_pct') updateTotals();
+    if (el.dataset.q === 'payment_terms') renderDep();
     scheduleSave();
     if (S.docView === 'invoice' && el.dataset.q.startsWith('invoice_') && $('.paper')) $('.paper').innerHTML = docHtml('invoice');
+  } else if (el.dataset.dep && S.quote) {
+    onDepInput(el);
   } else if (el.dataset.dk && S.quote) {
     const kinds = discountKinds(S.quote.discount_kinds);
     const p = pct100(el.value);

@@ -120,12 +120,12 @@ ok('SPD' not in page.text and '<svg' in page.text, 'QR záloha se vykreslí jako
 pdf = P.get(B + f'/n/{tok}/pdf')
 ok(pdf.status_code == 200 and pdf.content[:4] == b'%PDF', 'zákazník si stáhne PDF')
 ok(P.get(B + '/n/neplatny0000000000000000000').status_code == 404, 'neplatný odkaz → 404')
-r = P.post(B + f'/n/{tok}/prijmout', data={'name': 'Jana'}, headers={'origin': 'https://evil.example'}, allow_redirects=False)
+r = P.post(B + f'/n/{tok}/prijmout', data={'version': 1, 'name': 'Jana'}, headers={'origin': 'https://evil.example'}, allow_redirects=False)
 ok(r.status_code == 403, f'přijetí z cizí stránky odmítnuto ({r.status_code})')
-r = P.post(B + f'/n/{tok}/prijmout', data={'name': ''}, headers={'origin': B}, allow_redirects=False)
+r = P.post(B + f'/n/{tok}/prijmout', data={'version': 1, 'name': ''}, headers={'origin': B}, allow_redirects=False)
 ok(r.status_code == 400, 'přijetí bez jména → 400')
 t3 = time.time() - 1
-r = P.post(B + f'/n/{tok}/prijmout', data={'name': 'Jana Zákaznice'}, headers={'origin': B}, allow_redirects=False)
+r = P.post(B + f'/n/{tok}/prijmout', data={'version': 1, 'name': 'Jana Zákaznice'}, headers={'origin': B}, allow_redirects=False)
 ok(r.status_code == 303, f'přijetí → přesměrování ({r.status_code})')
 page = P.get(B + f'/n/{tok}?prijato=1')
 ok('Nabídka je přijatá' in page.text and 'Přijímám nabídku' not in page.text, 'po přijetí stránka ukáže potvrzení')
@@ -136,7 +136,7 @@ ok(any('přijal(a) nabídku' in t for t in mails_to(None, t3)), 'řemeslníkovi 
 upd['status'] = 'odeslana'
 r = A.put(B + f'/api/quotes/{QID}', json=upd)
 ok(r.json().get('status') == 'prijata', 'staré okno editoru nevrátí přijatou nabídku do stavu Odeslaná')
-r = P.post(B + f'/n/{tok}/prijmout', data={'name': 'Někdo jiný'}, headers={'origin': B}, allow_redirects=False)
+r = P.post(B + f'/n/{tok}/prijmout', data={'version': 1, 'name': 'Někdo jiný'}, headers={'origin': B}, allow_redirects=False)
 ok(A.get(B + f'/api/quotes/{QID}').json()['quote']['accepted_by'] == 'Jana Zákaznice', 'druhé přijetí nic nepřepíše')
 # Izolace: cizí účet nevytvoří ani nezruší odkaz k cizí nabídce.
 X = client('10.2.0.7')
@@ -153,7 +153,7 @@ A.put(B + f'/api/quotes/{Q2}', json={**upd, 'status': 'odeslana'})
 t2url = A.post(B + f'/api/quotes/{Q2}/share').json()['url']
 A.post(B + f'/api/quotes/{Q2}/invoice', json={})
 t2tok = t2url.split('/n/')[1]
-P.post(B + f'/n/{t2tok}/prijmout', data={'name': 'Jana'}, headers={'origin': B}, allow_redirects=False)
+P.post(B + f'/n/{t2tok}/prijmout', data={'version': 1, 'name': 'Jana'}, headers={'origin': B}, allow_redirects=False)
 ok(A.get(B + f'/api/quotes/{Q2}').json()['quote']['accepted_at'] is None, 'nabídku s fakturou nejde přijmout')
 
 print('--- 4. Připomínky')
