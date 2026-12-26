@@ -116,6 +116,9 @@ route('GET', '/api/config', async ({ env }) => json({ turnstileSiteKey: env.TURN
 // Veřejný ceník tarifů pro úvodní stránku (zdroj: src/plans.js). Bez přihlášení, nic z databáze.
 route('GET', '/api/plans', async () => json(publicPlans(), 200, { 'cache-control': 'public, max-age=300' }), { auth: false });
 
+// Verze obchodních podmínek (public/podminky.html). Při podstatné změně textu změň i datum tady.
+const TERMS_VERSION = '2026-12-26';
+
 route('POST', '/api/auth/register', async ({ env, request, secure, ctx }) => {
   const b = await readJson(request);
   const email = str(b.email, 200).toLowerCase();
@@ -125,6 +128,7 @@ route('POST', '/api/auth/register', async ({ env, request, secure, ctx }) => {
   if (!emailOk(email)) throw new HttpError(400, 'Zadejte platný e-mail.');
   if (password.length < 10) throw new HttpError(400, 'Heslo musí mít aspoň 10 znaků.');
   if (password.length > 200) throw new HttpError(400, 'Heslo je příliš dlouhé.');
+  if (b.terms !== true && b.terms !== 'on') throw new HttpError(400, 'Potvrďte prosím, že Krafto používáte k podnikání a souhlasíte s obchodními podmínkami.');
   // E-mail správce nejde zaregistrovat, dokud to výslovně nepovolíme (jinak by se adminem stal, kdo se
   // pod tou adresou zaregistruje dřív – e-maily zatím neověřujeme).
   if (isAdminEmail(env, email) && env.ALLOW_ADMIN_SIGNUP !== '1') throw new HttpError(403, 'Tento e-mail nejde zaregistrovat.');
@@ -142,8 +146,8 @@ route('POST', '/api/auth/register', async ({ env, request, secure, ctx }) => {
   // REGISTRATION_MODE = 'approval' → nové účty čekají na schválení adminem.
   const status = env.REGISTRATION_MODE === 'approval' && !isAdminEmail(env, email) ? 'pending' : 'active';
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created, last_login) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)')
-      .bind(userId, email, name, hash, salt, t),
+    env.DB.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created, last_login, terms_version, terms_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?6)')
+      .bind(userId, email, name, hash, salt, t, TERMS_VERSION),
     env.DB.prepare('INSERT INTO tenants (id, name, settings, status, created, trial_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
       .bind(tenantId, companyName, JSON.stringify({ trade: str(b.trade, 120) || (tradeKey(b.tradeKey) ? TRADES[b.tradeKey].name : ''), tradeKey: tradeKey(b.tradeKey) }), status, t, addDays(today(), TRIAL_DAYS)),
     env.DB.prepare('INSERT INTO memberships (user_id, tenant_id, role, created) VALUES (?1, ?2, ?3, ?4)')

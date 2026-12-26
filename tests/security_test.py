@@ -47,7 +47,7 @@ def png(size_kb):
 
 
 def register(s, email):
-    r = s.post(B + '/api/auth/register', json={'email': email, 'password': 'heslo-bezpecne-1', 'companyName': email.split('@')[0]})
+    r = s.post(B + '/api/auth/register', json={'terms': True, 'email': email, 'password': 'heslo-bezpecne-1', 'companyName': email.split('@')[0]})
     return r.status_code
 
 
@@ -103,7 +103,7 @@ for m, p in [('GET', '/api/admin/tenants'), ('PUT', '/api/admin/tenants/x'), ('G
              ('POST', '/api/admin/subscriptions'), ('GET', '/api/admin/notices'), ('POST', '/api/admin/notices'), ('GET', '/api/admin/errors')]:
     r = X.request(m, B + p, json={} if m != 'GET' else None)
     ok(r.status_code == 404, f'X {m} {p} → {r.status_code}')
-r = client('10.0.0.9').post(B + '/api/auth/register', json={'email': 'boss@x.cz', 'password': 'heslo-bezpecne-1'})
+r = client('10.0.0.9').post(B + '/api/auth/register', json={'terms': True, 'email': 'boss@x.cz', 'password': 'heslo-bezpecne-1'})
 ok(r.status_code == 403, f'registrace pod e-mailem správce je zakázaná → {r.status_code}')
 
 print('--- 4. CSRF z cizí stránky')

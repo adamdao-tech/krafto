@@ -84,6 +84,16 @@ with sync_playwright() as p:
     pg.goto(f'{B}/app#/registrace')
     pg.wait_for_selector('.auth #regTrade')
     ok(pg.locator('.auth a[href="/podminky"]').count() == 1 and pg.locator('.auth a[href="/soukromi"]').count() == 1, 'registrace odkazuje na podmínky a ochranu údajů')
+    pg.fill('.auth input[name=name]', 'Test'); pg.fill('.auth input[name=email]', 'bez-souhlasu@x.cz'); pg.fill('.auth input[name=password]', 'Tajne-heslo-123')
+    pg.click('.auth button[type=submit]')
+    pg.wait_for_selector('#authErr:not(:empty)')
+    ok('obchodními podmínkami' in pg.inner_text('#authErr'), 'bez potvrzení podmínek se účet nezaloží')
+    ext = []
+    pg.on('request', lambda r: ext.append(r.url) if not r.url.startswith((B, 'data:', 'blob:')) else None)
+    for path in ('', 'app', 'podminky'):
+        pg.goto(f'{B}/{path}'); pg.wait_for_timeout(800)
+    ok(not ext, f'web nevolá cizí servery ({ext[:2]})')
+    ok(pg.evaluate("document.fonts.check('700 20px Archivo', 'Řč') && [...document.fonts].some((f) => f.status === 'loaded')"), 'písmo se načte od nás i s českými znaky')
     b.close()
 print(f'\n{len(FAILS)} chyb')
 sys.exit(1 if FAILS else 0)

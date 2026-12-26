@@ -10,7 +10,7 @@ run = str(int(time.time()))[-6:]
 net = f'10.{int(run) % 200 + 20}.{int(run) // 210 % 250 + 1}'
 A, X = client(f'{net}.11'), client(f'{net}.12')
 for s, e in ((A, 'kita'), (X, 'kitx')):
-    ok(s.post(B + '/api/auth/register', json={'email': f'{e}{run}@x.cz', 'password': PW, 'tradeKey': 'ploty'}).status_code == 201, f'registrace {e}')
+    ok(s.post(B + '/api/auth/register', json={'terms': True, 'email': f'{e}{run}@x.cz', 'password': PW, 'tradeKey': 'ploty'}).status_code == 201, f'registrace {e}')
 
 ITEMS = [('Panel 1530', 'ks', 700, 'material'), ('Sloupek', 'ks', 430, 'material'), ('Beton', 'pytel', 82, 'beton'), ('Montáž plotu', 'bm', 390, 'prace')]
 bulk = lambda s, items, **k: s.post(B + '/api/items/bulk', json={'items': [dict(zip(('name', 'unit', 'price', 'kind'), i)) for i in items], **k}).json()

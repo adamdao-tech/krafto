@@ -44,7 +44,7 @@ PW = 'heslo-bezpecne-1'
 run = str(int(time.time()))[-6:]
 P, S_, T, ADM = client('10.1.0.1'), client('10.1.0.2'), client('10.1.0.3'), client('10.1.0.4')
 for c, e in ((P, f'profi{run}@x.cz'), (S_, f'start{run}@x.cz'), (T, f'totp{run}@x.cz'), (ADM, f'adm{run}@x.cz')):
-    ok(c.post(B + '/api/auth/register', json={'email': e, 'password': PW}).status_code == 201, f'registrace {e}')
+    ok(c.post(B + '/api/auth/register', json={'terms': True, 'email': e, 'password': PW}).status_code == 201, f'registrace {e}')
 # Admin: e-mail správce nejde zaregistrovat, proto ho přejmenujeme přímo v databázi a přihlásíme znovu.
 sql(f"DELETE FROM users WHERE email = 'boss@x.cz'")
 sql(f"UPDATE users SET email = 'boss@x.cz' WHERE email = 'adm{run}@x.cz'")
@@ -120,7 +120,7 @@ ok(T.post(B + '/api/2fa/disable', json={'password': 'spatne', 'code': rec[1]}).s
 ok(T.post(B + '/api/2fa/disable', json={'password': PW, 'code': rec[1]}).status_code == 200, 'vypnutí heslem a záložním kódem')
 ok(client('10.1.0.12').post(B + '/api/auth/login', json={'email': email, 'password': PW}).json().get('ok') is True, 'po vypnutí stačí heslo')
 X = client('10.1.0.13')
-X.post(B + '/api/auth/register', json={'email': f'cizi{run}@x.cz', 'password': PW})
+X.post(B + '/api/auth/register', json={'terms': True, 'email': f'cizi{run}@x.cz', 'password': PW})
 ok(X.post(B + '/api/2fa/disable', json={'password': PW, 'code': rec[2]}).status_code == 409, 'cizí účet záložní kódy jiného nepoužije')
 
 print('--- 4. Zálohy a úložiště')
@@ -176,7 +176,7 @@ ok('max-age=300' in r.headers.get('cache-control', '') and 'public' in r.headers
 
 print('--- Výchozí přirážka nového účtu je 0 %')
 M = client(f'10.{int(run) % 200 + 30}.9.9')
-ok(M.post(B + '/api/auth/register', json={'email': f'mk{run}@x.cz', 'password': PW}).status_code == 201, 'registrace nového účtu')
+ok(M.post(B + '/api/auth/register', json={'terms': True, 'email': f'mk{run}@x.cz', 'password': PW}).status_code == 201, 'registrace nového účtu')
 st = M.get(B + '/api/me').json().get('tenant', {}).get('settings', {})
 ok(st.get('markupWork') == 0 and st.get('markupMaterial') == 0, f"přirážka na práci i materiál 0 % ({st.get('markupWork')}, {st.get('markupMaterial')})")
 it = M.post(B + '/api/items', json={'name': 'Montáž plotu', 'unit': 'bm', 'price': 390, 'kind': 'prace'}).json()

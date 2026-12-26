@@ -82,6 +82,7 @@ export function quotePage({ q, c, token, state, justAccepted, error }) {
       <label>Vaše jméno<input name="name" autocomplete="name" maxlength="120" required value="${esc(q.customer_name || '')}"></label>
       <div class="pub-actions"><button class="primary" type="submit">Přijímám nabídku</button>
       <a class="btn" href="/n/${esc(token)}/pdf">Stáhnout PDF</a></div>
+      <p class="muted small">Abychom doložili, že jste nabídku přijali, uložíme vaše jméno, čas a IP adresu. Údaje zpracovává ${esc(who)} pomocí aplikace Krafto. <a href="/soukromi#zakaznici" target="_blank" rel="noopener">Více o vašich údajích</a></p>
       ${contact ? `<p class="muted small">Máte dotaz nebo chcete něco změnit? Napište nebo zavolejte: ${contact}.</p>` : ''}
     </form>`;
   } else {
@@ -94,7 +95,6 @@ export function quotePage({ q, c, token, state, justAccepted, error }) {
 <meta name="robots" content="noindex, nofollow">
 <title>Cenová nabídka ${esc(q.number)}${c && c.name ? ` – ${esc(c.name)}` : ''}</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&display=swap">
 <link rel="stylesheet" href="/style.css">
 </head><body class="pub">
 <main>
@@ -120,5 +120,5 @@ export const PUBLIC_HEADERS = {
   'referrer-policy': 'same-origin',
   'x-content-type-options': 'nosniff',
   'strict-transport-security': 'max-age=31536000',
-  'content-security-policy': "default-src 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  'content-security-policy': "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 };

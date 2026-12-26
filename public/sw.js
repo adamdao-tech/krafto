@@ -1,8 +1,8 @@
 // Krafto service worker: aplikace jde nainstalovat na plochu a otevře se i bez signálu.
 // Vždy se nejdřív zkouší síť (žádná zastaralá verze), cache je jen záloha pro chvíle offline.
 // Data (/api/) a stránky nabídek pro zákazníky (/n/) se nikdy neukládají.
-const CACHE = 'krafto-shell-v1';
-const SHELL = ['/app', '/app.js', '/style.css', '/theme.js', '/vendor/qrcode.js', '/icon.svg', '/img/logo.svg', '/img/logo-light.svg', '/manifest.webmanifest'];
+const CACHE = 'krafto-shell-v2';
+const SHELL = ['/app', '/app.js', '/style.css', '/fonts/archivo-latin.woff2', '/fonts/archivo-latin-ext.woff2', '/theme.js', '/vendor/qrcode.js', '/icon.svg', '/img/logo.svg', '/img/logo-light.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}).then(() => self.skipWaiting()));

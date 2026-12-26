@@ -10,7 +10,7 @@ PW = 'Tajne-heslo-123'
 
 def account(n):
     c = client(f'10.88.0.{n}')
-    r = c.post(B + '/api/auth/register', json={'email': f'own{n}{run}@x.cz', 'password': PW})
+    r = c.post(B + '/api/auth/register', json={'terms': True, 'email': f'own{n}{run}@x.cz', 'password': PW})
     ok(r.status_code == 201, f'účet {n} ({r.status_code})')
     return c
 

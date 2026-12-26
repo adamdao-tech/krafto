@@ -64,7 +64,7 @@ t0 = time.time() - 1
 print('--- 1. Registrace s oborem, ověření e-mailu')
 A = client('10.2.0.1')
 ea = f'remeslnik{run}@x.cz'
-r = A.post(B + '/api/auth/register', json={'email': ea, 'password': PW, 'tradeKey': 'ploty'})
+r = A.post(B + '/api/auth/register', json={'terms': True, 'email': ea, 'password': PW, 'tradeKey': 'ploty'})
 ok(r.status_code == 201, f'registrace s oborem ploty ({r.status_code})')
 me = A.get(B + '/api/me').json()
 ok(me['user']['verified'] is False, 'nový účet má neověřený e-mail')
@@ -140,7 +140,7 @@ r = P.post(B + f'/n/{tok}/prijmout', data={'name': 'Někdo jiný'}, headers={'or
 ok(A.get(B + f'/api/quotes/{QID}').json()['quote']['accepted_by'] == 'Jana Zákaznice', 'druhé přijetí nic nepřepíše')
 # Izolace: cizí účet nevytvoří ani nezruší odkaz k cizí nabídce.
 X = client('10.2.0.7')
-X.post(B + '/api/auth/register', json={'email': f'cizi{run}@x.cz', 'password': PW})
+X.post(B + '/api/auth/register', json={'terms': True, 'email': f'cizi{run}@x.cz', 'password': PW})
 ok(X.post(B + f'/api/quotes/{QID}/share').status_code == 404, 'cizí účet nevytvoří odkaz k cizí nabídce')
 ok(X.delete(B + f'/api/quotes/{QID}/share').status_code == 404, 'cizí účet nezruší cizí odkaz')
 ok(A.delete(B + f'/api/quotes/{QID}/share').status_code == 200 and P.get(B + f'/n/{tok}').status_code == 404, 'zrušený odkaz přestane fungovat')
@@ -165,7 +165,7 @@ sql(f"UPDATE quotes SET sent_at = sent_at - 4 * 86400000 WHERE id = '{Q3}'")
 ADM_ = None
 sql("DELETE FROM users WHERE email = 'boss@x.cz'")
 ADM = client('10.2.0.8')
-ADM.post(B + '/api/auth/register', json={'email': f'adm{run}@x.cz', 'password': PW})
+ADM.post(B + '/api/auth/register', json={'terms': True, 'email': f'adm{run}@x.cz', 'password': PW})
 sql(f"UPDATE users SET email = 'boss@x.cz', email_verified = 1 WHERE email = 'adm{run}@x.cz'")
 ADM = client('10.2.0.8')
 ADM.post(B + '/api/auth/login', json={'email': 'boss@x.cz', 'password': PW})
