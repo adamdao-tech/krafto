@@ -157,7 +157,9 @@ with sync_playwright() as p:
 
     print('--- 8. Mobil')
     pg.set_viewport_size({'width': 390, 'height': 844})
-    pg.goto(B + '/app#/nabidky'); pg.wait_for_selector('#planNote'); pg.goto(B + f'/app#/nabidka/{qid}'); pg.click('[data-view=edit]'); pg.wait_for_selector('[data-intake=text]')
+    pg.goto(B + '/app#/nabidky'); pg.wait_for_selector('#planNote'); pg.goto(B + f'/app#/nabidka/{qid}'); pg.click('[data-view=edit]'); pg.wait_for_selector('#intakeBox')
+    ok(pg.locator('#intakeBox[open]').count() == 0 and pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'hotová nabídka má Rychlé zadání sbalené')
+    pg.evaluate("document.querySelectorAll('#editor details').forEach((d) => { d.open = true; })"); pg.wait_for_selector('[data-intake=text]')
     ok(pg.locator('#editor [data-vat]:checked').count() == 1, 'volba DPH zůstane označená i po návratu z faktury')
     ok(pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'editor se vejde na mobil'); shot('editor-mobil', True)
     small = pg.evaluate("[...document.querySelectorAll('#editor button, #editor select, #editor input:not([type=checkbox]):not([hidden]):not([type=radio])')].filter(e => e.offsetParent && !e.classList.contains('linkish') && e.getBoundingClientRect().height < 40).map(e => e.outerHTML.slice(0, 80))")
