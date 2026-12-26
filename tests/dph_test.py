@@ -68,7 +68,7 @@ with sync_playwright() as p:
     pg.on('pageerror', lambda e: errs.append(str(e)))
     shot = lambda n, el=None: SHOTS and (pg.locator(el).first if el else pg).screenshot(path=f'{SHOTS}/{n}.png')
     pg.goto(B + f'/app#/nabidka/{q3}')
-    pg.wait_for_selector('#editor .vat-switch')
+    pg.click('summary:has-text("Dodavatel, platnost a DPH")'); pg.wait_for_selector('#editor .vat-switch')
     ok(pg.is_checked('#editor [data-vat][value="0"]'), 'výchozí volba je podle firmy')
     pg.click('#editor .vat-opts label:nth-of-type(2)')
     pg.wait_for_selector('#saved:text-is("Uloženo")')

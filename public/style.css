@@ -191,12 +191,13 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 /* ---------- Tlačítka ---------- */
 button, .btn {
-  font: inherit; font-weight: 700; cursor: pointer;
+  font: inherit; font-weight: 600; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-height: var(--tap); padding: 0 18px; border-radius: var(--radius);
-  border: 1px solid var(--ink); background: transparent; color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); background: transparent; color: var(--ink);
   text-decoration: none; white-space: nowrap;
 }
+button.primary, .btn.primary { font-weight: 700; }
 button.primary, .btn.primary { background: var(--signal); border-color: var(--signal); color: var(--signal-ink); }
 button.quiet { border-color: transparent; color: var(--muted); padding: 0 10px; }
 button.danger { border-color: var(--danger); color: var(--danger); }
@@ -856,3 +857,30 @@ form[data-form=kit] > p:first-child { margin-top: 0; }
 dialog.dlg .pick { display: flex; flex-direction: row; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: pointer; font-size: 15px; }
 dialog.dlg .pick b { display: block; color: var(--ink); } dialog.dlg .pick input { width: 22px; height: 22px; min-height: 0; flex: none; margin-top: 1px; accent-color: var(--ink); }
 dialog.dlg .pick:has(input:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+/* ---------- Sbalené části editoru ---------- */
+.fold { border-top: 1px solid var(--line); margin-top: 14px; }
+.fold + .fold { margin-top: 0; }
+.fold > summary, .fold-sec > summary, .discount > summary { cursor: pointer; list-style: none; min-height: var(--tap); display: flex; align-items: center; gap: 4px 10px; }
+.fold > summary::-webkit-details-marker, .fold-sec > summary::-webkit-details-marker, .discount > summary::-webkit-details-marker { display: none; }
+.fold > summary::before, .fold-sec > summary::before, .discount > summary::before { content: '▸'; flex: none; width: 14px; color: var(--muted); }
+.fold[open] > summary::before, .fold-sec[open] > summary::before, .discount[open] > summary::before { content: '▾'; }
+.fold > summary b { white-space: nowrap; }
+.fold-info { color: var(--muted); font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold[open] > summary .fold-info, .fold-sec[open] > summary .fold-info { display: none; }
+.fold > .grid { padding: 4px 0 14px; }
+.fold:last-child { margin-bottom: -8px; }
+.fold-sec > summary h2 { margin: 0; }
+.fold-sec[open] > summary { margin-bottom: 6px; }
+.fold-sec:not([open]) { padding-top: 8px; padding-bottom: 8px; }
+.lines-foot .discount > summary { font-weight: 600; justify-content: flex-end; }
+.lines-foot .discount[open] > summary { margin-bottom: 4px; }
+.next-row { margin: 4px 0 20px; }
+#files:empty { display: none; } .section:has(> #files:empty) .section-head { margin-bottom: 0; }
+#docNotes ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.eet-note { margin: 16px 0 0; }
+@media (max-width: 720px) {
+  .fold-sec > summary .fold-info { display: none; }
+  .fold > summary { flex-wrap: wrap; padding: 6px 0; } .fold-info { flex-basis: 100%; padding-left: 24px; }
+  .lines-foot .discount > summary { justify-content: flex-start; }
+  .next-row > button { flex: 1 1 100%; }
+}
