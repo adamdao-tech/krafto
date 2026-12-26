@@ -53,6 +53,11 @@ with sync_playwright() as p:
     pg.wait_for_selector('.ask', state='detached')
     ok('32 ks' in txt('.proposal') and '28 864 Kč' in txt('.proposal') and pg.input_value('[data-intake=text]').startswith('otazky-ploty'), 'množství se dopočítá z odpovědi, popis zůstane')
 
+    print('--- Kratší editor')
+    prim = lambda: [flat(x) for x in pg.locator('#editor button.primary:visible, #editor .btn.primary:visible').all_inner_texts()]
+    ok(prim() == ['Přidat vybrané do nabídky'], f'zvýrazněné je jen přidání návrhu ({prim()})')
+    ok(pg.locator('[data-q=note]').is_hidden() and pg.locator('[data-q=customer_ico]').is_hidden() and pg.locator('[data-q=customer_email]').is_visible(), 'méně časté údaje jsou sbalené')
+    ok('Ploty Adam' in txt('summary:has-text("Dodavatel")') and 'neplátce DPH' in txt('summary:has-text("Dodavatel")') and '70 % předem' in txt('summary:has-text("Podmínky")'), 'sbalené části ukazují, co v nich je')
     print('--- 3. Položky mimo ceník')
     ok(pg.input_value('[data-pf=kind][data-i="1"]') == 'material', 'příchytka je navržená jako materiál')
     ok(pg.input_value('[data-pf=kind][data-i="2"]') == '', 'nejistý druh aplikace nehádá')
@@ -68,6 +73,9 @@ with sync_playwright() as p:
     qid = pg.url.split('/nabidka/')[1]
     q = A.get(B + f'/api/quotes/{qid}').json()['quote']
     ok(q['total'] == 29351.5 and len(q['lines']) == 3, f"nabídka za {q['total']}")
+    ok(prim() == ['Odeslat zákazníkovi'], f'po přidání položek je další krok odeslání ({prim()})')
+    pg.click('summary:has-text("Adresa a IČO")'); pg.fill('[data-q=customer_address]', 'Lipová 5'); saved(); ok('Lipová 5' in flat(pg.locator('[data-fold=cust]').text_content()), 'souhrn se mění při psaní')
+    pg.click('[data-act=sendNow]'); pg.wait_for_selector('#sendDlg[open]'); ok(True, 'odeslání jde rovnou z editoru'); pg.locator('#sendDlg').evaluate('d => d.close()')
     pg.click('[data-act=runIntake]'); pg.wait_for_selector('.proposal')
     ok('už v nabídce je' in txt('.proposal') and not pg.is_checked('[data-prop="0"]'), 'opakovaný návrh pozná, co už v nabídce je')
     pg.click('[data-act=clearIntake]')
@@ -131,9 +139,25 @@ with sync_playwright() as p:
     it = [i for i in A.get(B + '/api/items').json()['items'] if i['name'].startswith('Vypínač')]
     ok([(l['name'], l['unit_price']) for l in q2['lines']] == [('Vypínač bílý řazení 1 včetně rámečku', 123.5)] and len(it) == 1 and it[0]['final_price'] == 123.5, 'v nabídce i v ceníku je 123,50 Kč')
 
+    print('--- Věta o QR kódu a jedno upozornění')
+    qx = pg.url.split('/nabidka/')[1]
+    pg.click('[data-view=quote]'); pg.wait_for_selector('#docview .paper')
+    ok(pg.locator('#docview .plan-note').count() == 1 and 'bez QR platby' in txt('#docNotes'), 'upozornění u nabídky jsou v jednom rámečku')
+    ok([flat(x) for x in pg.locator('#docview .primary:visible').all_inner_texts()] == ['Odeslat e-mailem'], 'v náhledu je zvýrazněné odeslání')
+    shot('nahled', True)
+    ok(A.post(B + f'/api/quotes/{qx}/invoice', json={}).status_code in (200, 201), 'faktura bez účtu firmy')
+    def inv_text():
+        pg.goto(B + '/app#/nabidky'); pg.wait_for_selector('#planNote'); pg.goto(B + f'/app#/nabidka/{qx}')
+        pg.click('[data-view=invoice]'); pg.click('#docview [data-act=sendDialog]'); pg.wait_for_selector('#sendDlg[open]')
+        v = pg.input_value('#sendDlg [name=message]'); pg.locator('#sendDlg').evaluate('d => d.close()'); return v
+    v = inv_text(); ok('QR' not in v and 'Splatnost je' in v, 'bez účtu e-mail QR platbu neslibuje')
+    co = A.get(B + '/api/companies').json()['companies'][0]
+    A.put(B + f"/api/companies/{co['id']}", json={**co, 'bank_account': '2102075758/2010'})
+    ok('platit můžete i QR kódem' in inv_text() and pg.locator('.paper .qr svg').count() == 1, 's účtem ho nabídne a na faktuře opravdu je')
+
     print('--- 8. Mobil')
     pg.set_viewport_size({'width': 390, 'height': 844})
-    pg.goto(B + f'/app#/nabidka/{qid}'); pg.click('[data-view=edit]'); pg.wait_for_selector('[data-intake=text]')
+    pg.goto(B + '/app#/nabidky'); pg.wait_for_selector('#planNote'); pg.goto(B + f'/app#/nabidka/{qid}'); pg.click('[data-view=edit]'); pg.wait_for_selector('[data-intake=text]')
     ok(pg.locator('#editor [data-vat]:checked').count() == 1, 'volba DPH zůstane označená i po návratu z faktury')
     ok(pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'editor se vejde na mobil'); shot('editor-mobil', True)
     small = pg.evaluate("[...document.querySelectorAll('#editor button, #editor select, #editor input:not([type=checkbox]):not([hidden]):not([type=radio])')].filter(e => e.offsetParent && !e.classList.contains('linkish') && e.getBoundingClientRect().height < 40).map(e => e.outerHTML.slice(0, 80))")
