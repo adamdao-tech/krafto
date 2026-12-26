@@ -311,6 +311,10 @@ async function submitAuth(form, kind) {
 }
 
 // ---------- Nabídky: seznam ----------
+// Konec všeho zaplaceného a co přijde po současném tarifu.
+const planEnd = (p) => (p.next && p.next.length ? p.next[p.next.length - 1].to : p.until);
+const planThen = (p) => (p.next || []).map((s) => `potom ${s.name || PLAN_NAME(s.plan)} do ${dateCz(s.to)}`).join(', ');
+
 // Upozornění na zkušební verzi nebo končící předplatné.
 function planNote() {
   const p = S.me && S.me.plan;
@@ -323,8 +327,8 @@ function planNote() {
     return `<div class="plan-note"><p>Zkušební verze${p.trialUntil ? ` do ${dateCz(p.trialUntil)}` : ''}: ${q > 1 && q < 5 ? 'zbývají' : 'zbývá'} ${q} ${q === 1 ? 'nabídka' : q > 1 && q < 5 ? 'nabídky' : 'nabídek'} a ${left} ${left === 1 ? 'dotaz' : left > 1 && left < 5 ? 'dotazy' : 'dotazů'} na AI. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
   }
   if (p.until) {
-    const days = Math.round((new Date(`${p.until}T12:00:00`) - Date.now()) / 86400000);
-    if (days <= 14) return `<div class="plan-note"><p>Předplatné končí ${dateCz(p.until)}. <a href="#/predplatne">Prodloužit</a></p></div>`;
+    const end = planEnd(p), days = Math.round((new Date(`${end}T12:00:00`) - Date.now()) / 86400000);
+    if (days <= 14) return `<div class="plan-note"><p>Předplatné končí ${dateCz(end)}. <a href="#/predplatne">Prodloužit</a></p></div>`;
   }
   return '';
 }
@@ -2281,7 +2285,7 @@ async function openDeleteDialog() {
     <h2>Smazat účet natrvalo</h2>
     <p>Smaže se ceník, nabídky, faktury, výdaje, firmy i fotky a odkazy na nabídky přestanou zákazníkům fungovat. Nejde to vrátit.</p>
     <p>Faktury, které jste vystavili, musíte podle zákona uchovat. <a href="/api/account/export" download>Nejdřív si stáhněte svoje data</a>.</p>
-    ${p.until && !p.expired ? `<p class="err">Máte zaplacený tarif ${esc(p.name)} do ${dateCz(p.until)}. Smazáním o něj přijdete.</p>` : ''}
+    ${p.until && !p.expired ? `<p class="err">Máte zaplacený tarif ${esc(p.name)} do ${dateCz(p.until)}${planThen(p) ? `, ${planThen(p)}` : ''}. Smazáním o něj přijdete.</p>` : ''}
     <p class="muted small">Ze záloh data zmizí nejpozději do 30 dnů. Uchováme jen faktury za předplatné.</p>
     <label>Vaše heslo<input name="password" type="password" autocomplete="current-password" required></label>
     ${tf.enabled ? '<label>Kód z ověřovací aplikace<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>' : ''}
@@ -2320,7 +2324,7 @@ function planSection() {
       ${box('Vytvořené nabídky', u.quotesCreated, p.quotes)}
       ${box('Firmy', u.companies, p.companies)}
     </div>
-    ${p.until ? `<p>Předplaceno do ${dateCz(p.until)}.</p>` : ''}
+    ${p.until ? `<p>Předplaceno do ${dateCz(p.until)}${planThen(p) ? `, ${planThen(p)}` : ''}.</p>` : ''}
     <a class="btn${p.id === 'free' ? ' primary' : ''}" href="#/predplatne">${p.id === 'free' ? 'Vybrat tarif a předplatit' : 'Předplatné a platby'}</a>
   </section>
   <section class="section">
@@ -2822,7 +2826,7 @@ function renderBilling() {
         : `<div class="plan-note"><p><b>Máte zkušební verzi${S.me.plan.trialUntil ? ` do ${dateCz(S.me.plan.trialUntil)}` : ''}:</b> 3 nabídky a 15 dotazů na AI. Vyberte si tarif níže.</p></div>`)
       : cur.id === 'tester'
         ? '<div class="plan-note"><p><b>Máte testovací účet, vše je zdarma.</b> Děkujeme, že Krafto zkoušíte.</p></div>'
-        : `<div class="plan-note"><p><b>Tarif ${esc(cur.name)}</b>${cur.until ? ` předplacený do ${dateCz(cur.until)}` : ''}. Prodloužit můžete kdykoli, nové období navazuje na to stávající.</p></div>`;
+        : `<div class="plan-note"><p><b>Tarif ${esc(cur.name)}</b>${cur.until ? ` předplacený do ${dateCz(cur.until)}` : ''}${planThen(cur) ? `, ${planThen(cur)}` : ''}. Prodloužit můžete kdykoli, nové období navazuje na to stávající. O zaplacené dny nepřijdete ani při změně tarifu.</p></div>`;
   render(`
     <div class="head"><div><h1>Předplatné</h1><p class="muted">AI dotazy tento měsíc: ${p.aiPeriod === 'month' ? `${p.usage.aiMonth} z ${p.aiLimit}` : `${p.usage.aiTotal} z ${p.aiLimit} (zkušební)`}${cur.aiExtra ? `, k tomu ${cur.aiExtra} dokoupených` : ''}</p></div></div>
     ${status}
@@ -2870,7 +2874,7 @@ function payBox(o) {
   const pay = o.payment;
   return `<section class="section" id="payBox">
     <h2>Objednávka čeká na platbu</h2>
-    <p>${esc(o.planName)}${o.pack ? '' : ` na ${monthsCz(o.months)}`}. ${pay.configured ? 'Zaplaťte převodem nebo naskenujte QR kód v bankovní aplikaci.' : 'Platební údaje vám pošleme e-mailem, variabilní symbol je níže.'}</p>
+    <p>${esc(o.planName)}${o.pack ? '' : ` na ${monthsCz(o.months)}`}${o.change === 'convert' ? ', zbytek současného tarifu přepočítáme na dny' : ''}. ${pay.configured ? 'Zaplaťte převodem nebo naskenujte QR kód v bankovní aplikaci.' : 'Platební údaje vám pošleme e-mailem, variabilní symbol je níže.'}</p>
     <div class="pay">
       <dl>
         <dt>Částka</dt><dd>${kc(o.amount)}</dd>
@@ -2906,18 +2910,58 @@ async function orderPack(btn) {
   } catch (e) { toast(e.message); busy(btn, false); }
 }
 
+// Jiný tarif uprostřed zaplaceného období: řemeslník si vybere, co se zbytkem. Čísla počítá server.
+function openChangeDialog(pl, m, opt) {
+  let dlg = $('#planDlg');
+  if (!dlg) { dlg = document.createElement('dialog'); dlg.id = 'planDlg'; dlg.className = 'dlg'; document.body.appendChild(dlg); }
+  const dny = (n) => pocet(n, 'den', 'dny', 'dní');
+  const rest = opt.rest.map((r) => `${dny(r.days)} tarifu ${PLAN_NAME(r.plan)}`).join(' a ');
+  const names = opt.rest.map((r) => PLAN_NAME(r.plan)).join(' a ');
+  const first = opt.keep[0].plan === pl.id;
+  const plan = opt.keep.map((s, i) => `${i ? 'potom ' : ''}${PLAN_NAME(s.plan)} do ${dateCz(s.to)}`).join(', ');
+  const c = opt.convert;
+  dlg.innerHTML = `<form data-form="changePlan" method="dialog" novalidate data-plan="${esc(pl.id)}" data-m="${m}">
+    <h2>${esc(pl.name)} na ${monthsCz(m)} za ${kc(pl.prices[m])}</h2>
+    <p>Ještě máte zaplaceno ${esc(rest)}. Co s nimi?</p>
+    <label class="pick"><input type="radio" name="change" value="keep" checked><span><b>${first ? `Pozastavit ${esc(names)} a nechat na potom` : `Nejdřív využít ${esc(names)}`}</b>
+      ${esc(plan)}. O žádný den nepřijdete.</span></label>
+    ${c ? `<label class="pick"><input type="radio" name="change" value="convert"><span><b>Přepočítat na dny tarifu ${esc(pl.name)}</b>
+      Zbytek má hodnotu ${kc(c.credit)}, to je ${dny(c.creditDays)} tarifu ${esc(pl.name)} navíc. ${esc(pl.name)} poběží hned a do ${dateCz(c.until)}, ${esc(names)} tím skončí.</span></label>`
+    : `<p class="muted small">Přepočítat zbytek na dny teď nejde, protože u něj nemáme zaplacenou částku.</p>`}
+    <p class="muted small">Data platí, když platba dorazí dnes. Později se posunou o dny, které mezitím využijete. AI dotazy: ${pl.aiMonth} měsíčně, když poběží ${esc(pl.name)}. Tarif se sám neobnovuje.</p>
+    <p class="err" id="planErr" role="alert"></p>
+    <div class="row"><button type="button" class="quiet" data-act="closePlanDlg">Zrušit</button><button class="primary" type="submit">Objednat za ${kc(pl.prices[m])}</button></div>
+  </form>`;
+  dlg.showModal();
+}
+
+async function sendOrder(body) {
+  await api('POST', '/api/billing/order', body);
+  const period = S.billing.period;
+  await viewBilling();
+  S.billing.period = period;
+  const box = $('#payBox'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  toast('Objednávka vytvořena. Platební údaje jsme poslali i e-mailem.');
+}
+
+async function submitChange(f) {
+  const btn = $('button[type=submit]', f);
+  busy(btn, true, 'Objednávám…');
+  try {
+    await sendOrder({ plan: f.dataset.plan, months: Number(f.dataset.m), change: new FormData(f).get('change') });
+    $('#planDlg').close();
+  } catch (e) { $('#planErr').textContent = e.message; busy(btn, false); }
+}
+
 async function orderPlan(btn) {
   const pl = S.billing.plans.find((x) => x.id === btn.dataset.plan);
   const m = S.billing.period;
+  const opt = S.billing.change && S.billing.change[pl.id][m];
+  if (opt) { openChangeDialog(pl, m, opt); return; }
   if (!confirm(`Objednat tarif ${pl.name}?\n\nDélka: ${monthsCz(m)}\nDotazy na AI: ${pl.aiMonth} měsíčně\nCelkem k úhradě: ${kc(pl.prices[m])}\n\nTarif zapneme po připsání platby. Sám se neobnovuje.\nPrvní platbu na požádání do 14 dnů vrátíme.`)) return;
   busy(btn, true, 'Objednávám…');
   try {
-    await api('POST', '/api/billing/order', { plan: pl.id, months: m });
-    const period = S.billing.period;
-    await viewBilling();
-    S.billing.period = period;
-    const box = $('#payBox'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    toast('Objednávka vytvořena. Platební údaje jsme poslali i e-mailem.');
+    await sendOrder({ plan: pl.id, months: m });
   } catch (e) { toast(e.message); busy(btn, false); }
 }
 
@@ -3023,7 +3067,7 @@ async function viewAdminInvoicing(year) {
         <tbody>${r.customers.length ? r.customers.map((c) => `<tr>
           <td><b>${esc(c.name)}</b><br><span class="muted small">${esc(c.email || '')}</span>
             <details class="inv-pay"><summary>${c.count} ${c.count === 1 ? 'platba' : c.count < 5 ? 'platby' : 'plateb'}</summary><ul>${c.payments.map((p) => `<li>${dateCz(p.paid)}: ${esc(p.product)}${p.pack ? '' : `, ${monthsCz(p.months)}`} za ${kc(p.amount)}${p.source === 'manual' ? ' (zadáno ručně)' : ''}${p.invoice_id ? `, <a href="/api/admin/invoicing/${esc(p.invoice_id)}/pdf" target="_blank" rel="noopener">${esc(p.invoice_no)}</a>` : ', bez faktury'}</li>`).join('')}</ul></details></td>
-          <td>${esc(c.planName)}${c.until ? `<br><span class="muted small">do ${dateCz(c.until)}</span>` : ''}${c.aiExtra ? `<br><span class="muted small">+${c.aiExtra} AI dotazů</span>` : ''}</td>
+          <td>${esc(c.planName)}${c.until ? `<br><span class="muted small">do ${dateCz(c.until)}${planThen(c) ? `, ${planThen(c)}` : ''}</span>` : ''}${c.aiExtra ? `<br><span class="muted small">+${c.aiExtra} AI dotazů</span>` : ''}</td>
           <td class="right num">${kc(c.total)}</td>
           <td>${dateCz(c.last)}</td>
         </tr>`).join('') : '<tr><td colspan="4" class="muted">Zatím nikdo nic nezaplatil.</td></tr>'}</tbody></table></div>
@@ -3597,6 +3641,7 @@ const actions = {
   twofaDone: () => renderTwofa(),
   billPeriod: (el) => { S.billing.period = Number(el.dataset.m); renderBilling(); },
   orderPlan: (el) => orderPlan(el),
+  closePlanDlg: () => $('#planDlg').close(),
   cancelOrder: async (el) => {
     if (!confirm('Zrušit objednávku? Pokud jste už zaplatili, napište nám raději na kontakt@krafto.cz.')) return;
     try { await api('DELETE', `/api/billing/order/${el.dataset.id}`); toast('Objednávka zrušena.'); viewBilling(); } catch (e) { toast(e.message); }
@@ -3787,6 +3832,7 @@ document.addEventListener('submit', (e) => {
   }
   if (kind === 'company') return submitCompany(f);
   if (kind === 'setupIco') return submitSetupIco(f);
+  if (kind === 'changePlan') return submitChange(f);
   if (kind === 'settings') return submitSettings(f);
   if (kind === 'sendQuote') return sendQuote(f, false);
   if (kind === 'twofaOn' || kind === 'twofaOff') {
