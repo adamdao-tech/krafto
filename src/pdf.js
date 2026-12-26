@@ -171,7 +171,8 @@ export async function docPdf(kind, q, c) {
   }
 
   // ---------- QR platba a součty ----------
-  const dep = isInv ? null : depositOf(q.payment_terms, q.total);
+  const depName = (d) => (d.pct == null ? 'Záloha' : `Záloha ${clean(nf.format(d.pct))} %`);
+  const dep = isInv ? null : depositOf(q, q.total);
   const due = dueOf(q.total, isInv ? q.prepaid : 0);
   const payAmount = isInv ? due.left : dep ? dep.amount : 0;
   const qrText = iban ? spayd(iban, payAmount, vs, isInv ? `FAKTURA ${number}` : `ZALOHA NABIDKA ${number}`) : '';
@@ -193,7 +194,7 @@ export async function docPdf(kind, q, c) {
     if (!isInv && dep) {
       const ix = M + size + 16;
       let yy = top - 22;
-      label(`Záloha ${clean(nf.format(dep.pct))} % k úhradě`, ix, yy); yy -= 15;
+      label(`${depName(dep)} k úhradě`, ix, yy); yy -= 15;
       const info = [['Částka', kc(dep.amount)], c.bank_account && ['Číslo účtu', c.bank_account], ['IBAN', iban], ['Variabilní symbol', vs]].filter(Boolean);
       for (const [k, v] of info) {
         text(`${k}: `, ix, yy);
@@ -209,6 +210,7 @@ export async function docPdf(kind, q, c) {
     ...(disc > 0 ? [['Součet položek', kc(q.subtotal)], ...discountOf(q.lines, q.discount_kinds, q.discount_pct).rows.map((r) => [clean(r.label.replace(/[\d.]+ %$/, `${nf.format(r.pct)} %`)), `−${kc(r.amount)}`])] : []),
     ...(vatPayer ? [['Základ daně', kc((Number(q.subtotal) || 0) - disc)], [`DPH ${clean(nf.format(q.vat_rate))} %`, kc(q.vat)]] : []),
     ...(due.paid > 0 ? [['Celkem', kc(q.total)], ['Už zaplaceno', `−${kc(due.paid)}`]] : []),
+    ...(due.over > 0 ? [['Přeplatek', kc(due.over)]] : []),
   ];
   if (sumRows.length) {
     for (const [k, v] of sumRows) {
@@ -223,7 +225,7 @@ export async function docPdf(kind, q, c) {
   text(bigLabel, right - bold.widthOfTextAtSize(bigVal, 16) - reg.widthOfTextAtSize(bigLabel, 13), ty - 4, { size: 13 });
   ty -= 24;
   if (dep) {
-    for (const [k, v, col] of [[`Záloha ${clean(nf.format(dep.pct))} %: `, kc(dep.amount), INK], ['Doplatek: ', kc(q.total - dep.amount), MUTED]]) {
+    for (const [k, v, col] of [[`${depName(dep)}: `, kc(dep.amount), INK], ['Doplatek: ', kc(dep.rest), MUTED]]) {
       text(v, right, ty, { font: bold, align: 'right', color: col });
       text(k, right - bold.widthOfTextAtSize(v, 9.5) - reg.widthOfTextAtSize(k, 9.5), ty, { color: col });
       ty -= 14;

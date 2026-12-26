@@ -10,9 +10,10 @@ import {
   hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
   checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, newShareToken,
 } from './auth.js';
-import { AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, planNeeds, proposeLines, transcribe, fileBlock } from './ai.js';
+import { cleanQuestions, AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, planNeeds, proposeLines, transcribe, fileBlock } from './ai.js';
 import { docPdf, splitPdf, kc, dateCz, platformInvoicePdf } from './pdf.js';
-import { czIban, discountOf, dueOf } from './docs.js';
+import { czIban, discountOf, dueOf, depositSet, legacyDeposit, DEPOSIT_TYPES } from './docs.js';
+import { snapshotOf, fromVersion, latestVersion, getVersion, listVersions, assertSendable, ensureVersion, publishVersion, acceptVersion, restoreVersion } from './versions.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
@@ -44,6 +45,8 @@ const DEFAULT_SETTINGS = {
   quoteNote: '',
   // Výchozí texty na nabídce; u každé nabídky jdou upravit před vytvořením dokumentu.
   quotePayment: 'Platba: 70 % předem na základě zálohové faktury, 30 % při předání díla.',
+  depositType: 'percentage', // výchozí záloha u nové nabídky: none | percentage | fixed
+  depositValue: 70,
   quoteExtra: 'Případné vícepráce nad rámec této nabídky budou po dohodě se zákazníkem doúčtovány zvlášť.',
   dueDays: 14,
   nextInvoiceNo: 1,
@@ -57,6 +60,8 @@ async function getSettings(env, tenantId) {
   try { s = JSON.parse(row.settings || '{}'); } catch { /* poškozené nastavení → výchozí */ }
   // Dřív byl text o víceprácích výchozí poznámkou; teď má vlastní pole.
   if (/^Případné vícepráce/.test(s.quoteNote || '')) s.quoteNote = '';
+  // Účty z doby, kdy se záloha četla z textu: výchozí záloha odpovídá jejich textu.
+  if (s.depositType === undefined && s.quotePayment !== undefined) { const d = legacyDeposit(s.quotePayment); s.depositType = d.type; s.depositValue = d.value; }
   const ep = effectivePlan(row.plan, row.plan_until);
   return {
     name: row.name, status: row.status, aiLimit: row.ai_limit, aiExtra: row.ai_extra || 0, quoteExtra: row.quote_extra || 0, plan: ep.plan, planInfo: ep, trialUntil: row.trial_until || null,
@@ -382,11 +387,26 @@ route('GET', '/api/me', async ({ env, session }) => {
   });
 }, { allowInactive: true });
 
+// Nastavení zálohy z formuláře. undefined (starší okno aplikace) = nechat, jak je.
+function readDepositSet(type, value) {
+  if (type === undefined) return null;
+  if (!DEPOSIT_TYPES.includes(type)) throw new HttpError(400, 'Neznámý druh zálohy.');
+  if (type === 'none') return { type, value: 0 };
+  const raw = String(value ?? '').replace(/\s/g, '').replace(',', '.');
+  const v = raw === '' ? 0 : Number(raw);
+  if (!Number.isFinite(v)) throw new HttpError(400, 'Záloha musí být číslo.');
+  if (v < 0) throw new HttpError(400, 'Záloha nemůže být záporná.');
+  if (type === 'percentage' && v > 100) throw new HttpError(400, 'Záloha v procentech může být nejvýš 100 %.');
+  return { type, value: round2(v) };
+}
+
 route('PUT', '/api/settings', async ({ env, request, session }) => {
   const b = await readJson(request);
   const { settings } = await getSettings(env, session.tenantId);
+  const dep = readDepositSet(b.depositType, b.depositValue);
   const next = {
     ...settings,
+    ...(dep ? { depositType: dep.type, depositValue: dep.value } : {}),
     trade: str(b.trade ?? settings.trade, 120),
     markupWork: Math.max(0, num(b.markupWork ?? settings.markupWork)),
     markupMaterial: Math.max(0, num(b.markupMaterial ?? settings.markupMaterial)),
@@ -682,7 +702,7 @@ async function loadQuote(env, tenantId, id) {
   const q = await env.DB.prepare('SELECT * FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(id, tenantId).first();
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
   const [lines, files] = await Promise.all([
-    env.DB.prepare('SELECT id, item_id, kind, name, unit, qty, unit_price FROM quote_lines WHERE tenant_id = ?1 AND quote_id = ?2 ORDER BY position')
+    env.DB.prepare('SELECT id, item_id, kind, name, unit, qty, unit_price, free FROM quote_lines WHERE tenant_id = ?1 AND quote_id = ?2 ORDER BY position')
       .bind(tenantId, id).all(),
     env.DB.prepare('SELECT id, name, mime, size, created FROM files WHERE tenant_id = ?1 AND quote_id = ?2 ORDER BY created')
       .bind(tenantId, id).all(),
@@ -698,6 +718,8 @@ function withTerms(q, settings) {
     else out.extra_work = settings.quoteExtra;
   }
   if (out.payment_terms == null) out.payment_terms = settings.quotePayment;
+  const d = depositSet(out);
+  out.deposit_type = d.type; out.deposit_value = d.value;
   return out;
 }
 
@@ -726,23 +748,36 @@ route('POST', '/api/quotes', async ({ env, session }) => {
   const valid = new Date(Date.now() + settings.quoteValidDays * 86400000).toISOString().slice(0, 10);
   const id = uid(), t = now();
   await env.DB.prepare(
-    `INSERT INTO quotes (id, tenant_id, number, company_id, status, valid_until, note, payment_terms, extra_work, vat_payer, vat_rate, created, updated)
-     VALUES (?1, ?2, ?3, ?4, 'koncept', ?5, ?6, ?10, ?11, ?7, ?8, ?9, ?9)`
+    `INSERT INTO quotes (id, tenant_id, number, company_id, status, valid_until, note, payment_terms, extra_work, vat_payer, vat_rate, created, updated, deposit_type, deposit_value)
+     VALUES (?1, ?2, ?3, ?4, 'koncept', ?5, ?6, ?10, ?11, ?7, ?8, ?9, ?9, ?12, ?13)`
   ).bind(id, session.tenantId, number, company ? company.id : null, valid, settings.quoteNote, company ? company.vat_payer : 0, settings.vatRate, t,
-    settings.quotePayment, settings.quoteExtra).run();
+    settings.quotePayment, settings.quoteExtra, settings.depositType, settings.depositValue).run();
   return json({ id, number }, 201);
 });
 
 route('GET', '/api/quotes/:id', async ({ env, session, params }) => {
-  const [q, { settings }, payments] = await Promise.all([loadQuote(env, session.tenantId, params.id), getSettings(env, session.tenantId), listPayments(env, session.tenantId, params.id)]);
-  return json({ quote: { ...withTerms(q, settings), payments } });
+  const [{ q, c }, payments, versions] = await Promise.all([quoteWithCompany(env, session.tenantId, params.id), listPayments(env, session.tenantId, params.id), listVersions(env, session.tenantId, params.id)]);
+  const { accepted_ip, editor, ...quote } = q;
+  return json({ quote: { ...quote, payments, versions, share_changed: versions.length ? await shareChanged(env, session.tenantId, q, c) : false } });
 });
+
+// Liší se koncept od toho, co má zákazník?
+async function shareChanged(env, tenantId, q, c) {
+  const v = await latestVersion(env, tenantId, q.id);
+  return !!v && v.snapshot !== snapshotOf(q, c);
+}
 
 route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   const b = await readJson(request);
   const tenantId = session.tenantId;
-  const q = await env.DB.prepare('SELECT id, vat_rate, vat_payer, invoice_no, total, company_id, customer_name FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+  const q = await env.DB.prepare('SELECT id, vat_rate, vat_payer, invoice_no, total, company_id, customer_name, share_token, accepted_at, deposit_type, deposit_value, rev, editor FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
+  // Okno, které vychází ze starší podoby, nesmí přepsat úpravy z jiného okna. Opakované uložení ze stejného okna
+  // (odpověď se ztratila kvůli výpadku) projde. Starší okno aplikace rev neposílá, chová se jako dřív.
+  const editor = str(b.editor, 40) || null;
+  if (b.rev !== undefined && Number(b.rev) !== q.rev && (!editor || editor !== q.editor)) {
+    throw new HttpError(409, 'Nabídku mezitím upravilo jiné okno nebo zařízení.', 'stale');
+  }
 
   // Firma musí patřit stejnému účtu.
   let company = null;
@@ -771,7 +806,7 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
     unit: str(l.unit, 20) || 'ks',
     qty: round2(num(l.qty)),
     unit_price: round2(num(l.unit_price)),
-  }));
+  })).map((l, i) => ({ ...l, free: l.unit_price === 0 && rawLines[i].free ? 1 : 0 }));
 
   // Plátce DPH se volí na dokladu, výchozí je nastavení firmy (posílá ho i starší okno aplikace, které volbu nezná).
   // Vystavené faktuře se nemění, ani když se firma mezitím stala plátcem.
@@ -794,6 +829,10 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
     throw new HttpError(409, `K nabídce je vystavená faktura ${q.invoice_no}, položky, ceny ani odběratele už nejde měnit. Pro změnu vytvořte novou nabídku.`);
   }
 
+  const dep = readDepositSet(b.deposit_type, b.deposit_value) || { type: q.deposit_type, value: q.deposit_value };
+  // Nabídka sdílená dřív, než vznikly verze: než ji úprava změní, uloží se to, co má zákazník.
+  if (q.share_token || q.accepted_at) await ensureVersion(env, tenantId, params.id, await quoteWithCompany(env, tenantId, params.id));
+
   const text = {};
   for (const [k, max] of Object.entries(QUOTE_TEXT)) text[k] = str(b[k], max);
   const status = STATUSES.includes(b.status) ? b.status : 'koncept';
@@ -805,20 +844,21 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
               customer_phone = ?9, customer_ico = ?10, valid_until = ?11, note = ?12, vat_payer = ?13,
               subtotal = ?14, vat = ?15, total = ?16, updated = ?17, payment_terms = ?18, extra_work = ?19,
               invoice_issued = COALESCE(?20, invoice_issued), invoice_duzp = COALESCE(?21, invoice_duzp), invoice_due = COALESCE(?22, invoice_due),
-              discount_pct = ?23, discount = ?24, discount_kinds = ?25
+              discount_pct = ?23, discount = ?24, discount_kinds = ?25, deposit_type = ?26, deposit_value = ?27, rev = rev + 1, editor = ?28
         WHERE id = ?1 AND tenant_id = ?2`
     ).bind(params.id, tenantId, company ? company.id : null, status, text.title, text.customer_name, text.customer_address,
       text.customer_email, text.customer_phone, text.customer_ico, text.valid_until, text.note, vatPayer,
       subtotal, vat, total, now(), text.payment_terms, text.extra_work,
-      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due), discountPct, discount, discountKinds),
+      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due), discountPct, discount, discountKinds, dep.type, dep.value, editor),
     env.DB.prepare('DELETE FROM quote_lines WHERE tenant_id = ?1 AND quote_id = ?2').bind(tenantId, params.id),
     ...lines.map((l) => env.DB.prepare(
-      'INSERT INTO quote_lines (id, tenant_id, quote_id, position, item_id, kind, name, unit, qty, unit_price) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)'
-    ).bind(l.id, tenantId, params.id, l.position, l.item_id, l.kind, l.name, l.unit, l.qty, l.unit_price)),
+      'INSERT INTO quote_lines (id, tenant_id, quote_id, position, item_id, kind, name, unit, qty, unit_price, free) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)'
+    ).bind(l.id, tenantId, params.id, l.position, l.item_id, l.kind, l.name, l.unit, l.qty, l.unit_price, l.free)),
   ];
   await env.DB.batch(stmts);
-  const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
-  return json({ subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by });
+  const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by, rev FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+  const now2 = await latestVersion(env, tenantId, params.id) ? await quoteWithCompany(env, tenantId, params.id) : null;
+  return json({ share_changed: now2 ? await shareChanged(env, tenantId, now2.q, now2.c) : false, subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by, rev: after.rev });
 });
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
@@ -1022,6 +1062,7 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
 route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   const b = await readJson(request);
   const text = str(b.text, 6000);
+  const answers = (Array.isArray(b.answers) ? b.answers : []).slice(0, 20).map((x) => ({ q: str(x && x.q, 300), a: str(x && x.a, 200) })).filter((x) => x.q && x.a);
   const imgs = Array.isArray(b.images) ? b.images.slice(0, 6) : [];
   const images = [];
   for (const dataUrl of imgs) {
@@ -1051,11 +1092,11 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
       const onUsage = dev ? (u) => calls.push(u) : undefined;
       if (all.length > maxCat) {
         // Když první krok selže, hledá se aspoň podle slov z popisu; nabídka kvůli tomu nespadne.
-        needs = await planNeeds(env, { text, images, overview: overview(all), trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, onUsage })
+        needs = await planNeeds(env, { text: [text, ...answers.map((x) => `${x.q} ${x.a}`)].join('\n'), images, overview: overview(all), trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, onUsage })
           .catch((e) => { console.error('planNeeds', e && e.message); return []; });
         catalog = pickCatalog(all, text, needs, maxCat);
       }
-      return proposeLines(env, { text, images, catalog, kits, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache,
+      return proposeLines(env, { text, images, answers, catalog, kits, trade: settings.trade, tradeHint: settings.tradeKey ? TRADES[settings.tradeKey].hint : '', tenantId: session.tenantId, cache: useCache,
       model: AI_MODELS.includes(pick.model) ? pick.model : env.CLAUDE_MODEL, effort: AI_EFFORTS.includes(pick.effort) ? pick.effort : env.CLAUDE_EFFORT,
       onUsage });
     });
@@ -1073,7 +1114,8 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     }
     return {
       item_id: item ? item.id : null,
-      kind: item ? item.kind : 'prace',
+      // Položka mimo ceník: druh navrhuje AI, neznámý musí doplnit řemeslník.
+      kind: item ? item.kind : KINDS.includes(l.kind) ? l.kind : null,
       name: item ? item.name : str(l.name, 150),
       unit: item ? item.unit : str(l.unit, 20) || 'ks',
       qty: Math.max(0, round2(num(l.qty))),
@@ -1094,7 +1136,9 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
     warnings.push(...r.warnings);
   }
   lines.unshift(...kitLines);
-  return json({ ...(dev ? { ai: calls, vyber: { polozek: catalog.length, potreby: needs } } : {}), summary: str(out.summary, 250), lines, warnings, questions: out.questions.slice(0, 4).map((q) => str(q, 300)) });
+  // questions (jen texty) čte ještě starší okno aplikace, ask je pro formulář s odpověďmi.
+  const ask = cleanQuestions(out.questions);
+  return json({ ...(dev ? { ai: calls, vyber: { polozek: catalog.length, potreby: needs } } : {}), summary: str(out.summary, 250), lines, warnings, questions: ask.map((q) => q.text), ask });
 });
 
 route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
@@ -1291,6 +1335,7 @@ route('GET', '/api/quotes/:id/pdf', async ({ env, session, params, url }) => {
   const kind = docKind(url.searchParams.get('doc'));
   const { q, c } = await quoteWithCompany(env, session.tenantId, params.id);
   if (kind === 'invoice' && !q.invoice_no) throw noInvoice();
+  if (kind === 'quote' && q.lines.length) assertSendable(q);
   const bytes = await docPdf(kind, q, c);
   const disp = url.searchParams.get('dl') ? 'attachment' : 'inline';
   return new Response(bytes, {
@@ -1348,6 +1393,12 @@ function quoteMail(q, c, message, senderName, kind = 'quote', link = null) {
   return { html: layout(lines.join(''), 'Odesláno přes <a href="https://krafto.cz" style="color:#5B656B;">Krafto</a>. Na tento e-mail můžete rovnou odpovědět, odpověď dorazí odesílateli.'), text };
 }
 
+// Stav nabídky po odeslání: nová verze může zrušit platnost dřívějšího přijetí.
+async function sentState(env, tenantId, id, kind) {
+  const q = await env.DB.prepare('SELECT status, accepted_at, accepted_by FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(id, tenantId).first();
+  return kind === 'quote' ? { ...q, versions: await listVersions(env, tenantId, id), share_changed: false } : { status: q.status };
+}
+
 route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) => {
   const b = await readJson(request);
   const self = !!b.self;
@@ -1361,6 +1412,9 @@ route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) 
   const { q, c } = await quoteWithCompany(env, session.tenantId, params.id);
   if (!q.lines.length) throw new HttpError(400, 'Nabídka nemá žádné položky.');
   if (kind === 'invoice' && !q.invoice_no) throw noInvoice();
+  // Zákazník dostává vždy konkrétní verzi: co je v PDF, to je i na odkazu.
+  if (kind === 'quote' && self) assertSendable(q);
+  if (kind === 'quote' && !self) await publishVersion(env, session.tenantId, q.id, { q, c });
 
   const senderName = (c && c.name) || session.name || tenantName;
   const replyTo = (c && emailOk(c.email || '') && c.email) || session.email;
@@ -1391,7 +1445,7 @@ route('POST', '/api/quotes/:id/send', async ({ env, request, session, params }) 
       WHERE id = ?1 AND tenant_id = ?2`).bind(q.id, session.tenantId, now()));
   }
   await env.DB.batch(stmts);
-  return json({ ok: true, to: recipients[0], status: !self && kind === 'quote' && q.status === 'koncept' ? 'odeslana' : q.status, share_token: link ? link.split('/n/')[1] : undefined });
+  return json({ ok: true, to: recipients[0], ...(self ? { status: q.status } : await sentState(env, session.tenantId, q.id, kind)), share_token: link ? link.split('/n/')[1] : undefined });
 });
 
 // Řemeslník poslal nabídku ze své pošty (sdílení v mobilu, mailto na počítači). Krafto to samo nepozná, proto to potvrdí ručně.
@@ -1401,13 +1455,11 @@ route('POST', '/api/quotes/:id/sent-own', async ({ env, request, session, params
   const to = str(b.to, 200).toLowerCase();
   if (to && !emailOk(to)) throw new HttpError(400, 'Zadejte platný e-mail zákazníka.');
   const kind = docKind(b.doc);
-  const q = await env.DB.prepare(
-    'SELECT id, status, invoice_no, (SELECT COUNT(*) FROM quote_lines l WHERE l.quote_id = q.id AND l.tenant_id = q.tenant_id) AS n FROM quotes q WHERE id = ?1 AND tenant_id = ?2'
-  ).bind(params.id, session.tenantId).first();
-  if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
-  if (!q.n) throw new HttpError(400, 'Nabídka nemá žádné položky.');
+  const { q, c } = await quoteWithCompany(env, session.tenantId, params.id);
+  if (!q.lines.length) throw new HttpError(400, 'Nabídka nemá žádné položky.');
   if (kind === 'invoice' && !q.invoice_no) throw noInvoice();
   await hitLimit(env, `sentown:${session.tenantId}`, 200, 86400000, 'Dnes už je označených odeslání příliš mnoho. Zkuste to zítra.');
+  if (kind === 'quote') await publishVersion(env, session.tenantId, q.id, { q, c });
   const stmts = [env.DB.prepare('INSERT INTO email_log (id, tenant_id, quote_id, to_addr, kind, status, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
     .bind(uid(), session.tenantId, q.id, to, kind, 'own', now())];
   if (kind === 'quote') {
@@ -1415,7 +1467,7 @@ route('POST', '/api/quotes/:id/sent-own', async ({ env, request, session, params
       WHERE id = ?1 AND tenant_id = ?2`).bind(q.id, session.tenantId, now()));
   }
   await env.DB.batch(stmts);
-  return json({ ok: true, status: kind === 'quote' && q.status === 'koncept' ? 'odeslana' : q.status });
+  return json({ ok: true, ...(await sentState(env, session.tenantId, q.id, kind)) });
 });
 
 // ---------- Odkaz na nabídku pro zákazníka ----------
@@ -1431,9 +1483,25 @@ async function ensureShareToken(env, tenantId, id) {
 }
 const shareUrl = (env, token) => `${appUrl(env)}/n/${token}`;
 
-route('POST', '/api/quotes/:id/share', async ({ env, session, params }) => {
+// Odkaz vždy ukazuje poslední zveřejněnou verzi. Úpravy konceptu se k zákazníkovi dostanou, až když je řemeslník
+// výslovně zveřejní (publish) nebo nabídku znovu pošle.
+route('POST', '/api/quotes/:id/share', async ({ env, request, session, params }) => {
+  const b = await request.json().catch(() => ({}));
+  const qc = await quoteWithCompany(env, session.tenantId, params.id);
+  const legacy = qc.q.share_token || qc.q.accepted_at ? await ensureVersion(env, session.tenantId, params.id, qc) : await latestVersion(env, session.tenantId, params.id);
+  const v = !legacy || (b && b.publish === true) ? await publishVersion(env, session.tenantId, params.id, qc) : legacy;
   const token = await ensureShareToken(env, session.tenantId, params.id);
-  return json({ url: shareUrl(env, token) });
+  return json({ url: shareUrl(env, token), version: v.version, total: v.total, versions: await listVersions(env, session.tenantId, params.id), share_changed: v.snapshot !== snapshotOf(qc.q, qc.c) });
+});
+
+route('GET', '/api/quotes/:id/versions/:v/pdf', async ({ env, session, params }) => {
+  const { q, c } = fromVersion(await getVersion(env, session.tenantId, params.id, params.v));
+  return new Response(await docPdf('quote', q, c), { headers: { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="${pdfName(q)}"`, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+});
+
+route('POST', '/api/quotes/:id/versions/:v/restore', async ({ env, session, params }) => {
+  await restoreVersion(env, session.tenantId, params.id, params.v);
+  return json({ ok: true });
 });
 
 // Zrušení odkazu: starý přestane fungovat, příště vznikne nový.
@@ -1458,13 +1526,20 @@ async function handlePublic(request, env, url, ctx) {
   const [, token, sub] = m;
   const row = await env.DB.prepare('SELECT id, tenant_id FROM quotes WHERE share_token = ?1').bind(token).first();
   if (!row) return page(notFoundPage(), 404);
-  const load = async () => {
-    const { q, c } = await quoteWithCompany(env, row.tenant_id, row.id);
-    return { q, c };
+  // Zákazník vidí snímek poslední zveřejněné verze. Z živé nabídky se bere jen stav (přijatá, zamítnutá, vyfakturovaná).
+  const load = async (version) => {
+    const live = await quoteWithCompany(env, row.tenant_id, row.id);
+    const last = await ensureVersion(env, row.tenant_id, row.id, live);
+    const { q, c } = fromVersion(version ? await getVersion(env, row.tenant_id, row.id, version) : last);
+    const { status, accepted_at, accepted_by, invoice_no } = live.q;
+    return { q: { ...q, id: row.id, status, accepted_at, accepted_by, invoice_no }, c };
   };
 
   if (sub === '/pdf' && request.method === 'GET') {
-    const { q, c } = await load();
+    let doc;
+    // Otevřená starší stránka stahuje PDF své verze, ne jiné ceny.
+    try { doc = await load(url.searchParams.get('v')); } catch (e) { if (e instanceof HttpError) return page(notFoundPage(), 404); throw e; }
+    const { q, c } = doc;
     const pdf = await docPdf('quote', q, c);
     return new Response(pdf, { headers: { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="${pdfName(q)}"`, 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
   }
@@ -1487,23 +1562,28 @@ async function handlePublic(request, env, url, ctx) {
     }
     const form = await request.formData().catch(() => null);
     const name = str(form && form.get('name'), 120);
+    const seen = Math.round(num(form && form.get('version')));
     const { q, c } = await load();
     const state = acceptState(q, today());
     if (!state.can) return page(quotePage({ q, c, token, state }));
+    // Zákazník potvrzuje jen to, co měl na obrazovce.
+    if (seen !== q.version) return page(quotePage({ q, c, token, state, updated: true }), 409);
     if (!name) return page(quotePage({ q, c, token, state, error: 'Vyplňte prosím své jméno.' }), 400);
-    const t = now();
-    const res = await env.DB.prepare(
-      `UPDATE quotes SET status = 'prijata', accepted_at = ?3, accepted_by = ?4, accepted_ip = ?5, updated = ?3
-        WHERE id = ?1 AND tenant_id = ?2 AND accepted_at IS NULL AND invoice_no IS NULL AND status IN ('koncept', 'odeslana')`
-    ).bind(row.id, row.tenant_id, t, name, ip).run();
-    if (res.meta.changes && mailReady(env)) {
+    const done = await acceptVersion(env, row.tenant_id, row.id, seen, { name, ip });
+    if (!done) {
+      // Mezitím vznikla nová verze, nebo nabídku přijal někdo dřív.
+      const again = await load();
+      const st = acceptState(again.q, today());
+      return page(quotePage({ ...again, token, state: st, updated: st.can }), 409);
+    }
+    if (mailReady(env)) {
       ctx.waitUntil((async () => {
         const to = await ownerEmails(env, row.tenant_id);
         if (!to.length) return;
         const link = `${appUrl(env)}/app#/nabidka/${q.id}`;
         await sendMail(env, {
           to, fromName: 'Krafto', subject: `Zákazník přijal nabídku ${q.number}${q.title ? `: ${q.title}` : ''}`,
-          html: layout(`<p style="margin:0 0 14px;"><b>${escHtml(name)}</b> právě přijal(a) nabídku <b>${escHtml(q.number)}</b>${q.title ? ` (${escHtml(q.title)})` : ''} na <b>${escHtml(kc(q.total))}</b>.</p>
+          html: layout(`<p style="margin:0 0 14px;"><b>${escHtml(name)}</b> právě přijal(a) nabídku <b>${escHtml(q.number)}</b>${q.version > 1 ? `, verze ${q.version}` : ''}${q.title ? ` (${escHtml(q.title)})` : ''} na <b>${escHtml(kc(q.total))}</b>.</p>
             ${mailButton(link, 'Otevřít nabídku')}<p style="margin:0;color:#5B656B;font-size:13px;">Nabídka je v Krafto označená jako přijatá. Dál můžete vystavit fakturu.</p>`, 'Krafto, cenové nabídky pro řemeslníky.'),
           text: `${name} přijal(a) nabídku ${q.number} na ${kc(q.total)}.\n${link}`,
         });
@@ -1562,7 +1642,8 @@ async function runReminders(env) {
         for (const r of list) {
           if (!r.to_addr || !emailOk(r.to_addr)) continue;
           try { await checkMailAllowed(env, tenantId, plan); } catch { break; }
-          const { q, c } = await quoteWithCompany(env, tenantId, r.id);
+          const { q, c } = fromVersion(await ensureVersion(env, tenantId, r.id, await quoteWithCompany(env, tenantId, r.id)));
+          if (q.valid_until && q.valid_until < day) continue;
           const senderName = (c && c.name) || r.tenant_name;
           const replyTo = (c && emailOk(c.email || '') && c.email) || (await ownerEmails(env, tenantId))[0];
           const link = shareUrl(env, await ensureShareToken(env, tenantId, r.id));
@@ -2403,7 +2484,7 @@ export default {
         if (e instanceof HttpError) {
           // Chyby AI a e-mailů (502) se počítají do stavu služby.
           if (e.status === 502) ctx.waitUntil(logError(env, url.pathname, e.status, e.message).catch(() => {}));
-          return json({ error: e.message }, e.status);
+          return json({ error: e.message, code: e.code }, e.status);
         }
         console.error(e);
         ctx.waitUntil(logError(env, url.pathname, 500, e && e.message).catch(() => {}));

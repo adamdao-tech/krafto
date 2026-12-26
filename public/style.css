@@ -570,6 +570,14 @@ body.pub main { max-width: 860px; }
 .pub-box label { max-width: 360px; }
 .pub-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .pub-foot { text-align: center; }
+.pub-box.warn { border-left-color: var(--danger, #B3261E); }
+.pub-head { display: grid; gap: 6px; margin: 0 0 18px; }
+.pub-head p { margin: 0; }
+.pub-head h1 { font-size: clamp(24px, 5vw, 34px); overflow-wrap: anywhere; }
+.pub-price { font-size: clamp(26px, 6vw, 34px); font-weight: 400; font-variant-numeric: tabular-nums; }
+.pub-price b { font-weight: 850; }
+.pub-head .pub-actions { margin-top: 8px; }
+#potvrzeni { scroll-margin-top: 16px; }
 
 /* Užší obrazovky: u stavu služeb jen tečka, u odhlášení jen ikona, ať se lišta vejde. */
 @media (min-width: 721px) and (max-width: 980px) {
@@ -821,3 +829,26 @@ form[data-form=kit] > p:first-child { margin-top: 0; }
 [data-form='expense'] .err:empty { display: none; }
 [data-form='expense'] .err { margin: 14px 0 0; }
 #expList { margin-bottom: 20px; }
+
+/* Verze nabídky u zákazníka */
+.ver-note p { margin: 0 0 10px; }
+.ver-list { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.ver-list summary { cursor: pointer; font-weight: 600; min-height: var(--tap); display: flex; align-items: center; }
+#depNote { margin: 0; }
+#depNote:empty { display: none; }
+
+/* Návrh AI: otázky a položky mimo ceník */
+.ask { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin: 0 0 16px; display: grid; gap: 10px; }
+.ask h3, .ask p { margin: 0; }
+.ask .pct { display: flex; align-items: center; gap: 8px; }
+.ask .pct input { flex: 1; min-width: 0; }
+.prop-edit { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; padding: 4px 0 6px; }
+.prop-edit label:not(.check) { flex: 1 1 150px; max-width: 220px; }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: color-mix(in srgb, var(--muted) 16%, transparent); }
+.zero-note ul { margin: 6px 0 0; padding-left: 20px; } .zero-note p { margin: 0; }
+.setup-ico { margin-top: 10px; } .setup-ico input { max-width: 160px; }
+.setup-more { border-top: 1px solid var(--line); padding-top: 6px; }
+.setup-more summary { cursor: pointer; font-weight: 600; min-height: var(--tap); display: flex; align-items: center; }
+#icoErr:empty, #depOver:empty { display: none; }
+.setup-more summary::before { content: '▸'; margin-right: 8px; } .setup-more[open] summary::before { content: '▾'; }
+.row.issue { margin-top: 16px; }
