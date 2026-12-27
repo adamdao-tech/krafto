@@ -1,13 +1,13 @@
 // Krafto – API pro nabídky řemeslníků. Statické soubory (public/) obsluhuje ASSETS.
 //
 // IZOLACE ÚČTŮ: každý endpoint (kromě registrace/přihlášení) běží s ověřenou session
-// a každý SQL dotaz nad daty filtruje `tenant_id = ?` z této session. ID z URL nebo těla
+// a každý SQL dotaz nad daty filtruje `tenant_id = ?` z této session. Co smí člen týmu, určuje src/access.js. ID z URL nebo těla
 // požadavku se nikdy nepoužije bez této podmínky. Soubory v R2 mají klíč t/<tenant_id>/…
 // a vydávají se jen přes záznam v tabulce files se stejným tenant_id.
 
 import { HttpError, json, uid, now, today, readJson, str, num, round2, bufToBase64 } from './util.js';
 import {
-  hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession,
+  hashPassword, safeEqual, createSession, destroySession, clearCookie, requireSession, homeTenant,
   checkLoginThrottle, recordFailedLogin, isAdminEmail, hitLimit, clientIp, createAuthToken, consumeAuthToken, verifyByToken, newShareToken,
 } from './auth.js';
 import { cleanQuestions, AI_MODELS, AI_EFFORTS, extractPricelist, applyVat, planNeeds, proposeLines, transcribe, fileBlock } from './ai.js';
@@ -27,6 +27,7 @@ import { listAccounts, accountDetail, grant, outreach, aiToday } from './account
 import { exportZip, deleteAccount, purgeFiles, purgePending, unpaidInvoices } from './account.js';
 import { listPayments, prepaidOf, readDeposit, addPayment, deletePayment, invoiceOverview, invoiceState, accountantZip, platformZip } from './income.js';
 import { tenantScope, platformScope, storageUsed, listExpenses, saveExpense, deleteExpense, expenseFile } from './expenses.js';
+import { ruleFor, authorize, isOwner, can, allowedCompanies, companiesJson, companyOk } from './access.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
 // ---------- Nastavení účtu ----------
@@ -90,7 +91,7 @@ const routes = [];
 function route(method, pattern, handler, { auth = true, allowInactive = false, admin = false } = {}) {
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
-  routes.push({ method, re, keys, handler, auth, allowInactive, admin });
+  routes.push({ method, re, keys, handler, auth, allowInactive, admin, rule: auth && !admin ? ruleFor(method, pattern) : null });
 }
 
 // ---------- Účet: registrace, přihlášení ----------
@@ -186,10 +187,9 @@ route('POST', '/api/auth/login', async ({ env, request, secure }) => {
       throw new HttpError(401, 'Kód nesedí. Zadejte aktuální kód z aplikace, nebo jeden ze záložních kódů.');
     }
   }
-  const m = await env.DB.prepare('SELECT tenant_id FROM memberships WHERE user_id = ?1 ORDER BY created LIMIT 1').bind(user.id).first();
-  if (!m) throw new HttpError(403, 'Účet nemá přiřazenou firmu.');
+  const tenantId = await homeTenant(env, user.id);
   await env.DB.prepare('UPDATE users SET last_login = ?1 WHERE id = ?2').bind(now(), user.id).run();
-  const cookie = await createSession(env, user.id, m.tenant_id, secure);
+  const cookie = await createSession(env, user.id, tenantId, secure);
   return json({ ok: true }, 200, { 'set-cookie': cookie });
 }, { auth: false });
 
@@ -208,12 +208,11 @@ route('POST', '/api/auth/device', async ({ env, request, secure }) => {
   await hitLimit(env, `device:${clientIp(request)}`, 20, 3600000, 'Příliš mnoho pokusů. Zkuste to za hodinu.');
   const userId = await consumeAuthToken(env, str(b.token, 100), 'device');
   if (!userId) throw new HttpError(400, 'Kód už neplatí. Na počítači vytvořte nový a naskenujte ho do 5 minut.');
-  const m = await env.DB.prepare('SELECT tenant_id FROM memberships WHERE user_id = ?1 ORDER BY created LIMIT 1').bind(userId).first();
-  if (!m) throw new HttpError(403, 'Účet nemá přiřazenou firmu.');
+  const tenantId = await homeTenant(env, userId);
   // Telefon mohl být přihlášený do jiného účtu: to přihlášení ukončíme a nahradíme novým.
   await destroySession(env, request);
   await env.DB.prepare('UPDATE users SET last_login = ?1 WHERE id = ?2').bind(now(), userId).run();
-  const cookie = await createSession(env, userId, m.tenant_id, secure);
+  const cookie = await createSession(env, userId, tenantId, secure);
   return json({ ok: true }, 200, { 'set-cookie': cookie });
 }, { auth: false });
 
@@ -370,18 +369,19 @@ route('GET', '/api/me', async ({ env, session }) => {
     getUsage(env, session.tenantId),
     // Správce vidí v menu počet tiketů, které čekají na odpověď.
     session.isAdmin ? env.DB.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = 'nova'").first() : null,
-    // Řemeslník vidí u podpory počet odpovědí, které ještě neotevřel.
-    env.DB.prepare('SELECT COUNT(*) AS n FROM tickets WHERE tenant_id = ?1 AND unread = 1').bind(session.tenantId).first(),
+    // Řemeslník vidí u podpory počet odpovědí, které ještě neotevřel. Kolega jen u svých požadavků.
+    env.DB.prepare('SELECT COUNT(*) AS n FROM tickets WHERE tenant_id = ?1 AND unread = 1 AND (?2 IS NULL OR user_id = ?2)').bind(session.tenantId, isOwner(session) ? null : session.userId).first(),
   ]);
   const p = PLANS[plan];
   const openTickets = tk ? tk.n : undefined;
   const ai = aiLimitFor(plan, aiLimit);
+  const billing = can(session, 'billing');
   return json({
     user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin, verified: session.verified },
-    tenant: { name, settings, status },
+    tenant: { name, settings: visibleSettings(session, settings), status },
     plan: {
       id: plan, name: p.name, quotes: p.quotes == null ? null : p.quotes + quoteExtra, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
-      until: planInfo.until, next: planNext(planInfo), expired: planInfo.expired, expiredPlan: planInfo.expired ? PLANS[planInfo.stored].name : null,
+      until: billing ? planInfo.until : null, next: billing ? planNext(planInfo) : [], expired: planInfo.expired, expiredPlan: planInfo.expired ? PLANS[planInfo.stored].name : null,
       mails: plan === 'free' ? { limit: MAIL_LIMITS.freeTotal, used: await mailsSent(env, session.tenantId) } : null,
       trialUntil: plan === 'free' ? trialUntil : null, trialOver: plan === 'free' ? trialOver(trialUntil) : false,
     },
@@ -390,6 +390,13 @@ route('GET', '/api/me', async ({ env, session }) => {
     unreadTickets: un.n,
   });
 }, { allowInactive: true });
+
+// Bez oprávnění costs se z odpovědi vynechají nákupní ceny a přirážky; prodejní cenu (final_price) počítá server.
+function visibleSettings(session, settings) {
+  if (can(session, 'costs')) return settings;
+  const { markupWork, markupMaterial, markupTransport, markupConcrete, ...rest } = settings;
+  return rest;
+}
 
 // Nastavení zálohy z formuláře. undefined (starší okno aplikace) = nechat, jak je.
 function readDepositSet(type, value) {
@@ -470,8 +477,8 @@ function companyFromBody(b) {
 }
 
 route('GET', '/api/companies', async ({ env, session }) => {
-  const { results } = await env.DB.prepare('SELECT * FROM companies WHERE tenant_id = ?1 ORDER BY is_default DESC, name')
-    .bind(session.tenantId).all();
+  const { results } = await env.DB.prepare('SELECT * FROM companies WHERE tenant_id = ?1 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2))) ORDER BY is_default DESC, name')
+    .bind(session.tenantId, companiesJson(session)).all();
   return json({ companies: results });
 });
 
@@ -564,7 +571,8 @@ route('GET', '/api/items', async ({ env, session, url }) => {
     getSettings(env, session.tenantId),
     env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(updated), 0) AS u, COALESCE(SUM(rowid), 0) AS s FROM price_items WHERE tenant_id = ?1').bind(session.tenantId).first(),
   ]);
-  const v = [session.tenantId.slice(0, 8), ver.n, ver.u, ver.s, ...KINDS.map((k) => kindMarkup(k, settings))].join('.');
+  const costs = can(session, 'costs');
+  const v = [session.tenantId.slice(0, 8), costs ? 1 : 0, ver.n, ver.u, ver.s, ...KINDS.map((k) => kindMarkup(k, settings))].join('.');
   if (url.searchParams.get('v') === v) return json({ same: true });
   const [{ results }, src] = await env.DB.batch([
     env.DB.prepare('SELECT id, category, name, unit, price, kind, markup, source_id FROM price_items WHERE tenant_id = ?1 ORDER BY category, name').bind(session.tenantId),
@@ -575,7 +583,10 @@ route('GET', '/api/items', async ({ env, session, url }) => {
   // Položky bez souboru (ručně přidané a importy z doby před evidencí souborů) jako jeden řádek, ať jdou smazat najednou.
   const loose = results.filter((i) => !i.source_id).length;
   const sources = loose ? [...src.results, { id: '_none', name: 'Bez souboru (ručně přidané a starší importy)', items: loose, created: null }] : src.results;
-  return json({ v, items: results.map((i) => ({ ...i, final_price: finalPrice(i, settings) })), sources });
+  return json({ v, items: results.map((i) => {
+    const { price, markup, ...open } = i;
+    return { ...(costs ? i : open), final_price: finalPrice(i, settings) };
+  }), sources });
 });
 
 // Smazání celého ceníku nahraného z jednoho souboru (hotové nabídky zůstanou beze změny, mají vlastní kopii položek).
@@ -613,6 +624,7 @@ route('POST', '/api/items/bulk', async ({ env, request, session }) => {
   // dodavatele, který se nahradí novou verzí (smaže se jen u tohoto účtu).
   const sourceName = str(b.source, 200);
   const replace = str(b.replace, 60);
+  if (replace && !can(session, 'pricesDelete')) throw new HttpError(403, 'Nahradit celý ceník může jen majitel účtu. Nový ceník můžete přidat vedle stávajícího.', 'forbidden');
   const srcWhere = replace === '_none' ? 'source_id IS NULL' : 'source_id = ?2';
   const removed = replace
     ? (await env.DB.prepare(`SELECT COUNT(*) AS n FROM price_items WHERE tenant_id = ?1 AND ${srcWhere}`).bind(session.tenantId, ...(replace === '_none' ? [] : [replace])).first()).n
@@ -731,8 +743,8 @@ route('GET', '/api/quotes', async ({ env, session }) => {
   const { results } = await env.DB.prepare(
     `SELECT id, number, status, title, customer_name, company_id, total, vat_payer, invoice_no, invoice_due, created, updated,
             CASE WHEN invoice_no IS NULL THEN 0 ELSE (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.tenant_id = ?1 AND p.quote_id = quotes.id) END AS paid
-       FROM quotes WHERE tenant_id = ?1 ORDER BY created DESC LIMIT 500`
-  ).bind(session.tenantId).all();
+       FROM quotes WHERE tenant_id = ?1 AND (?2 IS NULL OR company_id IN (SELECT value FROM json_each(?2))) ORDER BY created DESC LIMIT 500`
+  ).bind(session.tenantId, companiesJson(session)).all();
   const day = pragueDate(now());
   return json({ quotes: results.map(({ invoice_due, paid, ...q }) => ({ ...q, pay: q.invoice_no ? invoiceState(q.total, paid, invoice_due, day) : null })) });
 });
@@ -740,6 +752,10 @@ route('GET', '/api/quotes', async ({ env, session }) => {
 route('POST', '/api/quotes', async ({ env, session }) => {
   const { settings, plan } = await getSettings(env, session.tenantId);
   await checkQuoteAllowed(env, { id: session.tenantId, plan });
+  const company = await env.DB.prepare('SELECT id, vat_payer FROM companies WHERE tenant_id = ?1 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2))) ORDER BY is_default DESC, created LIMIT 1')
+    .bind(session.tenantId, companiesJson(session)).first();
+  // Člen omezený na vybrané firmy by nabídku bez firmy hned přestal vidět.
+  if (!company && allowedCompanies(session)) throw new HttpError(403, 'Nemáte přístup k žádné firmě. Požádejte majitele účtu, ať vám ho nastaví.');
   // Číslo nabídky: atomické zvýšení počítadla v nastavení účtu.
   const counter = await env.DB.prepare(
     `UPDATE tenants SET settings = json_set(settings, '$.nextQuoteNo', COALESCE(json_extract(settings, '$.nextQuoteNo'), 1) + 1)
@@ -747,8 +763,6 @@ route('POST', '/api/quotes', async ({ env, session }) => {
   ).bind(session.tenantId).first();
   const year = new Date().getFullYear();
   const number = `N${year}${String(counter.no).padStart(4, '0')}`;
-  const company = await env.DB.prepare('SELECT id, vat_payer FROM companies WHERE tenant_id = ?1 ORDER BY is_default DESC, created LIMIT 1')
-    .bind(session.tenantId).first();
   const valid = addDays(today(), settings.quoteValidDays);
   const id = uid(), t = now();
   await env.DB.prepare(
@@ -787,8 +801,8 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   let company = null;
   if (b.company_id) {
     company = await env.DB.prepare('SELECT id, vat_payer FROM companies WHERE id = ?1 AND tenant_id = ?2').bind(b.company_id, tenantId).first();
-    if (!company) throw new HttpError(400, 'Vybraná firma neexistuje.');
-  }
+    if (!company || !companyOk(session, company.id)) throw new HttpError(400, 'Vybraná firma neexistuje.');
+  } else if (allowedCompanies(session)) throw new HttpError(400, 'Vyberte dodavatele.');
 
   const rawLines = Array.isArray(b.lines) ? b.lines.slice(0, 500) : [];
   // Odkazy na ceník ověříme proti ceníku tohoto účtu; cizí ID se zahodí.
@@ -870,6 +884,7 @@ route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
   const q = await env.DB.prepare('SELECT invoice_no FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
   if (q.invoice_no) throw new HttpError(409, `K nabídce je vystavená faktura ${q.invoice_no}, proto ji smazat nejde.`);
+  if (!isOwner(session)) throw new HttpError(403, 'Smazat nabídku může jen majitel účtu.', 'forbidden');
   const { results: files } = await env.DB.prepare('SELECT r2_key FROM files WHERE tenant_id = ?1 AND quote_id = ?2')
     .bind(session.tenantId, params.id).all();
   const res = await env.DB.prepare('DELETE FROM quotes WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL').bind(params.id, session.tenantId).run();
@@ -910,7 +925,8 @@ route('GET', '/api/files/:id', async ({ env, session, params }) => {
   if (!f || !env.FILES) throw new HttpError(404, 'Soubor nenalezen.');
   const obj = await env.FILES.get(f.r2_key);
   if (!obj) throw new HttpError(404, 'Soubor nenalezen.');
-  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  // Kolegovi se fotka do prohlížeče neukládá, aby ji po odebrání z týmu už neotevřel.
+  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': isOwner(session) ? 'private, max-age=3600' : 'private, no-store', 'x-content-type-options': 'nosniff' } });
 });
 
 route('DELETE', '/api/files/:id', async ({ env, session, params }) => {
@@ -1313,7 +1329,7 @@ route('POST', '/api/quotes/:id/payments', async ({ env, request, session, params
 
 route('DELETE', '/api/payments/:id', async ({ env, session, params }) => json({ payments: await deletePayment(env, session.tenantId, params.id) }));
 
-route('GET', '/api/invoices', async ({ env, session, url }) => json(await invoiceOverview(env, session.tenantId, url.searchParams.get('company') || '')));
+route('GET', '/api/invoices', async ({ env, session, url }) => json(await invoiceOverview(env, session.tenantId, url.searchParams.get('company') || '', allowedCompanies(session))));
 
 const packResponse = (body, url) => new Response(body, { headers: {
   'content-type': 'application/zip', 'content-disposition': `attachment; filename="podklady-${url.searchParams.get('from')}-${url.searchParams.get('to')}.zip"`,
@@ -1322,13 +1338,13 @@ const packResponse = (body, url) => new Response(body, { headers: {
 
 route('GET', '/api/invoices/export', async ({ env, session, url }) => {
   await hitLimit(env, `accexp:${session.tenantId}`, 20, 3600000, 'Podklady jde stáhnout nejvýš 20× za hodinu.');
-  return packResponse(await accountantZip(env, session.tenantId, url.searchParams), url);
+  return packResponse(await accountantZip(env, session.tenantId, url.searchParams, allowedCompanies(session)), url);
 });
 
 route('GET', '/api/admin/accountant', async ({ env, url }) => packResponse(await platformZip(env, url.searchParams), url), { admin: true });
 
 // Výdaje: stejné cesty pro řemeslníka (/api/expenses) a pro provozovatele Krafta (/api/admin/expenses, jen správce).
-for (const [base, scope, opt] of [['/api/expenses', (s) => tenantScope(s.tenantId), {}], ['/api/admin/expenses', () => platformScope, { admin: true }]]) {
+for (const [base, scope, opt] of [['/api/expenses', (s) => tenantScope(s.tenantId, allowedCompanies(s)), {}], ['/api/admin/expenses', () => platformScope, { admin: true }]]) {
   route('GET', base, async ({ env, session }) => json(await listExpenses(env, scope(session))), opt);
   route('POST', base, async ({ env, session, request }) => json(await saveExpense(env, scope(session), request), 201), opt);
   route('PUT', `${base}/:id`, async ({ env, session, request, params }) => json(await saveExpense(env, scope(session), request, params.id)), opt);
@@ -1504,10 +1520,13 @@ route('POST', '/api/quotes/:id/share', async ({ env, request, session, params })
 
 route('GET', '/api/quotes/:id/versions/:v/pdf', async ({ env, session, params }) => {
   const { q, c } = fromVersion(await getVersion(env, session.tenantId, params.id, params.v));
+  // Starší verze mohla být za jinou firmu, než má nabídka teď.
+  if (!companyOk(session, q.company_id)) throw new HttpError(404, 'Verze nabídky nenalezena.');
   return new Response(await docPdf('quote', q, c), { headers: { 'content-type': 'application/pdf', 'content-disposition': `inline; filename="${pdfName(q)}"`, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 });
 
 route('POST', '/api/quotes/:id/versions/:v/restore', async ({ env, session, params }) => {
+  if (!companyOk(session, fromVersion(await getVersion(env, session.tenantId, params.id, params.v)).q.company_id)) throw new HttpError(404, 'Verze nabídky nenalezena.');
   await restoreVersion(env, session.tenantId, params.id, params.v);
   return json({ ok: true });
 });
@@ -1521,7 +1540,7 @@ route('DELETE', '/api/quotes/:id/share', async ({ env, session, params }) => {
 
 async function ownerEmails(env, tenantId) {
   const { results } = await env.DB.prepare(
-    'SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ?1 ORDER BY m.created LIMIT 5'
+    "SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ?1 AND m.role = 'owner' ORDER BY m.created LIMIT 5"
   ).bind(tenantId).all();
   return results.map((r) => r.email).filter(emailOk);
 }
@@ -2114,7 +2133,7 @@ async function ticketMessages(env, ticketId, tenantId) {
 }
 
 route('GET', '/api/tickets', async ({ env, session }) => {
-  const { results } = await env.DB.prepare('SELECT * FROM tickets WHERE tenant_id = ?1 ORDER BY updated DESC LIMIT 50').bind(session.tenantId).all();
+  const { results } = await env.DB.prepare('SELECT * FROM tickets WHERE tenant_id = ?1 AND (?2 IS NULL OR user_id = ?2) ORDER BY updated DESC LIMIT 50').bind(session.tenantId, isOwner(session) ? null : session.userId).all();
   return json({ tickets: results.map(ticketPublic), statuses: TICKET_STATUS, categories: TICKET_CATEGORY });
 }, { allowInactive: true });
 
@@ -2498,6 +2517,7 @@ async function handleApi(request, env, url, ctx) {
     try { r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); }); } catch { throw new HttpError(404, 'Nenalezeno.'); }
     const session = r.auth ? await requireSession(env, request, { allowInactive: r.allowInactive }) : null;
     if (r.admin && !session.isAdmin) throw new HttpError(404, 'Nenalezeno.');
+    if (r.rule) await authorize(env, session, r.rule, params);
     // AI je drahá: krátkodobý strop na účet navíc k dennímu a měsíčnímu limitu tarifu.
     if (session && /^\/api\/ai\//.test(url.pathname) && !(await rateGate(env, 'RL_AI', `t:${session.tenantId}`))) {
       throw new HttpError(429, 'Moc dotazů na AI najednou. Počkejte prosím minutu.');

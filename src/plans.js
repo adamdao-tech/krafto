@@ -1,6 +1,6 @@
 // Tarify Krafto. Placený tarif platí do tenants.plan_until, pak se účet vrátí do zkušební verze.
 // quotes: max. vytvořených nabídek celkem (null = neomezeně), aiTotal: AI dotazů celkem (zkušební verze),
-// aiMonth: AI dotazů za kalendářní měsíc, companies: max. fakturačních firem.
+// aiMonth: AI dotazů za kalendářní měsíc, companies: max. fakturačních firem, seats: lidí v účtu včetně majitele (bez údaje 1).
 // Zkušební verze platí TRIAL_DAYS dní od registrace (tenants.trial_until), pak nejde založit nabídku ani použít AI.
 import { HttpError, today, now } from './util.js';
 import { sendMail, mailReady, escHtml } from './mail.js';
@@ -10,11 +10,14 @@ export const PLANS = {
   free:   { name: 'Zkušební', quotes: 3, aiTotal: 15, aiMonth: null, companies: 1 },
   start:  { name: 'Start', price: 249, quotes: null, aiTotal: null, aiMonth: 50, companies: 1 },
   profi:  { name: 'Profi', price: 449, quotes: null, aiTotal: null, aiMonth: 150, companies: 3 },
-  tym:    { name: 'Tým', price: 849, quotes: null, aiTotal: null, aiMonth: 250, companies: 10 },
-  tester: { name: 'Tester (zdarma)', quotes: null, aiTotal: null, aiMonth: 300, companies: 10 },
+  tym:    { name: 'Tým', price: 849, quotes: null, aiTotal: null, aiMonth: 250, companies: 10, seats: 5 },
+  tester: { name: 'Tester (zdarma)', quotes: null, aiTotal: null, aiMonth: 300, companies: 10, seats: 5 },
 };
 
 export const planKey = (p) => (PLANS[p] ? p : 'free');
+
+// Kolik lidí smí účet mít. Týmová spolupráce se zapíná proměnnou TEAM_ENABLED (zatím jen dev), bez ní je v účtu jen majitel.
+export const teamSeats = (env, plan) => (env.TEAM_ENABLED === '1' && PLANS[planKey(plan)].seats) || 1;
 
 export const TRIAL_DAYS = 14;
 export function addDays(isoDate, days) {

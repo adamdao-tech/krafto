@@ -27,9 +27,10 @@ python3 tests/soubeh_test.py     # výpadek připojení, víc oken najednou, dvo
 python3 tests/tarif_test.py      # změna tarifu uprostřed období: výpočet, platba, přechod, obrazovka (Node, Playwright)
 python3 tests/qa4_test.py        # ověření e-mailu, datum nabídky, historie odeslání, připomínky ve všech stavech, ceník a kotvy (Node, Playwright, pdftotext)
 python3 tests/qa5_test.py        # rozepsaná úhrada na faktuře, částka k úhradě v panelu, víc firem v přehledech a v editoru (Playwright)
+python3 tests/tym_test.py        # tým: oprávnění role Kolega na každé cestě API, oddělení firem, konec tarifu, odebrání (Node)
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:
 `ANTHROPIC_API_URL=http://127.0.0.1:8799/v1/messages`, `ANTHROPIC_API_KEY=sk-test-SECRET-123`,
-`STORAGE_LIMIT_MB=1`, `MAIL_GLOBAL_DAILY=4`, `REGISTER_PER_HOUR=200`, `ALLOW_ADMIN_SIGNUP=0`.
+`TEAM_ENABLED=1`, `STORAGE_LIMIT_MB=1`, `MAIL_GLOBAL_DAILY=4`, `REGISTER_PER_HOUR=200`, `ALLOW_ADMIN_SIGNUP=0`.
 V `.dev.vars` musí být `ADMIN_EMAILS=boss@x.cz`.
