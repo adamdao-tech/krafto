@@ -110,6 +110,8 @@
       "triggers": { "crons": ["17 1 * * *"] },
       "vars": {
         "ENVIRONMENT": "dev",
+        // Týmová spolupráce (pozvánky a členové). Na ostrém webu se zapne, až bude celá vyzkoušená.
+        "TEAM_ENABLED": "1",
         "CLAUDE_MODEL": "claude-sonnet-5-6",
         "CLAUDE_MODEL_IMPORT": "claude-haiku-5-5",
         "CLAUDE_EFFORT": "medium",

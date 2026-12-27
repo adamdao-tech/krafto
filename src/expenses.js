@@ -15,15 +15,20 @@ const MAX_DOCS = 500; // účtenek v jednom balíčku pro účetní
 
 export const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(`${v}T12:00:00Z`)) && new Date(`${v}T12:00:00Z`).toISOString().slice(0, 10) === v;
 
-// Rozsah: tenantId = účet řemeslníka, null = provozovatel platformy.
-export const tenantScope = (tenantId) => {
+// Rozsah: tenantId = účet řemeslníka, null = provozovatel platformy. companies: firmy, ke kterým má člen týmu přístup (null = všechny).
+export const tenantScope = (tenantId, companies = null) => {
   if (!tenantId) throw new HttpError(401, 'Nejste přihlášeni.'); // pojistka: účet nikdy nesmí spadnout do dat platformy
-  return { kind: 'tenant', table: 'expenses', tenantId, prefix: `t/${tenantId}/v/` };
+  return { kind: 'tenant', table: 'expenses', tenantId, companies, prefix: `t/${tenantId}/v/` };
 };
 export const platformScope = { kind: 'platform', table: 'platform_expenses', tenantId: null, prefix: 'sys/vydaje/' };
 
 // Podmínka na účet je v každém dotazu; u platformy se do ní nic nedosazuje.
-const where = (s) => (s.kind === 'tenant' ? { sql: 'tenant_id = ?1', args: [s.tenantId] } : { sql: "?1 = 'platform'", args: ['platform'] });
+// Člen omezený na vybrané firmy má v ?1 účet i jejich seznam (výdaj bez firmy nevidí), číslování ostatních parametrů se tím nemění.
+const where = (s) => {
+  if (s.kind !== 'tenant') return { sql: "?1 = 'platform'", args: ['platform'] };
+  if (!s.companies) return { sql: 'tenant_id = ?1', args: [s.tenantId] };
+  return { sql: "tenant_id = json_extract(?1, '$.t') AND company_id IN (SELECT value FROM json_each(?1, '$.c'))", args: [JSON.stringify({ t: s.tenantId, c: s.companies })] };
+};
 
 export async function storageUsed(env, tenantId) {
   const r = await env.DB.prepare(
@@ -69,9 +74,10 @@ export async function saveExpense(env, s, request, id = null) {
   let company = null;
   if (s.kind === 'tenant' && f.get('company_id')) {
     const c = await env.DB.prepare('SELECT id FROM companies WHERE id = ?1 AND tenant_id = ?2').bind(str(f.get('company_id'), 60), s.tenantId).first();
-    if (!c) throw new HttpError(400, 'Vybraná firma neexistuje.');
+    if (!c || (s.companies && !s.companies.includes(c.id))) throw new HttpError(400, 'Vybraná firma neexistuje.');
     company = c.id;
   }
+  if (s.companies && !company) throw new HttpError(400, 'Vyberte, za kterou firmu výdaj je.');
   const rowId = old ? old.id : uid();
   let doc = old ? { key: old.file_key, name: old.file_name, mime: old.file_mime, size: old.file_size } : { key: null, name: null, mime: null, size: 0 };
   const file = f.get('file');

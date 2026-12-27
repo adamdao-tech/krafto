@@ -1,5 +1,7 @@
 // Přihlašování: hesla PBKDF2-SHA256, session token v HttpOnly cookie, v DB jen jeho hash.
 import { HttpError, uid, now } from './util.js';
+import { effectivePlan, teamSeats } from './plans.js';
+import { OWNER } from './access.js';
 
 const ITERATIONS = 100000; // maximum, které Workers u PBKDF2 povolí
 const SESSION_DAYS = 30;
@@ -60,28 +62,46 @@ export async function destroySession(env, request) {
   if (token) await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(await sha256(token)).run();
 }
 
-// Vrátí { userId, tenantId, role, email, name } nebo null.
+// Vrátí { userId, tenantId, role, companies, email, name… } nebo null. Členství, firmy i tarif se čtou při každém požadavku,
+// takže odebraný člen, změna firem nebo konec tarifu platí hned, i pro už přihlášená zařízení.
 export async function getSession(env, request) {
   const token = readCookie(request);
   if (!token || token.length > 100) return null;
+  const sessionId = await sha256(token);
   const row = await env.DB.prepare(
-    `SELECT s.user_id, s.tenant_id, s.expires, u.email, u.name, u.email_verified, m.role, t.status
+    `SELECT s.user_id, s.tenant_id, s.expires, u.email, u.name, u.email_verified, m.role, t.status, t.plan, t.plan_until, t.plan_segments,
+            CASE WHEN m.role = '${OWNER}' OR m.all_companies = 1 THEN NULL ELSE
+              (SELECT json_group_array(mc.company_id) FROM member_companies mc WHERE mc.tenant_id = m.tenant_id AND mc.user_id = m.user_id) END AS companies
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        JOIN memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id
        JOIN tenants t ON t.id = s.tenant_id
       WHERE s.id = ?1`
-  ).bind(await sha256(token)).first();
+  ).bind(sessionId).first();
   if (!row) return null;
-  const sessionId = await sha256(token);
   if (row.expires < now()) {
-    await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(await sha256(token)).run();
+    await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(sessionId).run();
     return null;
   }
   return {
-    sessionId, userId: row.user_id, tenantId: row.tenant_id, role: row.role, email: row.email, name: row.name,
-    status: row.status || 'active', isAdmin: isAdminEmail(env, row.email), verified: !!row.email_verified,
+    sessionId, userId: row.user_id, tenantId: row.tenant_id, role: row.role, companies: row.companies === null ? null : JSON.parse(row.companies),
+    email: row.email, name: row.name, status: row.status || 'active', isAdmin: isAdminEmail(env, row.email), verified: !!row.email_verified,
+    teamOff: !memberAllowed(env, row),
   };
+}
+
+// Kolega má přístup, jen dokud má účet tarif pro víc lidí. Majitele se to netýká.
+const memberAllowed = (env, row) => row.role === OWNER || teamSeats(env, effectivePlan(row).plan) > 1;
+const teamOffError = () => new HttpError(403, 'Přístup pro členy týmu je pozastavený, protože účet teď nemá tarif Tým. Domluvte se s majitelem účtu.', 'team_off');
+
+// Účet, do kterého se člověk po zadání hesla nebo načtení QR kódu přihlásí.
+export async function homeTenant(env, userId) {
+  const m = await env.DB.prepare(
+    'SELECT m.tenant_id, m.role, t.plan, t.plan_until, t.plan_segments FROM memberships m JOIN tenants t ON t.id = m.tenant_id WHERE m.user_id = ?1 ORDER BY m.created LIMIT 1'
+  ).bind(userId).first();
+  if (!m) throw new HttpError(403, 'Účet nemá přiřazenou firmu.');
+  if (!memberAllowed(env, m)) throw teamOffError();
+  return m.tenant_id;
 }
 
 // Admin = e-mail uvedený v tajné proměnné ADMIN_EMAILS (čárkami oddělený seznam).
@@ -94,6 +114,7 @@ export function isAdminEmail(env, email) {
 export async function requireSession(env, request, { allowInactive = false } = {}) {
   const s = await getSession(env, request);
   if (!s) throw new HttpError(401, 'Nejste přihlášeni.');
+  if (s.teamOff) throw teamOffError();
   if (!allowInactive && s.status !== 'active' && !s.isAdmin) {
     throw new HttpError(403, s.status === 'pending' ? 'Účet čeká na schválení.' : 'Účet je zablokovaný.');
   }

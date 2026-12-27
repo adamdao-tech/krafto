@@ -8,7 +8,7 @@ const enc = new TextEncoder();
 
 // Tabulky s daty účtu. Nová tabulka s tenant_id patří i sem (hlídá to tests/account_test.py).
 // Pořadí je pořadí mazání: nejdřív to, co na ostatní odkazuje.
-export const TENANT_TABLES = ['quote_versions', 'payments', 'expenses', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'companies', 'email_log', 'subscriptions'];
+export const TENANT_TABLES = ['quote_versions', 'payments', 'expenses', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'member_companies', 'companies', 'email_log', 'subscriptions'];
 
 // ---------- Export ----------
 

@@ -70,24 +70,27 @@ export function readDeposit(d, total, issued) {
   return { amount, method: d.method, paid_on: d.paid_on };
 }
 
-const invoices = (env, tenantId) => env.DB.prepare(
+// allowed: firmy, ke kterým má člen týmu přístup (null = všechny).
+const invoices = (env, tenantId, allowed) => env.DB.prepare(
   `SELECT q.id, q.number, q.title, q.customer_name, q.customer_ico, q.customer_address, q.company_id, q.vat_payer, q.vat_rate, q.subtotal, q.discount, q.vat, q.total,
           q.invoice_no, q.invoice_issued, q.invoice_duzp, q.invoice_due, ${PAID} AS paid, c.name AS company, c.ico AS company_ico
      FROM quotes q LEFT JOIN companies c ON c.id = q.company_id AND c.tenant_id = q.tenant_id
-    WHERE q.tenant_id = ?1 AND q.invoice_no IS NOT NULL ORDER BY q.invoice_issued DESC, q.invoice_no DESC`
-).bind(tenantId).all().then((r) => {
+    WHERE q.tenant_id = ?1 AND q.invoice_no IS NOT NULL AND (?2 IS NULL OR q.company_id IN (SELECT value FROM json_each(?2))) ORDER BY q.invoice_issued DESC, q.invoice_no DESC`
+).bind(tenantId, allowed && JSON.stringify(allowed)).all().then((r) => {
   const day = pragueDate(now());
   return r.results.map((q) => ({ ...q, paid: round2(q.paid), left: Math.max(0, round2(q.total - q.paid)), state: invoiceState(q.total, q.paid, q.invoice_due, day) }));
 });
 
-export async function invoiceOverview(env, tenantId, company = '') {
+export async function invoiceOverview(env, tenantId, company = '', allowed = null) {
   const year = pragueDate(now()).slice(0, 4), month = pragueDate(now()).slice(0, 7);
   const [list, got] = await Promise.all([
-    invoices(env, tenantId).then((all) => (company ? all.filter((x) => x.company_id === company) : all)),
+    invoices(env, tenantId, allowed).then((all) => (company ? all.filter((x) => x.company_id === company) : all)),
     env.DB.prepare(
       `SELECT COALESCE(SUM(CASE WHEN substr(paid_on, 1, 7) = ?2 THEN amount ELSE 0 END), 0) AS month, COALESCE(SUM(amount), 0) AS year
          FROM payments WHERE tenant_id = ?1 AND paid_on >= ?3 AND paid_on <= ?4
-          AND (?5 = '' OR quote_id IN (SELECT id FROM quotes WHERE tenant_id = ?1 AND company_id = ?5))`).bind(tenantId, month, `${year}-01-01`, `${year}-12-31`, company).first(),
+          AND (?5 = '' OR quote_id IN (SELECT id FROM quotes WHERE tenant_id = ?1 AND company_id = ?5))
+          AND (?6 IS NULL OR quote_id IN (SELECT id FROM quotes WHERE tenant_id = ?1 AND company_id IN (SELECT value FROM json_each(?6))))`)
+      .bind(tenantId, month, `${year}-01-01`, `${year}-12-31`, company, allowed && JSON.stringify(allowed)).first(),
   ]);
   const sum = (f) => round2(list.filter(f).reduce((s, x) => s + x.left, 0));
   const unpaid = (x) => x.state !== 'paid';
@@ -135,13 +138,13 @@ async function* accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to)
   }
 }
 
-export async function accountantZip(env, tenantId, params) {
+export async function accountantZip(env, tenantId, params, allowed = null) {
   const from = params.get('from'), to = params.get('to');
   if (!isDay(from) || !isDay(to) || from > to) throw new HttpError(400, 'Vyberte platné období.');
   const company = str(params.get('company'), 60);
   const [all, spent, { results: rawPays }] = await Promise.all([
-    invoices(env, tenantId),
-    expensesIn(env, tenantScope(tenantId), from, to, company),
+    invoices(env, tenantId, allowed),
+    expensesIn(env, tenantScope(tenantId, allowed), from, to, company),
     env.DB.prepare('SELECT quote_id, paid_on, amount, method FROM payments WHERE tenant_id = ?1 AND paid_on >= ?2 AND paid_on <= ?3 ORDER BY paid_on, created').bind(tenantId, from, to).all(),
   ]);
   const inv = company ? all.filter((x) => x.company_id === company) : all;
