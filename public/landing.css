@@ -250,7 +250,7 @@
 .legal p, .legal li { line-height: 1.6; }
 .legal section p { margin: 0 0 12px; max-width: none; }
 .legal ul { margin: 0 0 12px; padding-left: 22px; }
-.legal li { margin-bottom: 6px; }
+.legal li { margin-bottom: 6px; scroll-margin-top: 88px; }
 .legal table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
 .legal th, .legal td { text-align: left; vertical-align: top; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 600px) {

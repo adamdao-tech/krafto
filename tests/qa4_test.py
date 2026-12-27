@@ -215,6 +215,17 @@ with sync_playwright() as p:
     ok('ušetříte 145 Kč' in txt('[data-plan=start]') and '3 e-maily' in txt('.plans'), 'veřejný ceník ukazuje stejnou úsporu a limit e-mailů')
     shot('cenik', '#cenik')
     pg.set_viewport_size({'width': 390, 'height': 844}); ok(pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'ceník se vejde na mobil')
+    print('    kotvy v dokumentech')
+    for w in (1280, 390):
+        pg.set_viewport_size({'width': w, 'height': 844}); hidden = []
+        for path in ('/podminky', '/soukromi'):
+            pg.goto(B + path)
+            for a in pg.evaluate("[...document.querySelectorAll('.legal [id]')].map((x) => x.id)"):
+                pg.goto(B + path + '#' + a); pg.wait_for_timeout(120)
+                r = pg.evaluate("(id) => { const e = document.getElementById(id).getBoundingClientRect(); const h = document.querySelector('header').getBoundingClientRect(); return [e.top, h.bottom, innerHeight]; }", a)
+                if not r[1] - 1 <= r[0] < r[2]:
+                    hidden.append((path, a, [round(x) for x in r]))
+        ok(not hidden, f'cíl každé kotvy je po otevření odkazu vidět pod horní lištou, šířka {w} ({hidden})')
     ok(not errs, f'bez chyb v aplikaci ({errs})')
     b.close()
 
