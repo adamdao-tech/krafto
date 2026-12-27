@@ -66,7 +66,7 @@ ok(len(good) == 1 and sql(f"SELECT COUNT(*) AS n FROM memberships WHERE tenant_i
 petr = good[0]
 ok(look(tok3).json()['code'] == 'used' and accept(tok3)[1].status_code == 400, 'použitá pozvánka podruhé nejde')
 me = petr.get(f'{B}/api/me').json()
-ok(me['user'] == {'email': e('petr'), 'name': 'Petr Novák', 'role': 'kolega', 'isAdmin': False, 'verified': True}, 'člen je rovnou přihlášený a má potvrzený e-mail')
+ok(me['user'] == {'email': e('petr'), 'name': 'Petr Novák', 'role': 'kolega', 'isAdmin': False, 'verified': True, 'limited': True}, 'člen je rovnou přihlášený a má potvrzený e-mail')
 ok(me['can'] == {'company': False, 'settings': False, 'billing': False, 'team': False, 'account': False, 'pricesDelete': False, 'costs': True}, 'aplikace ví, co kolega smí')
 ok([x['name'] for x in petr.get(f'{B}/api/companies').json()['companies']] == ['Firma A'], 'přístup má jen k vybrané firmě')
 ok(all(petr.request(m, f'{B}/api/team{p}', json={}).status_code == 403 for m, p in [('GET', ''), ('POST', '/invites'), ('DELETE', '/invites/x'), ('PUT', '/members/x'), ('DELETE', '/members/x')]), 'kolega tým nespravuje')

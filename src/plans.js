@@ -49,11 +49,11 @@ export const PACK_PLANS = ['profi', 'tym'];
 
 // Veřejné údaje o tarifech pro úvodní stránku (GET /api/plans). Jen placené tarify z PAID, nikdy tester,
 // a nic z databáze.
-export function publicPlans() {
+export function publicPlans(env) {
   return {
     trial: { days: TRIAL_DAYS, quotes: PLANS.free.quotes, ai: PLANS.free.aiTotal, mails: MAIL_LIMITS.freeTotal },
     plans: PAID.map((id) => ({
-      id, name: PLANS[id].name, aiMonth: PLANS[id].aiMonth, companies: PLANS[id].companies,
+      id, name: PLANS[id].name, aiMonth: PLANS[id].aiMonth, companies: PLANS[id].companies, seats: teamSeats(env, id),
       packs: PACK_PLANS.includes(id), prices: { ...PRICES[id] },
     })),
     packs: Object.entries(PACKS).map(([id, k]) => ({ id, calls: k.calls, price: k.price })),

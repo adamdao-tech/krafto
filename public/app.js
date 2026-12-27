@@ -37,6 +37,11 @@ const S = {
   invEdits: {}, // rozepsané údaje faktury podle nabídky, ať nezmizí při přepnutí záložky nebo doplnění firmy
 };
 
+// Co smí přihlášený člověk (majitel všechno, kolega část). Jen kvůli přehlednosti obrazovek, oprávnění hlídá server.
+const may = (k) => !!S.me && (!S.me.can || !!S.me.can[k]);
+const inTeam = () => !!(S.me && S.me.team && S.me.team.members > 1);
+const showTeam = () => may('team') && !!S.me.team && (S.me.team.seats > 1 || S.me.team.members > 1);
+
 class ApiError extends Error { constructor(status, msg, code) { super(msg); this.status = status; this.code = code; } }
 
 async function api(method, path, body) {
@@ -49,6 +54,8 @@ async function api(method, path, body) {
   // Odhlášení uprostřed práce vrátí na přihlášení. Když už přihlašovací obrazovka svítí, znovu ji nevykreslujeme
   // (jinak by se formulář při každém dotazu bez přihlášení překreslil a nešlo by do něj psát).
   if (res.status === 401 && !path.startsWith('/api/auth/')) { forget(); if (!S.authShown) showAuth(); throw new ApiError(401, data.error || 'Přihlaste se.'); }
+  // Majiteli skončil tarif Tým, nebo kolegu pozastavil: na obrazovce nesmí nic zůstat.
+  if (data.code === 'team_off' && !path.startsWith('/api/auth/')) { forget(); if (!S.authShown) showTeamOff(data.error); throw new ApiError(401, data.error); }
   if (!res.ok) throw new ApiError(res.status, data.error || `Chyba ${res.status}`, data.code);
   return data;
 }
@@ -118,6 +125,7 @@ async function route() {
   const [, v0, t0] = (location.hash.slice(1) || '').split('/');
   if (v0 === 'overit' && t0) return verifyEmail(t0);
   if (v0 === 'heslo' && t0) return showReset(t0);
+  if (v0 === 'pozvanka' && t0) return showInvite(t0);
   if (v0 === 'qr' && t0) return deviceLogin(t0, (location.hash.slice(1) || '').split('/')[3]);
   if (!S.me) {
     try { S.me = await fresh(api('GET', '/api/me')); }
@@ -136,6 +144,10 @@ async function route() {
   helpCount();
   const isAdmin = !!S.me.user.isAdmin;
   $('#adminTab').hidden = !isAdmin;
+  $('#teamTab').hidden = !showTeam();
+  $('#tabs [data-tab=firmy]').hidden = !may('company');
+  $('#tabs [data-tab=predplatne]').hidden = !may('billing');
+  document.body.classList.toggle('team', showTeam());
   const lo = $('.bar .logout');
   if (lo) lo.title = `Odhlásit se (${S.me.user.email})`;
   document.body.classList.toggle('admin', isAdmin);
@@ -144,6 +156,7 @@ async function route() {
   if (view !== 'podpora') S.lastPage = location.hash || '#/nabidky';
   if (S.me.tenant.status !== 'active' && !isAdmin && view !== 'podpora') return viewInactive();
   if (view === 'registrace' || view === 'prihlaseni') { hideSetupBar(); return viewSignedIn(view); }
+  if ((view === 'firmy' && !may('company')) || (view === 'predplatne' && !may('billing')) || (view === 'tym' && !may('team'))) { location.replace('#/nabidky'); return; }
   setTab(view);
   // Nabídky a Ceník si průvodce načtou samy spolu s obsahem.
   if (view && view !== 'nabidky' && view !== 'cenik') refreshSetup(view, id); else hideSetupBar();
@@ -157,9 +170,10 @@ async function route() {
     if (view === 'nastaveni') {
       const [me, tr] = await fresh(Promise.all([api('GET', '/api/me'), S.trades ? null : api('GET', '/api/trades').catch(() => null)]));
       S.me = me; if (tr) S.trades = tr.trades;
-      return viewSettings();
+      return may('settings') ? viewSettings() : viewMyAccess();
     }
     if (view === 'predplatne') return await viewBilling();
+    if (view === 'tym') return await viewTeam();
     if (view === 'admin' && isAdmin) return await viewAdmin(id, sub);
     if (view === 'podpora') return await viewSupport(id);
     return await viewQuotes();
@@ -170,7 +184,7 @@ async function route() {
 
 // Po odhlášení nesmí v paměti zůstat data předchozího účtu.
 function forget() {
-  Object.assign(S, { invEdits: {}, backTo: null, quoteCo: '', inv: null, me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null });
+  Object.assign(S, { invEdits: {}, backTo: null, quoteCo: '', inv: null, me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null, team: null });
   $('#tabs').hidden = false;
 }
 
@@ -341,7 +355,7 @@ const planThen = (p) => (p.next || []).map((s) => `potom ${s.name || PLAN_NAME(s
 // Upozornění na zkušební verzi nebo končící předplatné.
 function planNote() {
   const p = S.me && S.me.plan;
-  if (!p) return '';
+  if (!p || !may('billing')) return '';
   if (p.expired) return `<div class="plan-note"><p>Předplatné ${esc(p.expiredPlan || '')} skončilo ${dateCz(p.until)}. <a href="#/predplatne">Prodloužit předplatné</a></p></div>`;
   if (p.id === 'free') {
     if (p.trialOver) return `<div class="plan-note"><p>Zkušební verze ${p.trialUntil ? `skončila ${dateCz(p.trialUntil)}` : 'skončila'}. Hotové nabídky zůstaly, nové vytvoříte s tarifem. <a href="#/predplatne">Vybrat tarif</a></p></div>`;
@@ -384,7 +398,7 @@ function aiLeft() {
 const aiLeftText = () => { const n = aiLeft(); return `Použije 1 dotaz na AI, ${n > 1 && n < 5 ? 'zbývají' : 'zbývá'} ${pocet(n, 'dotaz', 'dotazy', 'dotazů')}.`; };
 
 async function viewQuotes() {
-  const [q, su, c] = await fresh(Promise.all([api('GET', '/api/quotes'), api('GET', '/api/setup').catch(() => null), api('GET', '/api/companies'), refreshMe()]));
+  const [q, su, c] = await fresh(Promise.all([api('GET', '/api/quotes'), may('settings') ? api('GET', '/api/setup').catch(() => null) : null, api('GET', '/api/companies'), refreshMe()]));
   S.quotes = q.quotes; S.companies = c.companies;
   if (!S.companies.some((x) => x.id === S.quoteCo)) S.quoteCo = '';
   if (su) S.setup = su;
@@ -544,7 +558,7 @@ function openExpense(x) {
       <label>Popis (nepovinné)<input name="note" value="${esc(e.note)}" placeholder="${v.admin ? 'např. 5 USD, kurz 21 Kč' : 'např. beton na zakázku'}"></label>
       <label>Číslo dokladu (nepovinné)<input name="doc_no" value="${esc(e.doc_no)}"></label>
       ${v.vat || e.vat != null ? `<label>Z toho DPH v Kč (nepovinné)<input name="vat" inputmode="decimal" value="${n(e.vat)}"></label>` : ''}
-      ${v.companies.length > 1 ? `<label>Firma<select name="company_id"><option value="">Neurčeno</option>${v.companies.map((c) => `<option value="${esc(c.id)}" ${e.company_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : ''}
+      ${v.companies.length > 1 ? `<label>Firma<select name="company_id">${S.me.user.limited ? '' : '<option value="">Neurčeno</option>'}${v.companies.map((c) => `<option value="${esc(c.id)}" ${e.company_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : ''}
       <label class="wide">Účtenka: fotka nebo PDF (nepovinné)<input type="file" name="file" accept="image/*,application/pdf"></label>
     </div>
     ${x && x.has_file ? '<p class="muted small">Účtenka už je uložená. Když vyberete novou, nahradí ji.</p>' : ''}
@@ -610,7 +624,7 @@ function quoteRow(q) {
     <span class="no">${esc(q.number)}</span>
     <span class="who">${esc(q.customer_name || q.title || 'Bez zákazníka')}</span>
     <span class="sum">${kc(q.total)}</span>
-    <span class="meta"><span class="status ${esc(q.status)}">${STATUS[q.status] || q.status}</span>${q.pay ? `<span class="status ${PAY_CLS[q.pay]}">${PAY_TXT[q.pay]}</span>` : ''}${q.invoice_no ? `faktura ${esc(q.invoice_no)}, ` : ''}${supplierTxt(q.company_id)}${q.title && q.customer_name ? esc(q.title) + ', ' : ''}${dateCz(q.created)}</span>
+    <span class="meta"><span class="status ${esc(q.status)}">${STATUS[q.status] || q.status}</span>${q.pay ? `<span class="status ${PAY_CLS[q.pay]}">${PAY_TXT[q.pay]}</span>` : ''}${q.invoice_no ? `faktura ${esc(q.invoice_no)}, ` : ''}${supplierTxt(q.company_id)}${inTeam() && q.created_name ? `autor ${esc(q.created_name)}, ` : ''}${q.title && q.customer_name ? esc(q.title) + ', ' : ''}${dateCz(q.created)}</span>
   </a></li>`;
 }
 
@@ -624,7 +638,7 @@ async function newQuote(btn) {
     busy(btn, false);
     toast(e.message);
     // Vyčerpaná zkušební verze: rovnou nabídneme předplatné.
-    if (e.status === 402) location.hash = '#/predplatne';
+    if (e.status === 402 && may('billing')) location.hash = '#/predplatne';
   }
 }
 
@@ -647,11 +661,11 @@ async function viewQuote(id) {
   const f = (key, label, attrs = '') => `<label>${label}<input data-q="${key}" value="${esc(qq[key])}" ${attrs}></label>`;
   render(`
     <div class="head">
-      <div><p class="muted"><a href="#/nabidky">Nabídky</a></p><h1 class="num">${esc(qq.number)}</h1>${manyCompanies() ? supplierSelect(qq) : ''}</div>
+      <div><p class="muted"><a href="#/nabidky">Nabídky</a></p><h1 class="num">${esc(qq.number)}</h1>${manyCompanies() ? supplierSelect(qq) : ''}<p class="muted small" id="whoNote">${whoNote(qq)}</p></div>
       <div class="row">
         <select data-q="status" aria-label="Stav nabídky">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${qq.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
         ${isMobile() || isStandalone() ? '' : `<button class="quiet" data-act="phoneQr" data-id="${esc(qq.id)}" title="Naskenujte telefonem a nabídka se otevře v mobilu">Otevřít v mobilu</button>`}
-        ${qq.invoice_no ? '' : '<button class="quiet" data-act="delQuote">Smazat</button>'}
+        ${qq.can_delete ? '<button class="quiet" data-act="delQuote">Smazat</button>' : ''}
       </div>
     </div>
 
@@ -739,10 +753,16 @@ async function viewQuote(id) {
   if (S.docView && S.docView !== 'edit') showDocView(S.docView);
 }
 
+// Kdo nabídku založil a kdo ji měnil naposledy. Kdo pracuje sám, nic navíc nevidí.
+function whoNote(q) {
+  if (!inTeam() && (!q.created_name || q.created_name === (S.me.user.name || S.me.user.email))) return '';
+  return [q.created_name && `Autor: ${esc(q.created_name)}.`, q.edited_name && q.edited_at && `Poslední úprava: ${esc(q.edited_name)}, ${verWhen(q.edited_at)}.`].filter(Boolean).join(' ');
+}
+
 // Výběr dodavatele. S víc firmami je hned pod číslem nabídky, s jednou zůstává ve sbalené části.
 const supplierSelect = (q) => `<label class="supplier">Dodavatel<select data-q="company_id" ${q.invoice_no ? 'disabled' : ''}>${S.companies.length
   ? `${S.companies.some((c) => c.id === q.company_id) ? '' : '<option value="">Vyberte firmu</option>'}${S.companies.map((c) => `<option value="${esc(c.id)}" ${q.company_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.vat_payer ? ' (plátce DPH)' : ''}</option>`).join('')}`
-  : '<option value="">Nejdřív přidejte firmu v záložce Firmy</option>'}</select></label>`;
+  : `<option value="">${may('company') ? 'Nejdřív přidejte firmu v záložce Firmy' : 'Firmu nastaví majitel účtu'}</option>`}</select></label>`;
 
 // Sbalená část editoru: vedle názvu je vidět, co je uvnitř vyplněné, takže se kvůli kontrole nemusí otvírat.
 function foldBox(key, title, inner, open) {
@@ -792,9 +812,9 @@ function vatSwitch(group) {
   const opt = (v, l) => `<label><input type="radio" name="vatPayer-${group}" value="${v}" data-vat ${t.vatPayer === !!v ? 'checked' : ''}><span>${l}</span></label>`;
   return `<fieldset class="vat-switch"><legend>DPH na dokladu</legend>
     <div class="vat-opts">${opt(0, 'Nejsem plátce DPH')}${opt(1, `Jsem plátce DPH (${nf.format(t.rate)} %)`)}</div>
-    ${t.vatPayer && !c.dic ? '<p class="muted small">Firma nemá vyplněné DIČ, na dokladu plátce chybět nesmí. <a href="#/firmy/' + esc(c.id) + '" data-act="fixCompany">Doplnit DIČ</a></p>' : ''}
+    ${t.vatPayer && !c.dic ? '<p class="muted small">Firma nemá vyplněné DIČ, na dokladu plátce chybět nesmí. ' + (may('company') ? '<a href="#/firmy/' + esc(c.id) + '" data-act="fixCompany">Doplnit DIČ</a>' : 'Doplní ho majitel účtu.') + '</p>' : ''}
     ${differs ? `<p class="muted small">U firmy ${esc(c.name)} máte uloženo „${c.vat_payer ? 'plátce DPH' : 'neplátce DPH'}“, tahle volba platí jen pro tento doklad.
-      <button type="button" class="linkish" data-act="vatToCompany">Uložit i k firmě</button></p>` : ''}
+      ${may('company') ? '<button type="button" class="linkish" data-act="vatToCompany">Uložit i k firmě</button>' : ''}</p>` : ''}
   </fieldset>`;
 }
 function renderVat() {
@@ -974,6 +994,7 @@ async function saveQuote() {
     if (S.save.timer || S.save.again) delete r.vat_payer;
     if (S.save.timer || S.save.again) delete r.share_changed;
     Object.assign(q, r);
+    const who = $('#whoNote'); if (who) who.innerHTML = whoNote(q);
     const sel = $('[data-q=status]'); if (sel && r.status && sel.value !== r.status) sel.value = r.status;
     if (accepted) toast(`Zákazník nabídku přijal${r.accepted_by ? ` (${r.accepted_by})` : ''}.`);
     S.save.failed = 0;
@@ -982,7 +1003,7 @@ async function saveQuote() {
   } catch (e) {
     setSaved('Neuloženo');
     if (e.code === 'stale' && S.quote === q) {
-      S.save.conflict = true;
+      S.save.conflict = e.message;
       renderConflict();
     } else {
       // Výpadek připojení nebo serveru: úpravy zůstávají na obrazovce a ukládání se samo opakuje.
@@ -1016,7 +1037,7 @@ window.addEventListener('online', () => { if (S.save.failed && S.quote && !S.sav
 
 function renderConflict() {
   const el = $('#conflict'); if (!el) return;
-  el.innerHTML = S.save.conflict ? `<div class="zero-note" role="alert"><p><b>Tuhle nabídku mezitím upravilo jiné okno nebo zařízení.</b> Aby se nic nepřepsalo, ukládání je tady zastavené.</p>
+  el.innerHTML = S.save.conflict ? `<div class="zero-note" role="alert"><p><b>${esc(S.save.conflict)}</b> Aby se nic nepřepsalo, ukládání je tady zastavené.</p>
     <div class="row" style="margin-top:10px"><button type="button" class="primary" data-act="takeTheirs">Načíst novější podobu</button><button type="button" data-act="keepMine">Nechat, co je tady</button></div></div>` : '';
   if (S.save.conflict) el.scrollIntoView({ block: 'center' });
 }
@@ -1546,9 +1567,9 @@ async function showDocView(view) {
   const dep = view === 'quote' ? depositOf(q, quoteTotals().total) : null;
   if (dep && dep.over) notes.push(`<b>Záloha ${kc(dep.amount)} je vyšší než cena nabídky.</b> Upravte ji v Konceptu, jinak nabídku nejde stáhnout ani poslat.`);
   if (zl) notes.push(`<b>${zl === 1 ? '1 položka má' : `${zl} ${zl < 5 ? 'položky mají' : 'položek má'}`} cenu 0 Kč.</b> Před odesláním ji doplňte v Konceptu, jinak bude v nabídce zdarma.`);
-  if (!c) notes.push('<b>Na dokumentu chybí dodavatel.</b> Vyberte firmu v Konceptu, případně ji přidejte v záložce <a href="#/firmy">Firmy</a>.');
+  if (!c) notes.push('<b>Na dokumentu chybí dodavatel.</b> Vyberte firmu v Konceptu' + (may('company') ? ', případně ji přidejte v záložce <a href="#/firmy">Firmy</a>.' : '.'));
   // Bez účtu chybí QR platba: na faktuře vždy, na nabídce jen když se platí záloha.
-  else if (!ibanOf(c) && (inv ? invoiceDue(quoteTotals().total).left > 0 : dep)) notes.push(`Dokument bude bez QR platby, firma nemá vyplněné číslo účtu. <a href="#/firmy/${esc(c.id)}" data-act="fixCompany">Doplnit účet</a>`);
+  else if (!ibanOf(c) && (inv ? invoiceDue(quoteTotals().total).left > 0 : dep)) notes.push(`Dokument bude bez QR platby, firma nemá vyplněné číslo účtu. ${may('company') ? `<a href="#/firmy/${esc(c.id)}" data-act="fixCompany">Doplnit účet</a>` : 'Doplní ho majitel účtu.'}`);
   const warn = !notes.length ? '' : notes.length === 1 ? `<div class="plan-note" id="docNotes"><p>${notes[0]}</p></div>` : `<div class="plan-note" id="docNotes"><ul>${notes.map((n) => `<li>${n}</li>`).join('')}</ul></div>`;
   dv.innerHTML = `${top}${inv && q.invoice_no ? payBoxHtml() : ''}${warnVer}${warn}${view === 'quote' ? shareBox() : ''}<div class="paper">${docHtml(view)}</div>${inv ? eetNote() : ''}`;
   renderTotalBar();
@@ -1671,8 +1692,8 @@ async function viewItems() {
   render(`
     <div class="head">
       <div><h1>Ceník</h1><p class="muted">${Object.keys(KIND).every((x) => !kindMarkup(x, st))
-        ? 'Ceny bez DPH. Do nabídky jdou tak, jak jsou. Když máte v ceníku nákupní ceny od dodavatele, nastavte si přirážku v <a href="#/nastaveni">Nastavení</a>.'
-        : `Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([x, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(x, st))} %`).join(', ')} (změníte v <a href="#/nastaveni">Nastavení</a>).`}</p></div>
+        ? 'Ceny bez DPH. Do nabídky jdou tak, jak jsou. Když máte v ceníku nákupní ceny od dodavatele, ' + (may('settings') ? 'nastavte si přirážku v <a href="#/nastaveni">Nastavení</a>.' : 'přirážku nastaví majitel účtu.')
+        : `Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([x, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(x, st))} %`).join(', ')} (${may('settings') ? 'změníte v <a href="#/nastaveni">Nastavení</a>' : 'nastavuje majitel účtu'}).`}</p></div>
       ${panel === 'nahrane' ? '' : `<a class="btn ${panel === 'sady' ? '' : 'primary'}" href="#/cenik/nahrane">Nahrát ceník</a>`}
     </div>
     <nav class="kind-tabs panel-tabs" aria-label="Části ceníku">
@@ -1700,16 +1721,16 @@ function renderSourcesPanel() {
     ${S.items.length ? '' : `<section class="section"><h2>Nemáte ceník v souboru?</h2>${emptyItemsHelp()}</section>`}
     ${has ? `<section class="section">
       <h2>Nahrané ceníky</h2>
-      <p class="muted">Když dodavatel změní ceny, nahrajte nový ceník a při ukládání vyberte, který starý nahrazuje. Smazáním ceníku zmizí jen jeho položky, hotové nabídky zůstanou beze změny.</p>
+      <p class="muted">${may('pricesDelete') ? 'Když dodavatel změní ceny, nahrajte nový ceník a při ukládání vyberte, který starý nahrazuje. Smazáním ceníku zmizí jen jeho položky, hotové nabídky zůstanou beze změny.' : 'Smazat nebo nahradit celý ceník může majitel účtu. Vy můžete přidat nový a upravovat jednotlivé položky.'}</p>
       <ul class="list plain">${S.sources.map((x) => `<li class="row"><span><b>${esc(x.name)}</b> <span class="muted">${polozek(x.items)}${x.created ? `, nahráno ${dateCz(x.created)}` : ''}</span></span>
-        <button type="button" class="quiet" data-act="delSource" data-id="${esc(x.id)}">Smazat ceník</button></li>`).join('')}</ul>
+        ${may('pricesDelete') ? `<button type="button" class="quiet" data-act="delSource" data-id="${esc(x.id)}">Smazat ceník</button>` : ''}</li>`).join('')}</ul>
     </section>` : ''}`;
   renderImport();
 }
 
 const emptyItemsHelp = () => `
   <p class="muted">Položky můžete <a href="#/cenik/polozky">přidat ručně</a>${settings().tradeKey ? ', nebo začít s typickými položkami pro váš obor a doplnit k nim ceny.</p><p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p>'
-    : '. Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>'}`;
+    : may('settings') ? '. Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>' : '.</p>'}`;
 
 function renderItemsPanel() {
   $('#cenikPanel').innerHTML = `
@@ -1852,7 +1873,7 @@ function renderKitsPanel() {
     </section>
     <section class="section">
       <h2>Doporučené sady pro váš obor</h2>
-      ${!S.kitTrade ? '<p class="muted">Vyberte si obor v <a href="#/nastaveni">Nastavení</a> a ukážeme vám, jak můžou sady vypadat.</p>'
+      ${!S.kitTrade ? `<p class="muted">${may('settings') ? 'Vyberte si obor v <a href="#/nastaveni">Nastavení</a> a ukážeme vám, jak můžou sady vypadat.' : 'Majitel účtu zatím nevybral obor.'}</p>`
         : !S.kitTips.length ? '<p class="muted">Všechny doporučené sady už máte uložené.</p>'
           : `<p class="muted">Návrhy pro obor ${esc(S.kitTrade)}. Klikněte na Použít, vyberte svoje položky, upravte množství a uložte.</p>
           <ul class="list plain">${S.kitTips.map((k) => `<li class="row kit-li"><span><b class="kit-code">${esc(k.code)}</b> ${esc(k.name)} <span class="muted">na ${esc(k.unit)}</span>
@@ -2073,9 +2094,9 @@ function renderImport() {
             <td class="price"><input data-impf="price" value="${esc(nf.format(i.price))}" inputmode="decimal" placeholder="Cena" aria-label="Cena bez DPH"></td>
           </tr>`).join('')}</tbody></table></div>
           <div class="imp-save"><span id="impCount">${impCountText()}</span>
-            ${!multiSrc && (S.sources || []).length ? `<label class="imp-replace">Nahradit dřívější ceník<select id="impReplace"><option value="">Ne, přidat jako nový</option>
+            ${may('pricesDelete') && !multiSrc && (S.sources || []).length ? `<label class="imp-replace">Nahradit dřívější ceník<select id="impReplace"><option value="">Ne, přidat jako nový</option>
               ${S.sources.map((x) => `<option value="${esc(x.id)}" ${x.name === srcNames[0] ? 'selected' : ''}>${esc(x.name)} (${x.items} pol.)</option>`).join('')}</select></label>` : ''}
-            ${multiSrc && sameName.length ? `<label class="check imp-check"><input type="checkbox" id="impReplaceSame" checked> Nahradit dřívější verze se stejným názvem souboru (${sameName.length})</label>` : ''}
+            ${may('pricesDelete') && multiSrc && sameName.length ? `<label class="check imp-check"><input type="checkbox" id="impReplaceSame" checked> Nahradit dřívější verze se stejným názvem souboru (${sameName.length})</label>` : ''}
             ${multiSrc && loose ? `<label class="check imp-check"><input type="checkbox" id="impDelLoose"> Smazat položky bez souboru (${loose.items})</label>` : ''}
             <div class="row"><button class="quiet" data-act="clearImport">Zahodit</button><button class="primary" data-act="saveImport">Uložit vybrané do ceníku</button></div></div>`
           : '<p class="muted">V dokumentu jsem nenašel žádné položky s cenou.</p>'}
@@ -2292,6 +2313,168 @@ async function submitCompany(form) {
   } catch (e) { $('#formErr').textContent = e.message; busy(btn, false); }
 }
 
+// ---------- Tým ----------
+const KOLEGA_CAN = 'Dělá nabídky, faktury, platby a výdaje u firem, které mu vyberete, a upravuje ceník.';
+const KOLEGA_CANNOT = 'Nemění údaje firem ani bankovní účet, nastavení a předplatné, nezve další lidi a nemůže stáhnout ani smazat celý účet.';
+const firmsTxt = (x) => {
+  if (x.all_companies) return 'všechny firmy';
+  const names = S.companies.filter((c) => x.companies.includes(c.id)).map((c) => esc(c.name));
+  return names.length ? names.join(', ') : '<b>zatím žádná firma, nic neuvidí</b>';
+};
+
+async function viewTeam() {
+  const [t, c, me] = await fresh(Promise.all([api('GET', '/api/team'), api('GET', '/api/companies'), api('GET', '/api/me')]));
+  S.team = t; S.companies = c.companies; S.me = me;
+  renderTeam();
+}
+
+function renderTeam() {
+  const t = S.team, on = t.seats.max > 1, free = t.seats.max - t.seats.used, others = t.members.length - 1;
+  const ai = t.ai, top = Math.max(1, ...ai.people.map((p) => p.month));
+  render(`
+    <div class="head"><div><h1>Tým</h1><p class="muted">${on ? `Obsazeno ${t.seats.used} z ${t.seats.max} míst${t.invites.some((i) => !i.expired) ? ' i s čekajícími pozvánkami' : ''}.` : 'Kolegy můžete zvát v tarifu Tým.'}</p></div>
+      ${on && free > 0 ? '<button type="button" class="primary" data-act="teamInvite">Pozvat kolegu</button>' : ''}</div>
+    ${on ? '' : `<div class="plan-note"><p><b>Účet teď nemá tarif Tým.</b> ${others ? 'Kolegové se do něj nedostanou, jejich nabídky a faktury ale zůstaly. Po objednání tarifu se zase přihlásí.' : ''} <a href="#/predplatne">Vybrat tarif Tým</a></p></div>`}
+    ${on && free <= 0 ? `<div class="plan-note"><p><b>Tým je plný.</b> Pro dalšího kolegu nejdřív někoho odeberte nebo odvolejte pozvánku.</p></div>` : ''}
+    <div id="teamForm"></div>
+    <section class="section"><h2>Lidé v účtu</h2>
+      <ul class="list plain people">${t.members.map((m) => `<li>
+        <div><b>${esc(m.name || m.email)}</b> <span class="status ${m.role === 'owner' ? 'prijata' : 'koncept'}">${esc(m.roleName)}</span>${m.me ? ' <span class="muted">to jste vy</span>' : ''}
+          <br><span class="muted small">${m.name ? `${esc(m.email)}, ` : ''}${m.role === 'owner' ? 'má přístup ke všemu' : `přístup: ${firmsTxt(m)}`}${m.me ? '' : `, poslední přihlášení ${verWhen(m.last_login || m.created)}`}</span></div>
+        ${m.role === 'owner' ? '' : `<div class="row">${S.companies.length ? `<button type="button" data-act="teamAccess" data-id="${esc(m.id)}">Změnit firmy</button>` : ''}<button type="button" class="quiet" data-act="teamRemove" data-id="${esc(m.id)}">Odebrat</button></div>`}</li>`).join('')}</ul>
+    </section>
+    ${t.invites.length ? `<section class="section"><h2>Čekající pozvánky</h2>
+      <ul class="list plain people">${t.invites.map((i) => `<li>
+        <div><b>${esc(i.email)}</b> <span class="status ${i.expired ? 'zamitnuta' : 'odeslana'}">${i.expired ? 'Propadlá' : 'Čeká na přijetí'}</span>
+          <br><span class="muted small">přístup: ${firmsTxt(i)}, odkaz ${i.expired ? 'přestal platit' : 'platí do'} ${verWhen(i.expires)}</span></div>
+        <div class="row">${on ? `<button type="button" data-act="inviteResend" data-id="${esc(i.id)}">Poslat znovu</button>` : ''}<button type="button" class="quiet" data-act="inviteRevoke" data-id="${esc(i.id)}">${i.expired ? 'Smazat' : 'Odvolat'}</button></div></li>`).join('')}</ul></section>` : ''}
+    ${ai.people.length ? `<section class="section"><h2>Kdo kolik používá AI</h2>
+      <p class="muted">Tenhle měsíc ${ai.period === 'month' ? `${ai.used} z ${ai.limit} dotazů` : pocet(ai.used, 'dotaz', 'dotazy', 'dotazů')}. Limit je společný pro celý účet.</p>
+      <ul class="list plain ai-people">${ai.people.map((p) => `<li><span>${esc(p.name)}${p.gone ? ' <span class="muted small">už není v týmu</span>' : ''}</span>
+        <b class="num">${p.month}</b><div class="meter" aria-hidden="true"><i style="width:${Math.round(p.month / top * 100)}%"></i></div><span class="muted small">minulý měsíc ${p.last}</span></li>`).join('')}</ul></section>` : ''}
+    <section class="section"><h2>Co kolega smí</h2><p>${KOLEGA_CAN}</p><p>${KOLEGA_CANNOT}</p>
+      <p class="muted small">Ceník a číslování faktur jsou společné pro celý účet. Smazat nabídku může kolega jen svou, dokud ji nikdo nedostal.</p></section>`);
+}
+
+// Výběr firem pro pozvánku i pro změnu přístupu. S jednou firmou není z čeho vybírat.
+function firmsFields(x) {
+  if (S.companies.length < 2) return '';
+  const all = x ? x.all_companies : false, has = new Set(x ? x.companies : []);
+  return `<fieldset class="firms"><legend>Ke kterým firmám bude mít přístup</legend>
+    ${S.companies.map((c) => `<label class="check"><input type="checkbox" name="company" value="${esc(c.id)}" ${all || has.has(c.id) ? 'checked' : ''} ${all ? 'disabled' : ''}> ${esc(c.name)}</label>`).join('')}
+    <label class="check"><input type="checkbox" name="all" data-allfirms ${all ? 'checked' : ''}> Všechny, i ty, které přidám později</label></fieldset>`;
+}
+const readFirms = (f) => {
+  if (!f.elements.all) return S.companies.length ? { companies: S.companies.map((c) => c.id) } : { all_companies: true };
+  return f.elements.all.checked ? { all_companies: true } : { companies: $$('[name=company]:checked', f).map((x) => x.value) };
+};
+
+function openInvite() {
+  $('#teamForm').innerHTML = `<form class="section" data-form="teamInvite" novalidate>
+    <h2>Pozvat kolegu</h2>
+    <p class="muted">Pošleme mu odkaz, na kterém si nastaví jméno a heslo. Odkaz platí 48 hodin.</p>
+    <div class="grid"><label>E-mail kolegy<input name="email" type="email" inputmode="email" autocomplete="off" required></label></div>
+    ${firmsFields(null)}
+    <div class="zero-note"><p><b>Kolega uvidí vaše nákupní ceny a přirážky.</b> Jsou v ceníku, který bude používat, a zatím je nejde skrýt. Zvěte jen lidi, kterým je můžete ukázat.</p>
+      <label class="check"><input type="checkbox" name="costs_ok"> Rozumím, nákupní ceny a přirážky uvidí</label></div>
+    <p class="err" id="teamErr" role="alert"></p>
+    <div class="row"><button class="primary" type="submit">Poslat pozvánku</button><button type="button" class="quiet" data-act="teamClose">Zrušit</button></div>
+  </form>`;
+  $('#teamForm').scrollIntoView({ block: 'nearest' });
+  $('#teamForm [name=email]').focus();
+}
+
+function openAccess(id) {
+  const m = S.team.members.find((x) => x.id === id);
+  if (!m) return;
+  $('#teamForm').innerHTML = `<form class="section" data-form="teamAccess" data-id="${esc(id)}" novalidate>
+    <h2>Přístup: ${esc(m.name || m.email)}</h2>
+    ${firmsFields(m) || `<p>V účtu je jediná firma, ${esc(S.companies[0].name)}. Uložením k ní dostane přístup.</p>`}
+    <p class="muted small">Změna platí hned. Nabídky u firem, které odškrtnete, kolega přestane vidět.</p>
+    <p class="err" id="teamErr" role="alert"></p>
+    <div class="row"><button class="primary" type="submit">Uložit</button><button type="button" class="quiet" data-act="teamClose">Zrušit</button></div>
+  </form>`;
+  $('#teamForm').scrollIntoView({ block: 'center' });
+}
+
+async function submitTeam(f) {
+  const btn = $('button[type=submit]', f), inv = f.dataset.form === 'teamInvite';
+  $('#teamErr').textContent = '';
+  busy(btn, true, inv ? 'Posílám…' : 'Ukládám…');
+  try {
+    if (inv) {
+      const r = await api('POST', '/api/team/invites', { email: f.elements.email.value.trim(), costs_ok: f.elements.costs_ok.checked, ...readFirms(f) });
+      toast(`Pozvánka odešla na ${r.invite.email}.`);
+    } else {
+      await api('PUT', `/api/team/members/${encodeURIComponent(f.dataset.id)}`, readFirms(f));
+      toast('Přístup změněný.');
+    }
+    await viewTeam();
+  } catch (e) { if (!(e instanceof Stale)) { const el = $('#teamErr'); if (el) el.textContent = e.message; busy(btn, false); } }
+}
+
+// Pozvaný člověk otevřel odkaz z e-mailu. Účet vznikne, až když si nastaví jméno a heslo.
+async function showInvite(token) {
+  authShell('<p class="muted">Otevírám pozvánku…</p>');
+  let i;
+  try { i = await fresh(api('POST', '/api/auth/invite', { token })); } catch (e) {
+    if (e instanceof Stale) return;
+    authShell(`<h2>Pozvánku nejde použít</h2><p>${esc(e.message)}</p><a class="btn${e.code === 'used' ? ' primary' : ''}" href="#/prihlaseni">Přihlásit se</a>`);
+    return;
+  }
+  authShell(`<h2>Pozvánka do týmu</h2>
+    <p><b>${esc(i.inviter)}</b> vás zve do účtu <b>${esc(i.account)}</b>. Budete v něm společně dělat cenové nabídky a faktury.</p>
+    <form data-form="inviteAccept" novalidate>
+      <input type="hidden" name="token" value="${esc(token)}">
+      <label>E-mail<input name="email" type="email" value="${esc(i.email)}" autocomplete="username" readonly></label>
+      <label>Vaše jméno<input name="name" autocomplete="name" required></label>
+      <label>Nové heslo<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+      <p class="muted small">Heslo aspoň 10 znaků. Příště se přihlásíte tímto e-mailem a heslem. Kolegové uvidí vaše jméno u nabídek, které uděláte. Jak zacházíme s vašimi údaji, popisuje <a href="/soukromi" target="_blank" rel="noopener">ochrana osobních údajů</a>.</p>
+      <p class="err" id="authErr" role="alert"></p>
+      <button class="primary" type="submit">Přijmout a pokračovat</button>
+    </form>`);
+  $('[name=name]', $('#app')).focus();
+}
+
+async function submitInviteAccept(f) {
+  const btn = $('button[type=submit]', f), { token, name, password } = Object.fromEntries(new FormData(f));
+  busy(btn, true, 'Zakládám přístup…');
+  try {
+    await api('POST', '/api/auth/invite/accept', { token, name, password });
+    forget();
+    // Použitý odkaz nemá zůstat v historii prohlížeče.
+    history.replaceState(null, '', '/app#/nabidky');
+    await router();
+    toast('Vítejte v týmu.');
+  } catch (e) { $('#authErr').textContent = e.message; busy(btn, false); }
+}
+
+function showTeamOff(msg) {
+  authShell(`<h2>Přístup je pozastavený</h2><p>${esc(msg)}</p><p class="muted">Vaše nabídky v účtu zůstaly. Jakmile bude tarif znovu aktivní, dostanete se k nim.</p>
+    <div class="row"><button type="button" class="primary" data-act="reload">Zkusit znovu</button><button type="button" class="quiet" data-act="logout">Odhlásit se</button></div>`);
+}
+
+const loginSection = () => `<section class="section">
+      <h2>Přihlášení</h2>
+      <p>Na tomto zařízení jste přihlášeni jako <b>${esc(S.me.user.email)}</b>${S.me.tenant.name && S.me.tenant.name !== S.me.user.email ? ` (${esc(S.me.tenant.name)})` : ''}. Nabídky, ceník a firmy patří k účtu, ne k zařízení: na jiném zařízení je uvidíte po přihlášení stejným e-mailem.</p>
+      <div class="verify-box" data-in="set">${verifyBox('set')}</div>
+      <div class="row">${isMobile() || isStandalone() ? '' : '<button data-act="phoneQr">Přihlásit telefon QR kódem</button>'}<button class="quiet" data-act="logout">Odhlásit se</button></div>
+    </section>
+    <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>
+    <section class="section" id="install">${installSection()}</section>`;
+
+// Nastavení, jak ho vidí kolega: jen jeho vlastní přihlášení.
+async function viewMyAccess() {
+  S.companies = (await fresh(api('GET', '/api/companies'))).companies;
+  render(`<div class="head"><div><h1>Nastavení</h1></div></div>
+    <section class="section"><h2>Váš přístup</h2>
+      <p>V účtu <b>${esc(S.me.tenant.name)}</b> jste jako kolega.</p>
+      <p>${S.companies.length ? `${S.companies.length === 1 ? 'Vaše firma' : 'Vaše firmy'}: ${S.companies.map((c) => `<b>${esc(c.name)}</b>`).join(', ')}` : 'Zatím nemáte přístup k žádné firmě, řekněte si o něj majiteli.'}</p>
+      <p class="muted">Údaje firem, přirážky a předplatné nastavuje majitel účtu.</p></section>
+    ${loginSection()}`);
+  renderTwofa();
+}
+
 // ---------- Nastavení ----------
 function viewSettings() {
   const st = settings();
@@ -2330,14 +2513,7 @@ function viewSettings() {
       <div class="row"><button class="primary" type="submit">Uložit nastavení</button></div>
     </form>
     ${planSection()}
-    <section class="section">
-      <h2>Přihlášení</h2>
-      <p>Na tomto zařízení jste přihlášeni jako <b>${esc(S.me.user.email)}</b>${S.me.tenant.name && S.me.tenant.name !== S.me.user.email ? ` (${esc(S.me.tenant.name)})` : ''}. Nabídky, ceník a firmy patří k účtu, ne k zařízení: na jiném zařízení je uvidíte po přihlášení stejným e-mailem.</p>
-      <div class="verify-box" data-in="set">${verifyBox('set')}</div>
-      <div class="row">${isMobile() || isStandalone() ? '' : '<button data-act="phoneQr">Přihlásit telefon QR kódem</button>'}<button class="quiet" data-act="logout">Odhlásit se</button></div>
-    </section>
-    <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>
-    <section class="section" id="install">${installSection()}</section>
+    ${loginSection()}
     ${setupHidden() ? '<section class="section"><h2>Průvodce prvními kroky</h2><div class="row"><button type="button" data-act="showSetup">Znovu zobrazit</button></div></section>' : ''}
     <section class="section" id="mydata">
       <h2>Vaše data</h2>
@@ -2398,6 +2574,7 @@ async function openDeleteDialog() {
     <p>Smaže se ceník, nabídky, faktury, výdaje, firmy i fotky a odkazy na nabídky přestanou zákazníkům fungovat. Nejde to vrátit.</p>
     <p>Faktury, které jste vystavili, musíte podle zákona uchovat. <a href="/api/account/export" download>Nejdřív si stáhněte svoje data</a>.</p>
     ${p.until && !p.expired ? `<p class="err">Máte zaplacený tarif ${esc(p.name)} do ${dateCz(p.until)}${planThen(p) ? `, ${planThen(p)}` : ''}. Smazáním o něj přijdete.</p>` : ''}
+    ${inTeam() ? '<p class="err">O přístup přijdou i všichni kolegové v týmu.</p>' : ''}
     <p class="muted small">Ze záloh data zmizí nejpozději do 30 dnů. Uchováme jen faktury za předplatné.</p>
     <label>Vaše heslo<input name="password" type="password" autocomplete="current-password" required></label>
     ${tf.enabled ? '<label>Kód z ověřovací aplikace<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>' : ''}
@@ -2962,6 +3139,7 @@ function renderBilling() {
   render(`
     <div class="head"><div><h1>Předplatné</h1><p class="muted">AI dotazy tento měsíc: ${p.aiPeriod === 'month' ? `${p.usage.aiMonth} z ${p.aiLimit}` : `${p.usage.aiTotal} z ${p.aiLimit} (zkušební)`}${cur.aiExtra ? `, k tomu ${cur.aiExtra} dokoupených` : ''}</p></div></div>
     ${status}
+    ${inTeam() && cur.id === 'tym' && !cur.expired ? '<p class="muted small">Až tarif Tým skončí, kolegové se do účtu nedostanou. Jejich nabídky a faktury zůstanou vám.</p>' : ''}
     ${pend ? payBox(pend) : ''}
     <section class="section">
       <h2>${cur.id === 'free' || cur.id === 'tester' ? 'Vyberte tarif' : 'Prodloužit nebo změnit tarif'}</h2>
@@ -2975,7 +3153,7 @@ function renderBilling() {
             <h3>${esc(pl.name)}</h3>
             <div><span class="price">${kc(Math.round(total / b.period))}</span> <span class="muted">měsíčně</span></div>
             <span class="muted small">${b.period === 1 ? 'platba každý měsíc' : `${kc(total)} za ${monthsCz(b.period)}, ušetříte ${kc(pl.prices[1] * b.period - total)}`}</span>
-            <ul><li>Neomezeně nabídek</li><li>Odesílání z Krafta, až 40 e-mailů denně</li><li>${pl.aiMonth} AI dotazů měsíčně</li><li>${pl.companies === 1 ? '1 firma' : `${pl.companies} ${pl.companies < 5 ? 'firmy' : 'firem'}`} na nabídkách</li>${pl.packs ? `<li>AI dotazy jdou dokoupit: ${b.packs.map((k) => `${k.calls} za ${kc(k.price)}`).join(', ')}</li>` : ''}</ul>
+            <ul><li>Neomezeně nabídek</li><li>Odesílání z Krafta, až 40 e-mailů denně</li><li>${pl.aiMonth} AI dotazů měsíčně</li><li>${pl.companies === 1 ? '1 firma' : `${pl.companies} ${pl.companies < 5 ? 'firmy' : 'firem'}`} na nabídkách</li>${pl.seats > 1 ? `<li>${pl.seats} lidí v týmu včetně vás, každý s vlastním přihlášením</li>` : ''}${pl.packs ? `<li>AI dotazy jdou dokoupit: ${b.packs.map((k) => `${k.calls} za ${kc(k.price)}`).join(', ')}</li>` : ''}</ul>
             <button type="button" data-act="orderPlan" data-plan="${pl.id}">${cur.id === pl.id && !cur.expired ? 'Prodloužit' : 'Objednat'} za ${kc(total)}</button>
           </div>`;
         }).join('')}
@@ -3917,6 +4095,23 @@ const actions = {
     const li = el.closest('li');
     try { await api('POST', `/api/admin/tenants/${el.dataset.id}/contacted`, {}); li.remove(); toast('Hotovo, na 14 dní schováno.'); } catch (e) { toast(e.message); }
   },
+  teamInvite: () => openInvite(),
+  teamAccess: (el) => openAccess(el.dataset.id),
+  teamClose: () => { $('#teamForm').innerHTML = ''; },
+  teamRemove: async (el) => {
+    const m = S.team.members.find((x) => x.id === el.dataset.id);
+    if (!m || !confirm(`Odebrat z týmu: ${m.name || m.email}? Hned se odhlásí ze všech zařízení a znovu se nepřihlásí. Nabídky a faktury v účtu zůstanou.`)) return;
+    try { await api('DELETE', `/api/team/members/${encodeURIComponent(m.id)}`); toast('Člen je odebraný a odhlášený.'); await viewTeam(); } catch (e) { if (!(e instanceof Stale)) toast(e.message); }
+  },
+  inviteResend: async (el) => {
+    busy(el, true, 'Posílám…');
+    try { const r = await api('POST', `/api/team/invites/${encodeURIComponent(el.dataset.id)}/resend`); toast(`Nový odkaz odešel na ${r.invite.email}. Ten dřívější už neplatí.`); await viewTeam(); } catch (e) { if (!(e instanceof Stale)) { toast(e.message); busy(el, false); } }
+  },
+  inviteRevoke: async (el) => {
+    const i = S.team.invites.find((x) => x.id === el.dataset.id);
+    if (!i || (!i.expired && !confirm(`Odvolat pozvánku pro ${i.email}? Odkaz v e-mailu přestane platit.`))) return;
+    try { await api('DELETE', `/api/team/invites/${encodeURIComponent(i.id)}`); toast(i.expired ? 'Pozvánka smazaná.' : 'Pozvánka je odvolaná.'); await viewTeam(); } catch (e) { if (!(e instanceof Stale)) toast(e.message); }
+  },
   deleteAccount: () => openDeleteDialog(),
   closeDel: () => $('#delDlg').close(),
   logout: async () => { await api('POST', '/api/auth/logout'); forget(); location.hash = ''; showAuth('login'); },
@@ -3937,6 +4132,8 @@ document.addEventListener('submit', (e) => {
   e.preventDefault();
   if (kind === 'login' || kind === 'register') return submitAuth(f, kind);
   if (kind === 'deleteAccount') return submitDelete(f);
+  if (kind === 'teamInvite' || kind === 'teamAccess') return submitTeam(f);
+  if (kind === 'inviteAccept') return submitInviteAccept(f);
   if (kind === 'accountant') return downloadAccountant(f);
   if (kind === 'expense') return submitExpense(f);
   if (kind === 'payment') {
@@ -4039,6 +4236,7 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.id === 'accQ') { clearTimeout(S.accTimer); S.accTimer = setTimeout(() => refreshAccounts({ q: el.value.trim() }), 250); return; }
+  if (el.dataset.allfirms !== undefined) { $$('[name=company]', el.form).forEach((c) => { c.disabled = el.checked; if (el.checked) c.checked = true; }); return; }
   if (el.dataset.co === 'quoteCo') { S.quoteCo = el.value; return renderQuoteList(); }
   if (el.dataset.co === 'inv') { viewInvoices(el.value).catch((err) => { if (!(err instanceof Stale)) toast(err.message); }); return; }
   if (el.dataset.q && S.quote) {

@@ -33,6 +33,7 @@ function fillPlans(data) {
   data.plans.forEach((p) => {
     set(`[data-plan-ai="${p.id}"]`, plural(p.aiMonth, 'dotaz', 'dotazy', 'dotazů'));
     set(`[data-plan-companies="${p.id}"]`, String(p.companies));
+    if (p.seats > 1) document.querySelectorAll(`[data-plan-seats="${p.id}"]`).forEach((el) => { el.textContent = `Až ${plural(p.seats, 'člověk', 'lidé', 'lidí')} v týmu, každý s vlastním přihlášením`; el.hidden = false; });
   });
   if (packs) set('[data-packs]', packs);
   const t = data.trial;

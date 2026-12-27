@@ -30,6 +30,7 @@ python3 tests/qa5_test.py        # rozepsaná úhrada na faktuře, částka k ú
 python3 tests/tym_test.py        # tým: oprávnění role Kolega na každé cestě API, oddělení firem, konec tarifu, odebrání (Node)
 python3 tests/tym_pozvanky_test.py # tým: pozvánky (48 hodin, jednou, odvolání, plný tým), změna firem, odebrání člena
 python3 tests/tym_prace_test.py  # tým: autor a editor nabídky, dva lidé najednou, mazání, spotřeba AI podle členů
+python3 tests/tym_ui_test.py     # tým v prohlížeči: pozvání, přijetí, pohled majitele a kolegy, konec tarifu (Playwright)
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:

@@ -150,9 +150,9 @@ h3 { font-size: 16px; font-weight: 700; }
   }
   .tabs a { flex: 1 1 0; min-width: 0; justify-content: center; height: var(--tap); padding: 0 2px; font-size: 13px; letter-spacing: -0.01em; }
   body.authed .app-foot { padding-bottom: 96px; }
-  /* Správce má v liště o záložku víc, proto kratší popisek. */
-  body.admin .tabs .long { display: none; }
-  body.admin .tabs .short { display: inline; }
+  /* Správce a majitel týmu mají v liště o záložku víc, proto kratší popisek. */
+  body.admin .tabs .long, body.team .tabs .long { display: none; }
+  body.admin .tabs .short, body.team .tabs .short { display: inline; }
 }
 
 /* ---------- Rozvržení ---------- */
@@ -893,3 +893,17 @@ dialog.dlg .pick:has(input:checked) { border-color: var(--ink); box-shadow: inse
 .verify-box .zero-note .row { margin-top: 10px; }
 .sent-more > summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; font-size: 14px; min-height: 36px; display: flex; align-items: center; }
 .sent-log b { color: var(--ink); } .sent-log .err { color: var(--danger, #b3261e); }
+
+/* ---------- Tým ---------- */
+.list.plain.people li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.people li > div:first-child { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.list.plain.people .row { margin-top: 0; }
+.ai-people li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: baseline; }
+.ai-people .meter { grid-column: 1 / -1; margin: 2px 0 0; }
+.ai-people .meter i { background: var(--ink); }
+.firms { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 6px 14px 10px; margin: 14px 0; }
+.firms legend { padding: 0 6px; font-weight: 600; }
+.people .status { margin-left: 4px; }
+#teamErr:not(:empty) { margin: 12px 0; }
+.head .supplier { align-items: flex-start; }
+.firms label:last-child { border-top: 1px solid var(--line); margin-top: 4px; }

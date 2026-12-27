@@ -122,7 +122,7 @@ async function checkTurnstile(env, token, ip) {
 route('GET', '/api/config', async ({ env }) => json({ turnstileSiteKey: env.TURNSTILE_SECRET ? str(env.TURNSTILE_SITEKEY, 100) : '' }), { auth: false });
 
 // Veřejný ceník tarifů pro úvodní stránku (zdroj: src/plans.js). Bez přihlášení, nic z databáze.
-route('GET', '/api/plans', async () => json(publicPlans(), 200, { 'cache-control': 'public, max-age=300' }), { auth: false });
+route('GET', '/api/plans', async ({ env }) => json(publicPlans(env), 200, { 'cache-control': 'public, max-age=300' }), { auth: false });
 
 // Verze obchodních podmínek (public/podminky.html). Při podstatné změně textu změň i datum tady.
 const TERMS_VERSION = '2026-12-27';
@@ -379,7 +379,7 @@ route('GET', '/api/me', async ({ env, session }) => {
   const ai = aiLimitFor(plan, aiLimit);
   const billing = can(session, 'billing');
   return json({
-    user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin, verified: session.verified },
+    user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin, verified: session.verified, limited: !!allowedCompanies(session) },
     tenant: { name, settings: visibleSettings(session, settings), status },
     plan: {
       id: plan, name: p.name, quotes: p.quotes == null ? null : p.quotes + quoteExtra, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
@@ -901,9 +901,9 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
     if (editor && now3.editor === editor) throw new HttpError(503, 'Nabídka se ještě ukládá. Zkoušíme to znovu.');
     throw staleQuote(now3, session);
   }
-  const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by, rev, updated FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+  const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by, rev, updated, edited_name, edited_at FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
   const now2 = await latestVersion(env, tenantId, params.id) ? await quoteWithCompany(env, tenantId, params.id) : null;
-  return json({ share_changed: now2 ? await shareChanged(env, tenantId, now2.q, now2.c) : false, subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by, rev: after.rev, updated: after.updated });
+  return json({ share_changed: now2 ? await shareChanged(env, tenantId, now2.q, now2.c) : false, subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by, rev: after.rev, updated: after.updated, edited_name: after.edited_name, edited_at: after.edited_at });
 });
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
@@ -1854,7 +1854,7 @@ route('GET', '/api/billing', async ({ env, session }) => {
   const change = rest.length ? Object.fromEntries(PAID.map((p) => [p, Object.fromEntries(MONTHS.map((m) => [m, changeOptions(rest, { plan: p, months: m, amount: PRICES[p][m] })]))])) : null;
   return json({
     change,
-    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, packs: PACK_PLANS.includes(k), prices: PRICES[k] })),
+    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, seats: teamSeats(env, k), packs: PACK_PLANS.includes(k), prices: PRICES[k] })),
     current: { id: plan, name: PLANS[plan].name, until: planInfo.until, next: planNext(planInfo), expired: planInfo.expired, stored: planInfo.stored, aiExtra },
     packs: Object.entries(PACKS).map(([id, x]) => ({ id, name: x.name, calls: x.calls, price: x.price })),
     canBuyPacks: PACK_PLANS.includes(plan),
