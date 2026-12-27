@@ -122,7 +122,7 @@ async function checkTurnstile(env, token, ip) {
 route('GET', '/api/config', async ({ env }) => json({ turnstileSiteKey: env.TURNSTILE_SECRET ? str(env.TURNSTILE_SITEKEY, 100) : '' }), { auth: false });
 
 // Veřejný ceník tarifů pro úvodní stránku (zdroj: src/plans.js). Bez přihlášení, nic z databáze.
-route('GET', '/api/plans', async () => json(publicPlans(), 200, { 'cache-control': 'public, max-age=300' }), { auth: false });
+route('GET', '/api/plans', async ({ env }) => json(publicPlans(env), 200, { 'cache-control': 'public, max-age=300' }), { auth: false });
 
 // Verze obchodních podmínek (public/podminky.html). Při podstatné změně textu změň i datum tady.
 const TERMS_VERSION = '2026-12-27';
@@ -379,7 +379,7 @@ route('GET', '/api/me', async ({ env, session }) => {
   const ai = aiLimitFor(plan, aiLimit);
   const billing = can(session, 'billing');
   return json({
-    user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin, verified: session.verified },
+    user: { email: session.email, name: session.name, role: session.role, isAdmin: session.isAdmin, verified: session.verified, limited: !!allowedCompanies(session) },
     tenant: { name, settings: visibleSettings(session, settings), status },
     plan: {
       id: plan, name: p.name, quotes: p.quotes == null ? null : p.quotes + quoteExtra, companies: p.companies, aiLimit: ai.limit, aiPeriod: ai.period, usage, aiExtra,
@@ -1854,7 +1854,7 @@ route('GET', '/api/billing', async ({ env, session }) => {
   const change = rest.length ? Object.fromEntries(PAID.map((p) => [p, Object.fromEntries(MONTHS.map((m) => [m, changeOptions(rest, { plan: p, months: m, amount: PRICES[p][m] })]))])) : null;
   return json({
     change,
-    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, packs: PACK_PLANS.includes(k), prices: PRICES[k] })),
+    plans: PAID.map((k) => ({ id: k, name: PLANS[k].name, aiMonth: PLANS[k].aiMonth, companies: PLANS[k].companies, seats: teamSeats(env, k), packs: PACK_PLANS.includes(k), prices: PRICES[k] })),
     current: { id: plan, name: PLANS[plan].name, until: planInfo.until, next: planNext(planInfo), expired: planInfo.expired, stored: planInfo.stored, aiExtra },
     packs: Object.entries(PACKS).map(([id, x]) => ({ id, name: x.name, calls: x.calls, price: x.price })),
     canBuyPacks: PACK_PLANS.includes(plan),

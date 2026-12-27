@@ -165,8 +165,9 @@ body = {'title': 'Petrova', 'lines': [{'name': 'X', 'qty': 1, 'unit_price': 10}]
 ok(petr.put(f'{B}/api/quotes/{q}', json={**body, 'company_id': FB}).status_code == 400, 'nabídku nejde přesunout pod cizí firmu')
 ok(petr.put(f'{B}/api/quotes/{q}', json={**body, 'company_id': None}).status_code == 400, 'ani nechat bez dodavatele')
 ok(petr.put(f'{B}/api/quotes/{q}', json={**body, 'company_id': FA}).status_code == 200, 'pod svou firmou ji uloží')
-ok(petr.post(f'{B}/api/expenses', files={'spent_on': (None, today()), 'amount': (None, '5'), 'note': (None, 'x'), 'company_id': (None, FB)}).status_code == 400
-   and petr.post(f'{B}/api/expenses', files={'spent_on': (None, today()), 'amount': (None, '5'), 'note': (None, 'x')}).status_code == 400, 'výdaj za cizí firmu ani bez firmy kolega nezapíše')
+ok(petr.post(f'{B}/api/expenses', files={'spent_on': (None, today()), 'amount': (None, '5'), 'note': (None, 'x'), 'company_id': (None, FB)}).status_code == 400, 'výdaj za cizí firmu kolega nezapíše')
+n = petr.post(f'{B}/api/expenses', files={'spent_on': (None, today()), 'amount': (None, '5'), 'note': (None, 'x')}).json()['id']
+ok(sql(f"SELECT company_id FROM expenses WHERE id = '{n}'")[0]['company_id'] == FA, 'výdaj bez výběru se zapíše na jeho jedinou firmu')
 ok(petr.put(f"{B}/api/expenses/{RA['expense']}", files={'spent_on': (None, today()), 'amount': (None, '101'), 'note': (None, 'A'), 'company_id': (None, FB)}).status_code == 400, 'výdaj nejde přesunout pod cizí firmu')
 ok(petr.put(f"{B}/api/expenses/{RA['expense']}", files={'spent_on': (None, today()), 'amount': (None, '101'), 'note': (None, 'A'), 'company_id': (None, FA)}).status_code == 200
    and petr.get(f"{B}/api/expenses/{RA['expense']}/file").status_code == 200, 'výdaj své firmy upraví a účtenku otevře')

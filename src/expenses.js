@@ -77,6 +77,7 @@ export async function saveExpense(env, s, request, id = null) {
     if (!c || (s.companies && !s.companies.includes(c.id))) throw new HttpError(400, 'Vybraná firma neexistuje.');
     company = c.id;
   }
+  if (s.companies && !company && s.companies.length === 1) [company] = s.companies; // s jedinou firmou formulář výběr neukazuje
   if (s.companies && !company) throw new HttpError(400, 'Vyberte, za kterou firmu výdaj je.');
   const rowId = old ? old.id : uid();
   let doc = old ? { key: old.file_key, name: old.file_name, mime: old.file_mime, size: old.file_size } : { key: null, name: null, mime: null, size: 0 };
