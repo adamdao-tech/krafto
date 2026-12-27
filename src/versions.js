@@ -92,7 +92,7 @@ export async function acceptVersion(env, tenantId, quoteId, version, { name, ip 
 }
 
 // Vrátí koncept do podoby dané verze (třeba když ho řemeslník po přijetí rozpracoval).
-export async function restoreVersion(env, tenantId, quoteId, version) {
+export async function restoreVersion(env, tenantId, quoteId, version, user) {
   const v = await getVersion(env, tenantId, quoteId, version);
   const s = JSON.parse(v.snapshot);
   const comp = s.q.company_id ? await env.DB.prepare('SELECT id FROM companies WHERE id = ?1 AND tenant_id = ?2').bind(s.q.company_id, tenantId).first() : null;
@@ -100,8 +100,9 @@ export async function restoreVersion(env, tenantId, quoteId, version) {
   const cols = [...QUOTE.filter((k) => k !== 'number'), 'deposit_type', 'deposit_value'];
   const open = 'EXISTS (SELECT 1 FROM quotes WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL)';
   const res = await env.DB.batch([
-    env.DB.prepare(`UPDATE quotes SET ${cols.map((k, i) => `${k} = ?${i + 4}`).join(', ')}, updated = ?3, rev = rev + 1, editor = NULL WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL`)
-      .bind(quoteId, tenantId, now(), ...cols.map((k) => s.q[k])),
+    env.DB.prepare(`UPDATE quotes SET ${cols.map((k, i) => `${k} = ?${i + 4}`).join(', ')}, updated = ?3, rev = rev + 1, editor = NULL,
+        edited_at = ?3, edited_by = ?${cols.length + 4}, edited_name = ?${cols.length + 5} WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL`)
+      .bind(quoteId, tenantId, now(), ...cols.map((k) => s.q[k]), user.id, user.name),
     env.DB.prepare(`DELETE FROM quote_lines WHERE quote_id = ?1 AND tenant_id = ?2 AND ${open}`).bind(quoteId, tenantId),
     ...s.lines.map((l, i) => env.DB.prepare(
       `INSERT INTO quote_lines (id, tenant_id, quote_id, position, item_id, kind, name, unit, qty, unit_price) SELECT ?3, ?2, ?1, ?4, NULL, ?5, ?6, ?7, ?8, ?9 WHERE ${open}`

@@ -396,6 +396,9 @@ route('GET', '/api/me', async ({ env, session }) => {
   });
 }, { allowInactive: true });
 
+// Kdo právě pracuje: jméno k nabídce a do rozpisu spotřeby AI.
+const author = (session) => ({ id: session.userId, name: session.name || session.email });
+
 // Bez oprávnění costs se z odpovědi vynechají nákupní ceny a přirážky; prodejní cenu (final_price) počítá server.
 function visibleSettings(session, settings) {
   if (can(session, 'costs')) return settings;
@@ -746,7 +749,7 @@ function withTerms(q, settings) {
 
 route('GET', '/api/quotes', async ({ env, session }) => {
   const { results } = await env.DB.prepare(
-    `SELECT id, number, status, title, customer_name, company_id, total, vat_payer, invoice_no, invoice_due, created, updated,
+    `SELECT id, number, status, title, customer_name, company_id, total, vat_payer, invoice_no, invoice_due, created, updated, created_name,
             CASE WHEN invoice_no IS NULL THEN 0 ELSE (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.tenant_id = ?1 AND p.quote_id = quotes.id) END AS paid
        FROM quotes WHERE tenant_id = ?1 AND (?2 IS NULL OR company_id IN (SELECT value FROM json_each(?2))) ORDER BY created DESC LIMIT 500`
   ).bind(session.tenantId, companiesJson(session)).all();
@@ -771,17 +774,21 @@ route('POST', '/api/quotes', async ({ env, session }) => {
   const valid = addDays(today(), settings.quoteValidDays);
   const id = uid(), t = now();
   await env.DB.prepare(
-    `INSERT INTO quotes (id, tenant_id, number, company_id, status, valid_until, note, payment_terms, extra_work, vat_payer, vat_rate, created, updated, deposit_type, deposit_value)
-     VALUES (?1, ?2, ?3, ?4, 'koncept', ?5, ?6, ?10, ?11, ?7, ?8, ?9, ?9, ?12, ?13)`
+    `INSERT INTO quotes (id, tenant_id, number, company_id, status, valid_until, note, payment_terms, extra_work, vat_payer, vat_rate, created, updated, deposit_type, deposit_value, created_by, created_name)
+     VALUES (?1, ?2, ?3, ?4, 'koncept', ?5, ?6, ?10, ?11, ?7, ?8, ?9, ?9, ?12, ?13, ?14, ?15)`
   ).bind(id, session.tenantId, number, company ? company.id : null, valid, settings.quoteNote, company ? company.vat_payer : 0, settings.vatRate, t,
-    settings.quotePayment, settings.quoteExtra, settings.depositType, settings.depositValue).run();
+    settings.quotePayment, settings.quoteExtra, settings.depositType, settings.depositValue, session.userId, author(session).name).run();
   return json({ id, number }, 201);
 });
 
+// Majitel smaže cokoli bez faktury. Kolega jen svůj koncept, který ještě nikdo nedostal, aby při odchodu nesmazal práci týmu.
+const canDelete = (session, q, versions) => !q.invoice_no && (isOwner(session)
+  || (q.created_by === session.userId && q.status === 'koncept' && !q.sent_at && !q.share_token && !q.accepted_at && !versions));
+
 route('GET', '/api/quotes/:id', async ({ env, session, params }) => {
   const [{ q, c }, payments, versions] = await Promise.all([quoteWithCompany(env, session.tenantId, params.id), listPayments(env, session.tenantId, params.id), listVersions(env, session.tenantId, params.id)]);
-  const { accepted_ip, editor, ...quote } = q;
-  return json({ quote: { ...quote, payments, versions, share_changed: versions.length ? await shareChanged(env, session.tenantId, q, c) : false } });
+  const { accepted_ip, editor, created_by, edited_by, ...quote } = q;
+  return json({ quote: { ...quote, can_delete: canDelete(session, q, versions.length), payments, versions, share_changed: versions.length ? await shareChanged(env, session.tenantId, q, c) : false } });
 });
 
 // Liší se koncept od toho, co má zákazník?
@@ -790,16 +797,19 @@ async function shareChanged(env, tenantId, q, c) {
   return !!v && v.snapshot !== snapshotOf(q, c);
 }
 
+const staleQuote = (q, session) => new HttpError(409, q.edited_by && q.edited_by !== session.userId
+  ? `Nabídku mezitím upravil někdo další z týmu: ${q.edited_name}.` : 'Tuhle nabídku mezitím upravilo jiné okno nebo zařízení.', 'stale');
+
 route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   const b = await readJson(request);
   const tenantId = session.tenantId;
-  const q = await env.DB.prepare('SELECT id, vat_rate, vat_payer, invoice_no, total, company_id, customer_name, share_token, accepted_at, deposit_type, deposit_value, rev, editor FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+  const q = await env.DB.prepare('SELECT id, vat_rate, vat_payer, invoice_no, total, company_id, customer_name, share_token, accepted_at, deposit_type, deposit_value, rev, editor, edited_by, edited_name FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
   // Okno, které vychází ze starší podoby, nesmí přepsat úpravy z jiného okna. Opakované uložení ze stejného okna
   // (odpověď se ztratila kvůli výpadku) projde. Starší okno aplikace rev neposílá, chová se jako dřív.
   const editor = str(b.editor, 40) || null;
   if (b.rev !== undefined && Number(b.rev) !== q.rev && (!editor || editor !== q.editor)) {
-    throw new HttpError(409, 'Nabídku mezitím upravilo jiné okno nebo zařízení.', 'stale');
+    throw staleQuote(q, session);
   }
 
   // Firma musí patřit stejnému účtu.
@@ -860,25 +870,37 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
   for (const [k, max] of Object.entries(QUOTE_TEXT)) text[k] = str(b[k], max);
   const status = STATUSES.includes(b.status) ? b.status : 'koncept';
 
+  // Celé uložení platí, jen když nabídku od přečtení nikdo nezměnil ani nevyfakturoval. Podmínka je v každém zápisu, takže
+  // když dva lidé uloží ve stejnou chvíli, nesmíchají se položky jednoho se součtem druhého. Úprava hlavičky jde poslední a zvedne rev.
+  const same = 'EXISTS (SELECT 1 FROM quotes WHERE id = ?1 AND tenant_id = ?2 AND rev = ?3 AND invoice_no IS ?4)';
   const stmts = [
+    env.DB.prepare(`DELETE FROM quote_lines WHERE quote_id = ?1 AND tenant_id = ?2 AND ${same}`).bind(params.id, tenantId, q.rev, q.invoice_no),
+    ...lines.map((l) => env.DB.prepare(
+      `INSERT INTO quote_lines (quote_id, tenant_id, id, position, item_id, kind, name, unit, qty, unit_price, free) SELECT ?1, ?2, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 WHERE ${same}`
+    ).bind(params.id, tenantId, q.rev, q.invoice_no, l.id, l.position, l.item_id, l.kind, l.name, l.unit, l.qty, l.unit_price, l.free)),
     env.DB.prepare(
       // Nabídku přijatou zákazníkem online nevrátí do stavu Koncept/Odeslaná automatické ukládání ze staršího okna.
       `UPDATE quotes SET company_id = ?3, status = CASE WHEN accepted_at IS NOT NULL AND status = 'prijata' AND ?4 IN ('koncept', 'odeslana') THEN status ELSE ?4 END, title = ?5, customer_name = ?6, customer_address = ?7, customer_email = ?8,
               customer_phone = ?9, customer_ico = ?10, valid_until = ?11, note = ?12, vat_payer = ?13,
               subtotal = ?14, vat = ?15, total = ?16, updated = ?17, payment_terms = ?18, extra_work = ?19,
               invoice_issued = COALESCE(?20, invoice_issued), invoice_duzp = COALESCE(?21, invoice_duzp), invoice_due = COALESCE(?22, invoice_due),
-              discount_pct = ?23, discount = ?24, discount_kinds = ?25, deposit_type = ?26, deposit_value = ?27, rev = rev + 1, editor = ?28
-        WHERE id = ?1 AND tenant_id = ?2`
+              discount_pct = ?23, discount = ?24, discount_kinds = ?25, deposit_type = ?26, deposit_value = ?27, rev = rev + 1, editor = ?28,
+              edited_at = ?17, edited_by = ?29, edited_name = ?30
+        WHERE id = ?1 AND tenant_id = ?2 AND rev = ?31 AND invoice_no IS ?32`
     ).bind(params.id, tenantId, company ? company.id : null, status, text.title, text.customer_name, text.customer_address,
       text.customer_email, text.customer_phone, text.customer_ico, text.valid_until, text.note, vatPayer,
       subtotal, vat, total, now(), text.payment_terms, text.extra_work,
-      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due), discountPct, discount, discountKinds, dep.type, dep.value, editor),
-    env.DB.prepare('DELETE FROM quote_lines WHERE tenant_id = ?1 AND quote_id = ?2').bind(tenantId, params.id),
-    ...lines.map((l) => env.DB.prepare(
-      'INSERT INTO quote_lines (id, tenant_id, quote_id, position, item_id, kind, name, unit, qty, unit_price, free) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)'
-    ).bind(l.id, tenantId, params.id, l.position, l.item_id, l.kind, l.name, l.unit, l.qty, l.unit_price, l.free)),
+      isoDate(b.invoice_issued), isoDate(b.invoice_duzp), isoDate(b.invoice_due), discountPct, discount, discountKinds, dep.type, dep.value, editor,
+      session.userId, author(session).name, q.rev, q.invoice_no),
   ];
-  await env.DB.batch(stmts);
+  const saved = (await env.DB.batch(stmts)).at(-1);
+  if (!saved.meta.changes) {
+    const now3 = await env.DB.prepare('SELECT editor, edited_by, edited_name FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+    if (!now3) throw new HttpError(404, 'Nabídka nenalezena.');
+    // Předběhlo ho dřívější uložení ze stejného okna, kterému jen nedorazila odpověď: aplikace to sama zkusí znovu.
+    if (editor && now3.editor === editor) throw new HttpError(503, 'Nabídka se ještě ukládá. Zkoušíme to znovu.');
+    throw staleQuote(now3, session);
+  }
   const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by, rev, updated FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
   const now2 = await latestVersion(env, tenantId, params.id) ? await quoteWithCompany(env, tenantId, params.id) : null;
   return json({ share_changed: now2 ? await shareChanged(env, tenantId, now2.q, now2.c) : false, subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by, rev: after.rev, updated: after.updated });
@@ -886,10 +908,10 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
   // Vystavený doklad musí zůstat v evidenci (číselná řada, účetní). Podmínka je i v samotném smazání.
-  const q = await env.DB.prepare('SELECT invoice_no FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
+  const q = await env.DB.prepare('SELECT invoice_no, status, sent_at, share_token, accepted_at, created_by FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, session.tenantId).first();
   if (!q) throw new HttpError(404, 'Nabídka nenalezena.');
   if (q.invoice_no) throw new HttpError(409, `K nabídce je vystavená faktura ${q.invoice_no}, proto ji smazat nejde.`);
-  if (!isOwner(session)) throw new HttpError(403, 'Smazat nabídku může jen majitel účtu.', 'forbidden');
+  if (!canDelete(session, q, (await listVersions(env, session.tenantId, params.id)).length)) throw new HttpError(403, 'Tuhle nabídku může smazat jen majitel účtu. Vy můžete mazat svoje koncepty, které ještě nikdo nedostal.', 'forbidden');
   const { results: files } = await env.DB.prepare('SELECT r2_key FROM files WHERE tenant_id = ?1 AND quote_id = ?2')
     .bind(session.tenantId, params.id).all();
   const res = await env.DB.prepare('DELETE FROM quotes WHERE id = ?1 AND tenant_id = ?2 AND invoice_no IS NULL').bind(params.id, session.tenantId).run();
@@ -970,7 +992,7 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
   const wantStream = form.get('stream') === '1';
   const settings = await getSettings(env, session.tenantId);
   const vatRate = settings.settings.vatRate;
-  const tenant = { id: session.tenantId, plan: settings.plan, aiLimit: settings.aiLimit };
+  const tenant = { id: session.tenantId, plan: settings.plan, aiLimit: settings.aiLimit, user: author(session) };
   // Části ke čtení: { label, blocks, text, size } – size = stran nebo znaků (pro počet dotazů).
   let parts = [];
   let pdfInfo = null;
@@ -1038,12 +1060,12 @@ route('POST', '/api/ai/import-pricelist', async ({ env, request, session, ctx })
     await Promise.all(Array.from({ length: Math.min(conc, parts.length) }, worker));
     const failed = results.filter((r) => !r.ok);
     if (failed.length === results.length) {
-      await refundAi(env, session.tenantId, queries);
+      await refundAi(env, session.tenantId, queries, session.userId);
       throw failed[0].error;
     }
     // Dotazy za části, které se nepovedly, vrátíme (poměrně podle počtu částí).
     const refund = Math.floor((failed.length / results.length) * queries);
-    if (refund) await refundAi(env, session.tenantId, refund);
+    if (refund) await refundAi(env, session.tenantId, refund, session.userId);
     const out = { items: [], warnings: applyVat(results.filter((r) => r.ok), vatRate) };
     results.forEach((r, i) => {
       if (r.ok) { out.items.push(...r.items); out.warnings.push(...r.warnings); }
@@ -1112,7 +1134,7 @@ route('POST', '/api/ai/intake', async ({ env, request, session }) => {
   const dev = env.ENVIRONMENT === 'dev';
   const pick = dev && b.ai && typeof b.ai === 'object' ? b.ai : {};
   const calls = [];
-  const out = await withAi(env, { id: session.tenantId, plan, aiLimit },
+  const out = await withAi(env, { id: session.tenantId, plan, aiLimit, user: author(session) },
     async () => {
       const onUsage = dev ? (u) => calls.push(u) : undefined;
       if (all.length > maxCat) {
@@ -1173,7 +1195,7 @@ route('POST', '/api/ai/transcribe', async ({ env, request, session }) => {
   if (audio.size > 10 * 1024 * 1024) throw new HttpError(400, 'Nahrávka je moc dlouhá.');
   const t = await getSettings(env, session.tenantId);
   const buf = await audio.arrayBuffer();
-  const text = await withAi(env, { id: session.tenantId, plan: t.plan, aiLimit: t.aiLimit }, () => transcribe(env, bufToBase64(buf)));
+  const text = await withAi(env, { id: session.tenantId, plan: t.plan, aiLimit: t.aiLimit, user: author(session) }, () => transcribe(env, bufToBase64(buf)));
   return json({ text });
 });
 
@@ -1594,7 +1616,7 @@ route('GET', '/api/quotes/:id/versions/:v/pdf', async ({ env, session, params })
 
 route('POST', '/api/quotes/:id/versions/:v/restore', async ({ env, session, params }) => {
   if (!companyOk(session, fromVersion(await getVersion(env, session.tenantId, params.id, params.v)).q.company_id)) throw new HttpError(404, 'Verze nabídky nenalezena.');
-  await restoreVersion(env, session.tenantId, params.id, params.v);
+  await restoreVersion(env, session.tenantId, params.id, params.v, author(session));
   return json({ ok: true });
 });
 
@@ -1605,10 +1627,13 @@ route('DELETE', '/api/quotes/:id/share', async ({ env, session, params }) => {
   return json({ ok: true });
 });
 
-async function ownerEmails(env, tenantId) {
+// Majitel a u jedné nabídky i její autor, dokud je v týmu a má k její firmě přístup.
+async function ownerEmails(env, tenantId, quoteId = null) {
+  const t = quoteId && await env.DB.prepare('SELECT plan, plan_until, plan_segments FROM tenants WHERE id = ?1').bind(tenantId).first();
+  if (t && teamSeats(env, effectivePlan(t).plan) < 2) quoteId = null; // bez tarifu Tým nemá kolega do účtu přístup
   const { results } = await env.DB.prepare(
-    "SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ?1 AND m.role = 'owner' ORDER BY m.created LIMIT 5"
-  ).bind(tenantId).all();
+    "SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ?1 AND (m.role = 'owner' OR EXISTS (SELECT 1 FROM quotes q WHERE q.id = ?2 AND q.tenant_id = ?1 AND q.created_by = m.user_id AND (m.all_companies = 1 OR q.company_id IN (SELECT mc.company_id FROM member_companies mc WHERE mc.tenant_id = ?1 AND mc.user_id = m.user_id)))) ORDER BY m.role = 'owner' DESC, m.created LIMIT 5"
+  ).bind(tenantId, quoteId).all();
   return results.map((r) => r.email).filter(emailOk);
 }
 
@@ -1672,7 +1697,7 @@ async function handlePublic(request, env, url, ctx) {
     }
     if (mailReady(env)) {
       ctx.waitUntil((async () => {
-        const to = await ownerEmails(env, row.tenant_id);
+        const to = await ownerEmails(env, row.tenant_id, row.id);
         if (!to.length) return;
         const link = `${appUrl(env)}/app#/nabidka/${q.id}`;
         await sendMail(env, {
