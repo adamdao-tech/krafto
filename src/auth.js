@@ -145,8 +145,9 @@ export async function createAuthToken(env, userId, kind, ttlMs) {
   const token = randomToken();
   const t = now();
   await env.DB.batch([
-    // Starší nepoužité odkazy stejného druhu přestanou platit, platí jen ten poslední.
-    env.DB.prepare('UPDATE auth_tokens SET used = ?3 WHERE user_id = ?1 AND kind = ?2 AND used IS NULL').bind(userId, kind, t),
+    // Starší nepoužité odkazy stejného druhu přestanou platit, platí jen ten poslední. Ověření e-mailu je výjimka:
+    // všechny odkazy vedou do stejné schránky a lidé často otevřou ten dřívější.
+    env.DB.prepare("UPDATE auth_tokens SET used = ?3 WHERE user_id = ?1 AND kind = ?2 AND used IS NULL AND kind <> 'verify'").bind(userId, kind, t),
     env.DB.prepare('INSERT INTO auth_tokens (id, user_id, kind, expires, created) VALUES (?1, ?2, ?3, ?4, ?5)')
       .bind(await sha256(token), userId, kind, t + ttlMs, t),
     env.DB.prepare('DELETE FROM auth_tokens WHERE expires < ?1').bind(t - 7 * 86400000),
@@ -162,6 +163,23 @@ export async function consumeAuthToken(env, token, kind) {
   const res = await env.DB.prepare('UPDATE auth_tokens SET used = ?3 WHERE id = ?1 AND kind = ?2 AND used IS NULL AND expires > ?3 RETURNING user_id')
     .bind(id, kind, now()).first();
   return res ? res.user_id : null;
+}
+
+// Ověření e-mailu z odkazu: 'ok' | 'already' (už je potvrzený) | 'expired' | null (neznámý odkaz).
+// Použitý odkaz u nepotvrzeného účtu je dřívější odkaz, který starší verze aplikace zneplatnila novým zasláním.
+export async function verifyByToken(env, token) {
+  const t = String(token || '');
+  if (t.length < 20 || t.length > 100) return null;
+  const row = await env.DB.prepare("SELECT a.user_id, a.expires, u.email_verified FROM auth_tokens a JOIN users u ON u.id = a.user_id WHERE a.id = ?1 AND a.kind = 'verify'")
+    .bind(await sha256(t)).first();
+  if (!row) return null;
+  if (row.email_verified) return 'already';
+  if (row.expires <= now()) return 'expired';
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET email_verified = 1 WHERE id = ?1').bind(row.user_id),
+    env.DB.prepare("UPDATE auth_tokens SET used = ?2 WHERE user_id = ?1 AND kind = 'verify' AND used IS NULL").bind(row.user_id, now()),
+  ]);
+  return 'ok';
 }
 
 // Náhodný token pro veřejný odkaz na nabídku.

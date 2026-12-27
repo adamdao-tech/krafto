@@ -171,7 +171,7 @@ ok(all(x in ids for x in ('start', 'profi', 'tym')), f'ceník obsahuje start, pr
 ok('tester' not in r.text, 'ceník neobsahuje tarif tester')
 ok(set(pl) == {'trial', 'plans', 'packs'} and all(set(p) <= {'id', 'name', 'ai', 'aiMonth', 'companies', 'packs', 'prices'} for p in pl.get('plans', [])),
    'ceník vrací jen veřejné údaje o tarifech')
-ok(pl.get('trial') == {'days': 14, 'quotes': 3, 'ai': 15}, f"zkušební verze v ceníku: {pl.get('trial')}")
+ok(pl.get('trial') == {'days': 14, 'quotes': 3, 'ai': 15, 'mails': 3}, f"zkušební verze v ceníku: {pl.get('trial')}")
 ok('max-age=300' in r.headers.get('cache-control', '') and 'public' in r.headers.get('cache-control', ''), f"ceník jde cachovat ({r.headers.get('cache-control')})")
 
 print('--- Výchozí přirážka nového účtu je 0 %')

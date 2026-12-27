@@ -1,7 +1,7 @@
 """Faktury a platby řemeslníka: záloha a doplatek, stavy, izolace účtů a balíček pro účetní."""
 import csv, datetime, io, subprocess, sys, time, zipfile
 from concurrent.futures import ThreadPoolExecutor
-from helpers import B, FAILS, client, ok, sql
+from helpers import B, FAILS, client, ok, sql, today as den
 
 run = int(time.time())
 PW = 'Tajne-heslo-123'
@@ -9,7 +9,7 @@ A, X = client(f'10.41.{run % 250}.1'), client(f'10.41.{run % 250}.2')
 for n, c in (('fa', A), ('fx', X)):
     ok(c.post(B + '/api/auth/register', json={'terms': True, 'email': f'{n}{run}@x.cz', 'password': PW}).status_code == 201, f'registrace {n}')
 sql("UPDATE tenants SET plan = 'tester'")
-today = datetime.date.today()
+today = datetime.date.fromisoformat(den())
 day = lambda n: (today + datetime.timedelta(days=n)).isoformat()
 firm = lambda c, name, **k: c.post(B + '/api/companies', json={'name': name, 'ico': '27082440', 'bank_account': '2102075758/2010', **k}).json()['id']
 F1, F2 = firm(A, 'Ploty A', vat_payer=1), firm(A, 'Druhá firma')

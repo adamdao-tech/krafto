@@ -1,7 +1,7 @@
 """Počítadla, přeplatek, položky mimo ceník, otázky AI a první spuštění. Potřebuje Playwright a maketu Claude API."""
 import os, sys, time
 from playwright.sync_api import sync_playwright
-from helpers import B, FAILS, client, ok, sql
+from helpers import B, FAILS, client, ok, sql, today
 
 SHOTS = os.environ.get('SHOTS')
 run = int(time.time())
@@ -95,7 +95,7 @@ with sync_playwright() as p:
     pg.click('[data-view=invoice]'); pg.fill('#depAmount', '30 000')
     ok('o 648,50 Kč víc' in txt('#depOver') and 'Přeplatek: 648,50 Kč' in txt('.paper') and 'QR platba' not in txt('.paper'), 'přeplatek je vidět a QR kód na nulu nevznikne')
     shot('preplatek')
-    ok(A.post(B + f'/api/quotes/{qid}/invoice', json={'deposit': {'amount': 30000, 'method': 'prevod', 'paid_on': q.get('x') or time.strftime('%Y-%m-%d')}}).status_code == 400, 'server fakturu s přeplatkem nevystaví')
+    ok(A.post(B + f'/api/quotes/{qid}/invoice', json={'deposit': {'amount': 30000, 'method': 'prevod', 'paid_on': q.get('x') or today()}}).status_code == 400, 'server fakturu s přeplatkem nevystaví')
     pg.fill('#depAmount', '20 000'); ok(pg.inner_text('#depOver') == '', 'po opravě upozornění zmizí')
 
     print('--- 6. Víc oken a skrytí průvodce')

@@ -1,6 +1,6 @@
 // Export všech dat účtu (ZIP) a smazání účtu. tenantId sem předává jen volající ze session (řemeslník)
 // nebo z adminové cesty, nikdy z těla požadavku.
-import { HttpError, now } from './util.js';
+import { HttpError, now, dayCz } from './util.js';
 import { zipStream } from './zip.js';
 import { csv } from './csv.js';
 
@@ -13,7 +13,7 @@ export const TENANT_TABLES = ['quote_versions', 'payments', 'expenses', 'quote_l
 // ---------- Export ----------
 
 const safe = (s, max = 60) => String(s || '').replace(/[^\p{L}\p{N}._ -]+/gu, '-').replace(/^[.\s]+/, '').slice(0, max) || 'soubor';
-const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : '');
+const day = (ms) => (ms ? dayCz(ms) : '');
 
 async function* exportFiles(env, tenantId) {
   const rows = {};

@@ -25,6 +25,7 @@ python3 tests/zaloha_verze_test.py # záloha, verze nabídky u zákazníka a ref
 python3 tests/tester_ux_test.py  # první spuštění, otázky AI, položky mimo ceník, počítadla, přeplatek (Playwright)
 python3 tests/soubeh_test.py     # výpadek připojení, víc oken najednou, dvojklik, konec a změna tarifu (Playwright)
 python3 tests/tarif_test.py      # změna tarifu uprostřed období: výpočet, platba, přechod, obrazovka (Node, Playwright)
+python3 tests/qa4_test.py        # ověření e-mailu, datum nabídky, historie odeslání, připomínky ve všech stavech, ceník a kotvy (Node, Playwright, pdftotext)
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:

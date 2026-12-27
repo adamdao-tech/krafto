@@ -29,6 +29,12 @@ export async function getVersion(env, tenantId, quoteId, version) {
   return v;
 }
 
+// Datum na dokladu: den, kdy zákazník tuhle podobu dostal. Koncept, který se od poslední verze liší, má datum poslední změny.
+export async function docState(env, tenantId, q, c) {
+  const v = await latestVersion(env, tenantId, q.id);
+  return v && v.snapshot === snapshotOf(q, c) ? { version: v.version, q: { ...q, updated: v.created } } : { version: null, q };
+}
+
 export async function listVersions(env, tenantId, quoteId) {
   const { results } = await env.DB.prepare('SELECT version, total, created, accepted_at, accepted_by FROM quote_versions WHERE tenant_id = ?1 AND quote_id = ?2 ORDER BY version DESC')
     .bind(tenantId, quoteId).all();

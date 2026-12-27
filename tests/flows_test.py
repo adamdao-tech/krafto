@@ -86,7 +86,8 @@ ok(A.post(B + '/api/auth/verify', json={'token': 'neplatny-token-0000000000000'}
 tok = link.rsplit('/', 1)[1]
 ok(client('10.2.0.9').post(B + '/api/auth/verify', json={'token': tok}).status_code == 200, 'ověření odkazem funguje i bez přihlášení')
 ok(A.get(B + '/api/me').json()['user']['verified'] is True, 'e-mail je ověřený')
-ok(client('10.2.0.9').post(B + '/api/auth/verify', json={'token': tok}).status_code == 400, 'odkaz na ověření jde použít jen jednou')
+r = client('10.2.0.9').post(B + '/api/auth/verify', json={'token': tok})
+ok(r.json() == {'ok': True, 'already': True} and 'set-cookie' not in r.headers, 'použitý odkaz už nic nemění, jen řekne, že je e-mail potvrzený, a nikoho nepřihlásí')
 
 print('--- 2. Zapomenuté heslo')
 t1 = time.time() - 1
