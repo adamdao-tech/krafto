@@ -171,7 +171,8 @@ ok(sql(f"SELECT company_id FROM expenses WHERE id = '{n}'")[0]['company_id'] == 
 ok(petr.put(f"{B}/api/expenses/{RA['expense']}", files={'spent_on': (None, today()), 'amount': (None, '101'), 'note': (None, 'A'), 'company_id': (None, FB)}).status_code == 400, 'výdaj nejde přesunout pod cizí firmu')
 ok(petr.put(f"{B}/api/expenses/{RA['expense']}", files={'spent_on': (None, today()), 'amount': (None, '101'), 'note': (None, 'A'), 'company_id': (None, FA)}).status_code == 200
    and petr.get(f"{B}/api/expenses/{RA['expense']}/file").status_code == 200, 'výdaj své firmy upraví a účtenku otevře')
-ok(petr.delete(f"{B}/api/quotes/{q}").status_code == 403, 'nabídku maže majitel')
+d = quote(boss, FA, 'Majitelova')
+ok(petr.delete(f"{B}/api/quotes/{d}").status_code == 403 and boss.delete(f"{B}/api/quotes/{d}").status_code == 200, 'cizí nabídku kolega nesmaže, majitel ano')
 ok(petr.get(f"{B}/api/quotes/{RA['quote']}/pdf?doc=invoice").status_code == 200 and petr.get(f"{B}/api/files/{RA['file']}").status_code == 200, 'PDF faktury a fotku své firmy otevře')
 ok('no-store' in petr.get(f"{B}/api/files/{RA['file']}").headers['cache-control'], 'fotka se kolegovi v prohlížeči neukládá')
 ok(petr.post(f"{B}/api/quotes/{RA['quote']}/payments", json={'method': 'prevod', 'paid_on': today(), 'amount': 100}).status_code == 201, 'platbu u své firmy zapíše')
