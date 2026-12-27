@@ -729,7 +729,7 @@ function withTerms(q, settings) {
 
 route('GET', '/api/quotes', async ({ env, session }) => {
   const { results } = await env.DB.prepare(
-    `SELECT id, number, status, title, customer_name, total, vat_payer, invoice_no, invoice_due, created, updated,
+    `SELECT id, number, status, title, customer_name, company_id, total, vat_payer, invoice_no, invoice_due, created, updated,
             CASE WHEN invoice_no IS NULL THEN 0 ELSE (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.tenant_id = ?1 AND p.quote_id = quotes.id) END AS paid
        FROM quotes WHERE tenant_id = ?1 ORDER BY created DESC LIMIT 500`
   ).bind(session.tenantId).all();
@@ -1313,7 +1313,7 @@ route('POST', '/api/quotes/:id/payments', async ({ env, request, session, params
 
 route('DELETE', '/api/payments/:id', async ({ env, session, params }) => json({ payments: await deletePayment(env, session.tenantId, params.id) }));
 
-route('GET', '/api/invoices', async ({ env, session }) => json(await invoiceOverview(env, session.tenantId)));
+route('GET', '/api/invoices', async ({ env, session, url }) => json(await invoiceOverview(env, session.tenantId, url.searchParams.get('company') || '')));
 
 const packResponse = (body, url) => new Response(body, { headers: {
   'content-type': 'application/zip', 'content-disposition': `attachment; filename="podklady-${url.searchParams.get('from')}-${url.searchParams.get('to')}.zip"`,
