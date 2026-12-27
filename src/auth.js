@@ -203,5 +203,9 @@ export async function verifyByToken(env, token) {
   return 'ok';
 }
 
+// Token do odkazu z pozvánky a jeho otisk pro databázi.
+export const newSecretToken = randomToken;
+export const hashToken = sha256;
+
 // Náhodný token pro veřejný odkaz na nabídku.
 export const newShareToken = () => randomToken().slice(0, 32);
