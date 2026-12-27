@@ -2,7 +2,8 @@
 // V R2 tak leží vždy jedna záloha nejvýš den stará a jedna nejvýš týden stará. Navíc má D1 vlastní
 // obnovu k libovolnému okamžiku za posledních 30 dní (Time Travel), tyhle zálohy jsou pojistka mimo D1.
 //
-// Záloha je SQL (schéma + data), gzip. Obnova do nové databáze:
+// Záloha je SQL, gzip: nejdřív všechny tabulky, pak data (odkazované tabulky první), nakonec indexy.
+// D1 hlídá cizí klíče, v jiném pořadí by obnova skončila chybou. Obnova do nové databáze:
 //   gunzip denni.sql.gz && npx wrangler d1 execute <nová-db> --remote --file denni.sql
 // Klíče sys/backup/* se přes API nikdy nevydávají (soubory zákazníků se čtou jen podle r2_key z tabulky files).
 import { sendMail, mailReady, escHtml } from './mail.js';
@@ -10,7 +11,6 @@ import { sendMail, mailReady, escHtml } from './mail.js';
 export const BACKUP_KEYS = { daily: 'sys/backup/denni.sql.gz', weekly: 'sys/backup/tydenni.sql.gz' };
 const TMP_KEY = 'sys/backup/rozpracovana.sql.gz';
 const SKIP_DATA = new Set(['login_attempts']); // krátkodobé počítadlo pokusů, nemá smysl ho obnovovat
-const FIRST = ['users', 'tenants']; // tabulky, na které ostatní odkazují, jdou první
 
 const q = (name) => `"${String(name).replace(/"/g, '""')}"`;
 function sqlValue(v) {
@@ -25,21 +25,34 @@ function sqlValue(v) {
   return `'${String(v).replace(/'/g, "''")}'`;
 }
 
+// Seřadí tabulky tak, aby data odkazované tabulky byla v záloze dřív než data, která na ni odkazují.
+export function parentsFirst(tables) {
+  const byName = new Map(tables.map((t) => [t.name, t]));
+  const out = new Set();
+  const add = (t, path) => {
+    if (!t || out.has(t) || path.includes(t)) return;
+    for (const m of t.sql.matchAll(/REFERENCES\s+["'`[]?(\w+)/gi)) add(byName.get(m[1]), [...path, t]);
+    out.add(t);
+  };
+  for (const t of [...tables].sort((a, b) => a.name.localeCompare(b.name))) add(t, []);
+  return [...out];
+}
+
 // SQL záloha po kouscích, aby v paměti (Worker má 128 MB) nikdy neležela celá databáze.
 const PAGE_BYTES = 2 * 1024 * 1024; // kolik SQL zhruba vyjde z jedné stránky dat
 const PAGE_ROWS = 5000;
 async function* dumpSql(env, stat) {
-  const { results: tables } = await env.DB.prepare(
+  const { results } = await env.DB.prepare(
     "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND sql IS NOT NULL"
   ).all();
-  tables.sort((a, b) => (FIRST.includes(b.name) - FIRST.includes(a.name)) || FIRST.indexOf(a.name) - FIRST.indexOf(b.name) || a.name.localeCompare(b.name));
+  const tables = parentsFirst(results);
   const { results: indexes } = await env.DB.prepare(
     "SELECT sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"
   ).all();
   stat.tables = tables.length;
   yield `-- Záloha Krafto ${new Date().toISOString()}\nPRAGMA defer_foreign_keys = true;\n`;
+  for (const t of tables) yield `${t.sql};\n`;
   for (const t of tables) {
-    yield `${t.sql};\n`;
     if (SKIP_DATA.has(t.name)) continue;
     // Stránkuje se podle rowid: OFFSET by u velkých tabulek četl všechny předchozí řádky znovu.
     let last = null, limit = 200;
