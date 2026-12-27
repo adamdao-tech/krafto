@@ -7,7 +7,7 @@ from helpers import B, FAILS, client, mail_links, ok, sql, today
 from tym_helpers import LINK, PW, e, plan, register, team
 
 SHOTS = os.environ.get('SHOTS')
-boss = register('Adam')
+boss = register('adam')
 sql(f"UPDATE users SET email_verified = 1, name = 'Adam Majitel' WHERE id = '{boss.uid}'")
 sql(f"UPDATE tenants SET name = 'Ploty Majitel' WHERE id = '{boss.tid}'")
 boss.put(f'{B}/api/settings', json={'markupMaterial': 20, 'tradeKey': 'ploty'})
@@ -118,10 +118,11 @@ with sync_playwright() as p:
     a.fill('[data-q=customer_phone]', '777'); a.wait_for_timeout(1500)
     ok('někdo další z týmu: Petr Novák' in a.inner_text('#conflict'), 'druhý se dozví, kdo nabídku mezitím změnil')
     shot(a, '8-kolize')
+    ok(a.evaluate("Math.abs(document.querySelector('.supplier select').getBoundingClientRect().left - document.querySelector('h1').getBoundingClientRect().left)") < 3, 'dodavatel je zarovnaný pod číslem nabídky')
     a.click('text=Načíst novější podobu'); a.wait_for_timeout(1000)
     ok(a.input_value('[data-q=title]') == 'Plot u lesa, úprava', 'načte novější podobu')
     go(a, 'nabidky')
-    ok('Adam Majitel,' in a.inner_text('#quoteList'), 'v seznamu je u nabídky autor')
+    ok('autor Adam Majitel,' in a.inner_text('#quoteList'), 'v seznamu je u nabídky autor')
 
     # Majitel: přehled, změna firem, odebrání
     k.request.post(f'{B}/api/ai/intake', data={'text': 'plot'}, headers={'origin': B})

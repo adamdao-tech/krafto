@@ -901,6 +901,9 @@ dialog.dlg .pick:has(input:checked) { border-color: var(--ink); box-shadow: inse
 .ai-people li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: baseline; }
 .ai-people .meter { grid-column: 1 / -1; margin: 2px 0 0; }
 .ai-people .meter i { background: var(--ink); }
-.firms { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 6px 14px 10px; margin: 0 0 14px; }
+.firms { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 6px 14px 10px; margin: 14px 0; }
 .firms legend { padding: 0 6px; font-weight: 600; }
+.people .status { margin-left: 4px; }
+#teamErr:not(:empty) { margin: 12px 0; }
+.head .supplier { align-items: flex-start; }
 .firms label:last-child { border-top: 1px solid var(--line); margin-top: 4px; }

@@ -87,6 +87,8 @@ def recipients(since):
 d = petr.post(f'{B}/api/quotes').json()['id']
 put(petr, d, 'Pro zákazníka')
 url = petr.post(f'{B}/api/quotes/{d}/share', json={'publish': True}).json()['url']
+html = client('10.62.8.2').get(url).text
+ok('Pro zákazníka' in html and 'Petr Novák' not in html and e('petr') not in html, 'zákazník na odkazu nevidí, kdo z týmu nabídku dělal')
 t0 = time.time()
 r = client('10.62.8.1').post(url + '/prijmout', data={'name': 'Karel', 'version': 1}, allow_redirects=False)
 files, log = recipients(t0)

@@ -624,7 +624,7 @@ function quoteRow(q) {
     <span class="no">${esc(q.number)}</span>
     <span class="who">${esc(q.customer_name || q.title || 'Bez zákazníka')}</span>
     <span class="sum">${kc(q.total)}</span>
-    <span class="meta"><span class="status ${esc(q.status)}">${STATUS[q.status] || q.status}</span>${q.pay ? `<span class="status ${PAY_CLS[q.pay]}">${PAY_TXT[q.pay]}</span>` : ''}${q.invoice_no ? `faktura ${esc(q.invoice_no)}, ` : ''}${supplierTxt(q.company_id)}${inTeam() && q.created_name ? `${esc(q.created_name)}, ` : ''}${q.title && q.customer_name ? esc(q.title) + ', ' : ''}${dateCz(q.created)}</span>
+    <span class="meta"><span class="status ${esc(q.status)}">${STATUS[q.status] || q.status}</span>${q.pay ? `<span class="status ${PAY_CLS[q.pay]}">${PAY_TXT[q.pay]}</span>` : ''}${q.invoice_no ? `faktura ${esc(q.invoice_no)}, ` : ''}${supplierTxt(q.company_id)}${inTeam() && q.created_name ? `autor ${esc(q.created_name)}, ` : ''}${q.title && q.customer_name ? esc(q.title) + ', ' : ''}${dateCz(q.created)}</span>
   </a></li>`;
 }
 
@@ -2468,7 +2468,8 @@ async function viewMyAccess() {
   S.companies = (await fresh(api('GET', '/api/companies'))).companies;
   render(`<div class="head"><div><h1>Nastavení</h1></div></div>
     <section class="section"><h2>Váš přístup</h2>
-      <p>V účtu <b>${esc(S.me.tenant.name)}</b> jste jako kolega. ${S.companies.length ? `Pracujete za ${S.companies.length === 1 ? 'firmu' : 'firmy'} ${S.companies.map((c) => `<b>${esc(c.name)}</b>`).join(', ')}.` : 'Zatím nemáte přístup k žádné firmě, řekněte si o něj majiteli.'}</p>
+      <p>V účtu <b>${esc(S.me.tenant.name)}</b> jste jako kolega.</p>
+      <p>${S.companies.length ? `${S.companies.length === 1 ? 'Vaše firma' : 'Vaše firmy'}: ${S.companies.map((c) => `<b>${esc(c.name)}</b>`).join(', ')}` : 'Zatím nemáte přístup k žádné firmě, řekněte si o něj majiteli.'}</p>
       <p class="muted">Údaje firem, přirážky a předplatné nastavuje majitel účtu.</p></section>
     ${loginSection()}`);
   renderTwofa();

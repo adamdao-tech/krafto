@@ -901,9 +901,9 @@ route('PUT', '/api/quotes/:id', async ({ env, request, session, params }) => {
     if (editor && now3.editor === editor) throw new HttpError(503, 'Nabídka se ještě ukládá. Zkoušíme to znovu.');
     throw staleQuote(now3, session);
   }
-  const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by, rev, updated FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
+  const after = await env.DB.prepare('SELECT status, accepted_at, accepted_by, rev, updated, edited_name, edited_at FROM quotes WHERE id = ?1 AND tenant_id = ?2').bind(params.id, tenantId).first();
   const now2 = await latestVersion(env, tenantId, params.id) ? await quoteWithCompany(env, tenantId, params.id) : null;
-  return json({ share_changed: now2 ? await shareChanged(env, tenantId, now2.q, now2.c) : false, subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by, rev: after.rev, updated: after.updated });
+  return json({ share_changed: now2 ? await shareChanged(env, tenantId, now2.q, now2.c) : false, subtotal, discount, discount_pct: discountPct, discount_kinds: disc.kinds, vat, total, vat_payer: vatPayer, status: after.status, accepted_at: after.accepted_at, accepted_by: after.accepted_by, rev: after.rev, updated: after.updated, edited_name: after.edited_name, edited_at: after.edited_at });
 });
 
 route('DELETE', '/api/quotes/:id', async ({ env, session, params }) => {
