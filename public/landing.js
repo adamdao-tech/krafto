@@ -23,7 +23,7 @@ function setPeriod(m) {
     if (!total) return;
     card.querySelector('.price').textContent = fmt(Math.round(total / m));
     card.querySelector('.per').textContent = 'měsíčně';
-    card.querySelector('.total').textContent = m === 1 ? '' : `${fmt(total)} ${PERIOD_TEXT[m]}`;
+    card.querySelector('.total').textContent = m === 1 ? '' : `${fmt(total)} ${PERIOD_TEXT[m]}, ušetříte ${fmt(plan.prices[1] * m - total)}`;
   });
 }
 
@@ -39,6 +39,7 @@ function fillPlans(data) {
   set('[data-trial="days"]', plural(t.days, 'den', 'dny', 'dní'));
   set('[data-trial="quotes"]', plural(t.quotes, 'nabídka', 'nabídky', 'nabídek'));
   set('[data-trial="ai"]', plural(t.ai, 'dotaz', 'dotazy', 'dotazů'));
+  if (t.mails) set('[data-trial="mails"]', plural(t.mails, 'e-mail', 'e-maily', 'e-mailů'));
   PLANS = data;
   setPeriod(period);
 }

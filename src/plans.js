@@ -48,7 +48,7 @@ export const PACK_PLANS = ['profi', 'tym'];
 // a nic z databáze.
 export function publicPlans() {
   return {
-    trial: { days: TRIAL_DAYS, quotes: PLANS.free.quotes, ai: PLANS.free.aiTotal },
+    trial: { days: TRIAL_DAYS, quotes: PLANS.free.quotes, ai: PLANS.free.aiTotal, mails: MAIL_LIMITS.freeTotal },
     plans: PAID.map((id) => ({
       id, name: PLANS[id].name, aiMonth: PLANS[id].aiMonth, companies: PLANS[id].companies,
       packs: PACK_PLANS.includes(id), prices: { ...PRICES[id] },
@@ -69,6 +69,12 @@ export function effectivePlan(row) {
 
 // Odeslání nabídek e-mailem: zkušební verze celkem, ostatní za den.
 export const MAIL_LIMITS = { freeTotal: 3, perDay: 40 };
+
+// Kolik e-mailů účet z Krafta odeslal: ve zkušební verzi se počítají všechny, i ty poslané sobě a připomínky.
+export async function mailsSent(env, tenantId, since = 0) {
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE tenant_id = ?1 AND status = 'sent' AND created >= ?2").bind(tenantId, since).first();
+  return r.n;
+}
 
 const UPGRADE = 'Pro pokračování si vyberte tarif, napište nám na kontakt@krafto.cz.';
 
@@ -103,7 +109,7 @@ async function budgetAlert(env, kind, spentUsd, budget) {
     if (!res.meta.changes) return;
     const to = String(env.ALERT_EMAIL || 'kontakt@krafto.cz').trim();
     const what = kind === 'ai100'
-      ? `Denní rozpočet AI (${budget} USD) je vyčerpaný. Do půlnoci UTC AI zákazníkům nepoběží.`
+      ? `Denní rozpočet AI (${budget} USD) je vyčerpaný. Do půlnoci AI zákazníkům nepoběží.`
       : `Útrata za AI dnes přešla polovinu denního rozpočtu: ${spentUsd.toFixed(2)} z ${budget} USD.`;
     const html = `<p>${escHtml(what)}</p><p>Kdo AI používá nejvíc, najdete v adminu v části Účty. Rozpočet mění proměnná AI_GLOBAL_DAILY_USD ve wrangler.jsonc.</p>`;
     await sendMail(env, { to: [to], fromName: 'Krafto', subject: kind === 'ai100' ? 'Krafto: denní rozpočet AI vyčerpán' : 'Krafto: útrata AI přešla 50 % denního stropu', html, text: `${what}\nKdo AI používá nejvíc, najdete v adminu v části Účty.` });

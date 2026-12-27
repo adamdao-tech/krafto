@@ -3,12 +3,12 @@ Potřebuje Node a Playwright."""
 import datetime, json, math, os, subprocess, sys, threading, time
 import requests
 from playwright.sync_api import sync_playwright
-from helpers import B, FAILS, client, ok, sql
+from helpers import B, FAILS, client, ok, sql, today
 
 SHOTS = os.environ.get('SHOTS')
 run = int(time.time())
 PW = 'Tajne-heslo-123'
-day = lambda n: (datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=n)).isoformat()
+day = today
 flat = lambda t: ' '.join(t.replace('\u00a0', ' ').replace('\u202f', ' ').split())
 
 print('--- 1. Výpočet')

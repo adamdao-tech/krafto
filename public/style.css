@@ -884,3 +884,7 @@ dialog.dlg .pick:has(input:checked) { border-color: var(--ink); box-shadow: inse
   .lines-foot .discount > summary { justify-content: flex-start; }
   .next-row > button { flex: 1 1 100%; }
 }
+.verify-box:empty, .mails-left:empty, #sentLog:empty { display: none; }
+.verify-box .zero-note .row { margin-top: 10px; }
+.sent-more > summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; font-size: 14px; min-height: 36px; display: flex; align-items: center; }
+.sent-log b { color: var(--ink); } .sent-log .err { color: var(--danger, #b3261e); }

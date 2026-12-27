@@ -14,7 +14,7 @@ const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const fold = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 // Slova k hledání bez koncovky, aby „branka“ našla i „branky“ a „panel“ i „panelů“.
 const searchWords = (q) => fold(q).split(/\s+/).filter(Boolean).map((w) => (w.length >= 5 ? w.slice(0, -1) : w));
-const dateCz = (v) => { if (!v) return ''; const d = new Date(typeof v === 'number' ? v : v + 'T12:00:00'); return d.toLocaleDateString('cs-CZ'); };
+const dateCz = (v) => { if (!v) return ''; const d = new Date(typeof v === 'number' ? v : v + 'T12:00:00Z'); return d.toLocaleDateString('cs-CZ', { timeZone: 'Europe/Prague' }); };
 
 const STATUS = { koncept: 'Koncept', odeslana: 'Odeslaná', prijata: 'Přijatá', zamitnuta: 'Zamítnutá', fakturovana: 'Fakturovaná' };
 const KIND = { prace: 'Práce', material: 'Materiál', doprava: 'Doprava', beton: 'Beton' };
@@ -105,6 +105,8 @@ function setTab(view) {
   $$('#tabs a').forEach((a) => (a.dataset.tab === active ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
 }
 
+const IS_DEV = location.hostname.startsWith('dev.');
+
 async function router() {
   const nav = ++S.nav;
   loadbar(true);
@@ -124,7 +126,7 @@ async function route() {
   document.body.classList.add('authed');
   $('#bar').hidden = false;
   // Vývojové prostředí dev.krafto.cz: výrazný štítek, ať je jasné, že jde o testovací data.
-  if (location.hostname.startsWith('dev.') && !$('#devBadge')) {
+  if (IS_DEV && !$('#devBadge')) {
     const b = document.createElement('span'); b.id = 'devBadge'; b.className = 'dev-badge'; b.textContent = 'DEV';
     b.title = 'Vývojové prostředí dev.krafto.cz, samostatná testovací databáze';
     $('#bar .wordmark').after(b);
@@ -217,12 +219,31 @@ async function verifyEmail(token) {
   try {
     await api('POST', '/api/auth/verify', { token });
     if (S.me) S.me.user.verified = true;
-    toast('E-mail je potvrzený. Teď můžete posílat nabídky zákazníkům.');
+    if (VERIFY_TAB) VERIFY_TAB.postMessage('ok');
+    authShell(`<h2>E-mail je potvrzený</h2><p>Teď můžete z Krafta posílat nabídky a faktury.</p><a class="btn primary" href="#/nabidky">Pokračovat do Krafta</a>`);
   } catch (e) {
-    toast(e.message);
+    // Neúspěch musí být vidět, jinak to vypadá, že je hotovo. Nový odkaz si nechá poslat přihlášený uživatel.
+    if (!S.me) { try { const r = await fetch('/api/me'); if (r.ok) S.me = await r.json(); } catch { /* bez připojení nebo nepřihlášený */ } }
+    authShell(`<h2>E-mail se nepodařilo potvrdit</h2><p>${esc(e.message)}</p>
+      ${S.me ? `<div class="verify-box" data-in="page">${verifyBox('page')}</div><p><a href="#/nabidky">Zpět do Krafta</a></p>` : '<p>Přihlaste se a nový odkaz si pošlete v Nastavení.</p><a class="btn primary" href="#/prihlaseni">Přihlásit se</a>'}`);
   }
-  location.hash = '#/nabidky';
 }
+
+// Stav ověření e-mailu s možností poslat odkaz znovu. Je v okně odesílání, v Nastavení a po neplatném odkazu,
+// takže nezávisí na průvodci (jde skrýt) ani na zbývajících nabídkách.
+const VERIFY_TAB = typeof BroadcastChannel === 'function' ? new BroadcastChannel('krafto-verify') : null;
+if (VERIFY_TAB) VERIFY_TAB.onmessage = () => refreshMe();
+function verifyBox(where) {
+  const u = S.me.user;
+  if (u.verified !== false) return where === 'dlg' ? '' : `<p><b>E-mail ${esc(u.email)} je potvrzený.</b> Z Krafta můžete posílat nabídky i faktury.</p>`;
+  const wait = Date.now() - (S.verifySent || 0) < 60000;
+  return `<div class="zero-note"><p><b>E-mail ${esc(u.email)} zatím není potvrzený.</b> ${S.verifySent
+    ? 'Odkaz jsme vám teď poslali. Otevřete ho a vraťte se sem, platí 7 dní. Když do pár minut nedorazí, podívejte se do spamu.'
+    : 'Než z Krafta něco pošlete, klikněte na odkaz, který jsme vám poslali při registraci. Platí to u všech tarifů.'}</p>
+    <div class="row"><button type="button" data-act="resendVerify"${wait ? ' disabled' : ''}>${wait ? 'Odkaz odeslaný' : 'Poslat ověřovací e-mail znovu'}</button>
+      <button type="button" class="quiet" data-act="checkVerify">Už mám potvrzeno</button></div></div>`;
+}
+function renderVerify() { if (S.me) $$('.verify-box').forEach((el) => { el.innerHTML = verifyBox(el.dataset.in); }); }
 
 // Podmínky a zpracování údajů: u registrace a u objednávky předplatného.
 const LEGAL_LINK = '<a href="/podminky" target="_blank" rel="noopener">obchodními podmínkami</a>';
@@ -265,7 +286,7 @@ function showAuth(mode) {
         <label id="regTradeOther" hidden>Jiný obor<input name="trade" placeholder="např. kominík, klempíř"></label>` : ''}
       <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
       <label>Heslo<input name="password" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="${reg ? 10 : 1}" required></label>
-      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma na 14 dní: 3 nabídky a 15 dotazů na AI, bez platební karty. Po jejím konci vám nic nenaúčtujeme.</p><div id="ts" class="ts" hidden></div>' + LEGAL_NOTE : ''}
+      ${reg ? '<p class="muted small">Heslo aspoň 10 znaků. Zkušební verze je zdarma na 14 dní: 3 nabídky, 15 dotazů na AI a 3 e-maily odeslané z Krafta, bez platební karty. Po jejím konci vám nic nenaúčtujeme. Na e-mail vám pošleme odkaz k potvrzení adresy, bez něj Krafto e-maily neodešle.</p><div id="ts" class="ts" hidden></div>' + LEGAL_NOTE : ''}
       ${reg ? '' : '<p class="small"><a href="#" data-act="authMode" data-mode="forgot">Zapomenuté heslo?</a></p>'}
       <p class="err" id="authErr" role="alert"></p>
       <button class="primary" type="submit">${reg ? 'Založit účet' : 'Přihlásit se'}</button>
@@ -341,8 +362,19 @@ async function refreshMe() {
   try { S.me = await api('GET', '/api/me'); } catch { return; }
   const n = $('#planNote'); if (n) n.innerHTML = planNote();
   $$('.ai-left').forEach((el) => { el.textContent = aiLeftText(); });
+  $$('.mails-left').forEach((el) => { el.innerHTML = mailsLeft(); });
+  renderVerify();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me && Date.now() - (S.meAt || 0) > 15000) refreshMe(); });
+// Kdo se vrací z potvrzovacího e-mailu, má vidět nový stav hned.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me && (S.me.user.verified === false || Date.now() - (S.meAt || 0) > 15000)) refreshMe(); });
+// Bez tarifu je počet e-mailů z Krafta omezený. S potvrzením adresy to nesouvisí.
+function mailsLeft() {
+  const m = S.me && S.me.plan.mails;
+  if (!m) return '';
+  const n = Math.max(0, m.limit - m.used);
+  return n ? `Bez placeného tarifu jde z Krafta odeslat ${m.limit} e-maily, ${n === 1 ? 'zbývá 1' : `zbývají ${n}`}. Počítají se i ty, které pošlete sobě. Ze svého e-mailu posíláte bez omezení.`
+    : `<b>E-maily z Krafta máte vyčerpané</b> (${m.limit} bez placeného tarifu). Pošlete doklad ze svého e-mailu tlačítkem níže, nebo si <a href="#/predplatne">vyberte tarif</a>.`;
+}
 function aiLeft() {
   const p = S.me && S.me.plan;
   return p ? Math.max(0, p.aiLimit - (p.aiPeriod === 'month' ? p.usage.aiMonth : p.usage.aiTotal)) + (p.aiExtra || 0) : 0;
@@ -374,7 +406,8 @@ async function viewQuotes() {
 const PAY_TXT = { open: 'Nezaplacená', late: 'Po splatnosti', paid: 'Zaplacená' };
 const PAY_CLS = { open: 'odeslana', late: 'zamitnuta', paid: 'prijata' };
 const METHODS = { prevod: 'Převodem', hotove: 'Hotově', karta: 'Kartou na místě', qr: 'QR kódem na místě' };
-const isoToday = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+// Den v Česku, stejně jako na serveru, i když má zařízení nastavené jiné pásmo.
+const isoToday = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Prague' });
 const docTabs = (active) => `<nav class="subtabs" aria-label="Nabídky, faktury a výdaje">${[['nabidky', 'Nabídky'], ['faktury', 'Faktury'], ['vydaje', 'Výdaje']].map(([k, l]) => `<a href="#/${k}" ${k === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 
 async function viewInvoices() {
@@ -1373,7 +1406,7 @@ function docHtml(kind) {
     ? [['Datum vystavení', dateCz(q.invoice_issued || (S.invDraft && S.invDraft.issued))], ['DUZP', dateCz(q.invoice_duzp || (S.invDraft && S.invDraft.duzp))],
       ['Datum splatnosti', dateCz(q.invoice_due || (S.invDraft && S.invDraft.due))],
       ['Způsob úhrady', 'Bankovní převod'], c.bank_account && ['Číslo účtu', c.bank_account], iban && ['IBAN', iban], ['Variabilní symbol', vs]]
-    : [['Datum', dateCz(q.updated || Date.now())], q.valid_until && ['Platnost nabídky do', dateCz(q.valid_until)], q.title && ['Zakázka', q.title]]).filter(Boolean);
+    : [['Datum', dateCz(quoteDate(q))], q.valid_until && ['Platnost nabídky do', dateCz(q.valid_until)], q.title && ['Zakázka', q.title]]).filter(Boolean);
   const dep = inv ? null : depositOf(q, t.total);
   const due = inv ? invoiceDue(t.total) : { paid: 0, left: t.total, over: 0 };
   const payAmount = inv ? due.left : dep ? dep.amount : 0;
@@ -1428,7 +1461,7 @@ async function showDocView(view) {
   const inv = view === 'invoice';
   const st = settings();
   const plusDays = (iso, d) => new Date(Date.parse(`${iso}T12:00:00Z`) + d * 86400000).toISOString().slice(0, 10);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = isoToday();
   let top;
   if (inv && !q.invoice_no) {
     S.invDraft = { issued: today, duzp: today, due: plusDays(today, toNum(st.dueDays) || 14), deposit: '' };
@@ -1484,7 +1517,9 @@ async function showDocView(view) {
   window.scrollTo(0, 0);
 }
 
-const verWhen = (ms) => new Date(ms).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' });
+const verWhen = (ms) => new Date(ms).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Prague' });
+// Datum na nabídce je den zveřejnění verze, kterou má zákazník. Rozpracovaný koncept má datum poslední změny (stejně to dělá server).
+const quoteDate = (q) => { const v = (q.versions || [])[0]; return v && !q.share_changed ? v.created : q.updated || Date.now(); };
 // Co má zákazník a co je rozpracované. Bez zveřejnění se k zákazníkovi žádná úprava nedostane.
 function shareNote() {
   const q = S.quote, v = (q.versions || [])[0];
@@ -1503,7 +1538,7 @@ function renderShareNote() { const el = $('#shareNote'); if (el) el.innerHTML = 
 function versionList() {
   const q = S.quote, list = q.versions || [];
   if (!list.length) return '';
-  return `<details class="ver-list"><summary>Historie verzí (${list.length})</summary><ul class="list plain">${list.map((v, i) => `<li class="row between"><span><b>Verze ${v.version}</b>, ${kc(v.total)} <span class="muted">${verWhen(v.created)}${v.accepted_at ? `, přijal zákazník${v.accepted_by ? ` (${esc(v.accepted_by)})` : ''} ${verWhen(v.accepted_at)}` : i ? ', neaktuální' : ''}</span></span>
+  return `<details class="ver-list"><summary>Historie verzí (${list.length})</summary><ul class="list plain">${list.map((v, i) => `<li class="row between"><span><b>Verze ${v.version}</b>, ${kc(v.total)} <span class="muted">zveřejněná ${verWhen(v.created)}${v.accepted_at ? `, přijal zákazník${v.accepted_by ? ` (${esc(v.accepted_by)})` : ''} ${verWhen(v.accepted_at)}` : i ? ', neaktuální' : ''}</span></span>
     <span class="row"><a class="btn quiet" href="/api/quotes/${encodeURIComponent(q.id)}/versions/${v.version}/pdf" target="_blank" rel="noopener">PDF</a>${q.invoice_no || (!i && !q.share_changed) ? '' : `<button type="button" class="quiet" data-act="restoreVer" data-v="${v.version}">Vrátit</button>`}</span></li>`).join('')}</ul></details>`;
 }
 
@@ -2248,13 +2283,14 @@ function viewSettings() {
           <option value="customer" ${st.remind === 'customer' ? 'selected' : ''}>Poslat zákazníkovi zdvořilou připomínku</option></select></label>
         <label>Po kolika dnech<input name="remindDays" value="${esc(st.remindDays || 3)}" inputmode="numeric"></label>
       </div>
-      <p class="muted small">Připomínka odejde ráno, jen jednou ke každé nabídce, a jen když nabídku zákazník mezitím nepřijal. Zákazníkovi odejde pod vaším jménem s odkazem na nabídku.</p>
+      <p class="muted small">Připomínka odejde ráno, jen jednou ke každé nabídce, a jen když nabídku zákazník mezitím nepřijal. Zákazníkovi odejde pod vaším jménem s odkazem na nabídku. Když odkaz zrušíte, připomínka mu nepřijde.</p>
       <div class="row"><button class="primary" type="submit">Uložit nastavení</button></div>
     </form>
     ${planSection()}
     <section class="section">
       <h2>Přihlášení</h2>
       <p>Na tomto zařízení jste přihlášeni jako <b>${esc(S.me.user.email)}</b>${S.me.tenant.name && S.me.tenant.name !== S.me.user.email ? ` (${esc(S.me.tenant.name)})` : ''}. Nabídky, ceník a firmy patří k účtu, ne k zařízení: na jiném zařízení je uvidíte po přihlášení stejným e-mailem.</p>
+      <div class="verify-box" data-in="set">${verifyBox('set')}</div>
       <div class="row">${isMobile() || isStandalone() ? '' : '<button data-act="phoneQr">Přihlásit telefon QR kódem</button>'}<button class="quiet" data-act="logout">Odhlásit se</button></div>
     </section>
     <section class="section" id="twofa"><h2>Dvoufázové ověření</h2><p class="muted">Načítám…</p></section>
@@ -2415,7 +2451,7 @@ function setupExtra() {
   return [
     { title: 'Přirážky, záloha a platební podmínky', why: 'Aby ceny a texty seděly bez ručních úprav.', done: s.settingsSaved, href: '#/nastaveni' },
     ...(s.itemsNoPrice ? [{ title: `Ceny u ${s.itemsNoPrice} ${s.itemsNoPrice === 1 ? 'položky' : 'položek'} ceníku`, why: 'Teď mají 0 Kč a v nabídce by cena chyběla.', done: false, href: '#/cenik' }] : []),
-    { title: 'Potvrzený e-mail', why: 'Potřeba k odesílání nabídek z Krafta. Odkaz jsme vám poslali při registraci.', done: s.verified, act: 'resendVerify', actLabel: 'Poslat odkaz znovu' },
+    { title: 'Potvrzený e-mail', why: 'Potřeba k odesílání nabídek z Krafta. Odkaz jsme vám poslali při registraci, najdete ho i v Nastavení.', done: s.verified, act: 'resendVerify', actLabel: 'Poslat odkaz znovu' },
     ...(s.companies && !s.withIco ? [{ title: 'IČO firmy', why: 'Na faktuře musí být.', done: false, href: companyHref }] : []),
     { title: 'Číslo účtu', why: 'Potřeba až pro fakturu a QR platbu.', done: s.withBank > 0, href: companyHref },
   ];
@@ -2514,13 +2550,13 @@ const GROUP_CLS = { paying: 'prijata', trial: 'odeslana', blocked: 'zamitnuta' }
 const daysTo = (d) => Math.round((new Date(`${d}T12:00:00`) - new Date().setHours(12, 0, 0, 0)) / 86400000);
 const planTxt = (x, plans) => (x.group === 'ended' ? (x.expired ? `${plans[x.plan].name} skončil` : 'Zkušební skončila') : plans[x.effective].name.replace(' (zdarma)', ''));
 
-// Dnešní útrata AI proti dennímu stropu. Po jeho vyčerpání AI do půlnoci UTC neběží nikomu.
+// Dnešní útrata AI proti dennímu stropu. Po jeho vyčerpání AI do půlnoci neběží nikomu.
 function aiBudget(a) {
   const pct = Math.round((a.usd / a.budget) * 100);
   return `<div class="budget${pct >= 100 ? ' over' : pct >= 50 ? ' warn' : ''}">
     <p><b>AI dnes: ${usdTxt(a.usd)} z ${usdTxt(a.budget)}</b> <span class="muted">${pct} % denního stropu, ${pocet(a.calls, 'dotaz', 'dotazy', 'dotazů')}</span></p>
     <div class="meter"><i style="width:${Math.min(100, Math.max(a.usd > 0 ? 1 : 0, pct))}%"></i></div>
-    ${pct >= 100 ? '<p class="err">Strop je vyčerpaný, AI teď zákazníkům neběží. Obnoví se o půlnoci UTC.</p>' : pct >= 50 ? '<p class="small">Po dosažení stropu přestane AI fungovat všem zákazníkům až do půlnoci UTC.</p>' : ''}</div>`;
+    ${pct >= 100 ? '<p class="err">Strop je vyčerpaný, AI teď zákazníkům neběží. Obnoví se o půlnoci.</p>' : pct >= 50 ? '<p class="small">Po dosažení stropu přestane AI fungovat všem zákazníkům až do půlnoci UTC.</p>' : ''}</div>`;
 }
 
 async function viewAdminAccounts() {
@@ -2678,6 +2714,20 @@ function defaultMessage(kind) {
   return `Dobrý den,\nv příloze posílám ${what}.\nKdyby vám cokoli nebylo jasné, ozvěte se.\n\nS pozdravem\n${c.name || S.me.user.name || ''}${c.phone ? `\n${c.phone}` : ''}`;
 }
 
+// Co, komu a kdy odešlo. „Odesláno“ znamená, že zprávu převzala pošta. Jestli dorazila do schránky, Krafto neví.
+function mailLine(m) {
+  const what = { invoice: 'Faktura', reminder: 'Připomínka nabídky', quote: 'Cenová nabídka' }[m.doc];
+  const to = m.to_addr ? ` ${esc(m.to_addr)}` : '';
+  const how = m.status === 'failed' ? `Neodešlo${to && ` na${to}`}` : m.status === 'own' ? `Odesláno zákazníkovi z vašeho e-mailu${to && `,${to}`}`
+    : m.self ? `Odesláno sobě,${to}` : `Odesláno zákazníkovi,${to}`;
+  return `<li><b>${what}${m.number ? ` ${esc(m.number)}` : ''}</b>${m.version ? ` · verze ${m.version}` : m.draft ? ' · rozpracovaná podoba' : ''}<br><span class="muted${m.status === 'failed' ? ' err' : ''}">${how} · ${verWhen(m.created)}</span></li>`;
+}
+function mailLog(list) {
+  if (!list.length) return '';
+  const old = list.slice(2);
+  return `<p class="small"><b>Historie odeslání</b></p><ul class="sent-log">${list.slice(0, 2).map(mailLine).join('')}</ul>${old.length ? `<details class="sent-more"><summary>Starší (${old.length})</summary><ul class="sent-log">${old.map(mailLine).join('')}</ul></details>` : ''}`;
+}
+
 async function openSendDialog(kind = 'quote') {
   try { await saveNow(); } catch (e) { toast(e.message); return; }
   const q = S.quote;
@@ -2692,10 +2742,11 @@ async function openSendDialog(kind = 'quote') {
     <label>Zpráva<textarea name="message" rows="7">${esc(defaultMessage(kind))}</textarea></label>
     <label class="check"><input type="checkbox" name="copy" checked> Poslat kopii i mně (${esc(S.me.user.email)})</label>
     ${kind === 'quote' ? '<label class="check"><input type="checkbox" name="link" checked> Přidat odkaz, kde zákazník nabídku přijme jedním tlačítkem</label>' : ''}
-    ${S.me.user.verified === false ? '<p class="err">Nejdřív potvrďte svůj e-mail, odkaz jsme vám poslali při registraci.</p>' : ''}
+    <div class="verify-box" data-in="dlg">${verifyBox('dlg')}</div>
+    <p class="muted small mails-left">${mailsLeft()}</p>
     ${kind === 'quote' && zeroLines().length ? `<p class="err">${zeroLines().length === 1 ? '1 položka má' : `${zeroLines().length} položek má`} cenu 0 Kč. Zákazník by je viděl jako zdarma.</p>` : ''}
     <p class="muted small">Odejde z adresy nabidky@krafto.cz pod vaším jménem, s ${kind === 'invoice' ? 'fakturou' : 'nabídkou'} v PDF. Když zákazník odpoví, odpověď přijde vám.</p>
-    <ul class="sent-log" id="sentLog"></ul>
+    <div id="sentLog"></div>
     <div class="row">
       <button type="button" class="quiet" data-act="closeDlg">Zrušit</button>
       <button type="button" data-act="sendSelf">Poslat jen sobě</button>
@@ -2710,7 +2761,7 @@ async function openSendDialog(kind = 'quote') {
   if (!q.customer_email) $('input[name=to]', dlg).focus();
   api('GET', `/api/quotes/${encodeURIComponent(q.id)}/emails`).then((r) => {
     const log = $('#sentLog');
-    if (log && r.emails.length) log.innerHTML = r.emails.slice(0, 5).map((m) => `<li>${m.status === 'own' ? 'Odesláno z vašeho e-mailu' : m.status === 'sent' ? 'Odesláno' : 'Neodešlo'} ${new Date(m.created).toLocaleString('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })}${m.to_addr ? ` na ${esc(m.to_addr)}` : ''}</li>`).join('');
+    if (log) log.innerHTML = mailLog(r.emails);
   }).catch(() => {});
 }
 
@@ -2722,9 +2773,12 @@ async function sendQuote(form, self) {
   if (!self && doc === 'quote' && !zeroOk()) return;
   busy(btn, true, 'Odesílám…');
   try {
+    if (S.me.user.verified === false) await refreshMe();
+    if (S.me.user.verified === false) { toast('Nejdřív potvrďte svůj e-mail.'); $('.verify-box', form).scrollIntoView({ block: 'center' }); busy(btn, false); return; }
     const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/send`, body);
+    refreshMe();
     $('#sendDlg').close();
-    toast(self ? `PDF odesláno na ${r.to}.` : `Nabídka odeslána na ${r.to}.`);
+    toast(self ? `PDF odesláno na ${r.to}.` : `${doc === 'invoice' ? 'Faktura' : 'Nabídka'} odeslána na ${r.to}.`);
     if (!self) {
       if (!S.quote.customer_email) { S.quote.customer_email = body.to; const f = $('[data-q=customer_email]'); if (f) f.value = body.to; scheduleSave(); }
       if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
@@ -2830,7 +2884,7 @@ async function ownDone(btn) {
 }
 
 // ---------- Předplatné ----------
-const PERIODS = [[1, 'Měsíčně', ''], [3, '3 měsíce', '−5 %'], [6, '6 měsíců', '−10 %'], [12, 'Ročně', '−20 %']];
+const PERIODS = [[1, 'Měsíčně', ''], [3, '3 měsíce', 'asi −5 %'], [6, '6 měsíců', 'asi −10 %'], [12, 'Ročně', 'asi −20 %']];
 const monthsCz = (m) => (m === 1 ? '1 měsíc' : m < 5 ? `${m} měsíce` : `${m} měsíců`);
 
 function loadQrLib() {
@@ -2841,7 +2895,9 @@ function loadQrLib() {
 }
 
 async function viewBilling() {
-  S.billing = await fresh(api('GET', '/api/billing'));
+  // Limity i tarif ze stejné chvíle, ať po změně tarifu nezůstanou na obrazovce ty staré.
+  const [bill, me] = await fresh(Promise.all([api('GET', '/api/billing'), api('GET', '/api/me')]));
+  S.billing = bill; S.me = me; S.meAt = Date.now();
   S.billing.period = S.billing.period || 12;
   renderBilling();
 }
@@ -2856,7 +2912,7 @@ function renderBilling() {
     : cur.id === 'free'
       ? (S.me.plan.trialOver
         ? `<div class="plan-note"><p><b>Zkušební verze ${S.me.plan.trialUntil ? `skončila ${dateCz(S.me.plan.trialUntil)}` : 'skončila'}.</b> Hotové nabídky zůstaly. Vyberte si tarif níže a můžete pokračovat.</p></div>`
-        : `<div class="plan-note"><p><b>Máte zkušební verzi${S.me.plan.trialUntil ? ` do ${dateCz(S.me.plan.trialUntil)}` : ''}:</b> 3 nabídky a 15 dotazů na AI. Vyberte si tarif níže.</p></div>`)
+        : `<div class="plan-note"><p><b>Máte zkušební verzi${S.me.plan.trialUntil ? ` do ${dateCz(S.me.plan.trialUntil)}` : ''}:</b> ${pocet(p.quotes, 'nabídka', 'nabídky', 'nabídek')}, ${pocet(p.aiLimit, 'dotaz', 'dotazy', 'dotazů')} na AI a ${pocet(p.mails.limit, 'e-mail', 'e-maily', 'e-mailů')} odeslané z Krafta. Vyberte si tarif níže.</p></div>`)
       : cur.id === 'tester'
         ? '<div class="plan-note"><p><b>Máte testovací účet, vše je zdarma.</b> Děkujeme, že Krafto zkoušíte.</p></div>'
         : `<div class="plan-note"><p><b>Tarif ${esc(cur.name)}</b>${cur.until ? ` předplacený do ${dateCz(cur.until)}` : ''}${planThen(cur) ? `, ${planThen(cur)}` : ''}. Prodloužit můžete kdykoli, nové období navazuje na to stávající. O zaplacené dny nepřijdete ani při změně tarifu.</p></div>`;
@@ -2875,8 +2931,8 @@ function renderBilling() {
           return `<div class="plan-card${cur.id === pl.id && !cur.expired ? ' current' : ''}">
             <h3>${esc(pl.name)}</h3>
             <div><span class="price">${kc(Math.round(total / b.period))}</span> <span class="muted">měsíčně</span></div>
-            <span class="muted small">${b.period === 1 ? 'platba každý měsíc' : `${kc(total)} za ${monthsCz(b.period)}`}</span>
-            <ul><li>Neomezeně nabídek</li><li>${pl.aiMonth} AI dotazů měsíčně</li><li>${pl.companies === 1 ? '1 firma' : `${pl.companies} ${pl.companies < 5 ? 'firmy' : 'firem'}`} na nabídkách</li>${pl.packs ? `<li>AI dotazy jdou dokoupit: ${b.packs.map((k) => `${k.calls} za ${kc(k.price)}`).join(', ')}</li>` : ''}</ul>
+            <span class="muted small">${b.period === 1 ? 'platba každý měsíc' : `${kc(total)} za ${monthsCz(b.period)}, ušetříte ${kc(pl.prices[1] * b.period - total)}`}</span>
+            <ul><li>Neomezeně nabídek</li><li>Odesílání z Krafta, až 40 e-mailů denně</li><li>${pl.aiMonth} AI dotazů měsíčně</li><li>${pl.companies === 1 ? '1 firma' : `${pl.companies} ${pl.companies < 5 ? 'firmy' : 'firem'}`} na nabídkách</li>${pl.packs ? `<li>AI dotazy jdou dokoupit: ${b.packs.map((k) => `${k.calls} za ${kc(k.price)}`).join(', ')}</li>` : ''}</ul>
             <button type="button" data-act="orderPlan" data-plan="${pl.id}">${cur.id === pl.id && !cur.expired ? 'Prodloužit' : 'Objednat'} za ${kc(total)}</button>
           </div>`;
         }).join('')}
@@ -2907,6 +2963,7 @@ function payBox(o) {
   const pay = o.payment;
   return `<section class="section" id="payBox">
     <h2>Objednávka čeká na platbu</h2>
+    ${IS_DEV ? '<div class="zero-note"><p><b>Testovací web: nic neplaťte.</b> Tarif zapne správce v adminu, části Předplatné.</p></div>' : ''}
     <p>${esc(o.planName)}${o.pack ? '' : ` na ${monthsCz(o.months)}`}${o.change === 'convert' ? ', zbytek současného tarifu přepočítáme na dny' : ''}. ${pay.configured ? 'Zaplaťte převodem nebo naskenujte QR kód v bankovní aplikaci.' : 'Platební údaje vám pošleme e-mailem, variabilní symbol je níže.'}</p>
     <div class="pay">
       <dl>
@@ -2914,7 +2971,7 @@ function payBox(o) {
         ${pay.configured ? `<dt>Účet</dt><dd>${esc(pay.account)}</dd>` : ''}
         <dt>Variabilní symbol</dt><dd>${esc(o.vs)}</dd>
       </dl>
-      ${pay.spayd ? '<div class="qr" id="qr" aria-label="QR kód pro platbu"></div>' : ''}
+      ${pay.spayd && !IS_DEV ? '<div class="qr" id="qr" aria-label="QR kód pro platbu"></div>' : ''}
     </div>
     <div class="row" style="margin-top:14px"><button type="button" class="quiet" data-act="cancelOrder" data-id="${esc(o.id)}">Zrušit objednávku</button></div>
   </section>`;
@@ -3651,8 +3708,19 @@ const actions = {
   hideInstall: () => { try { localStorage.setItem('krafto-install-hint', '0'); } catch { /* nic */ } const h = $('#installHint'); if (h) h.remove(); },
   resendVerify: async (el) => {
     busy(el, true, 'Posílám…');
-    try { const r = await api('POST', '/api/auth/resend-verify'); toast(r.verified ? 'E-mail už je potvrzený.' : `Odkaz jsme poslali na ${S.me.user.email}.`); } catch (e) { toast(e.message); }
-    busy(el, false);
+    try {
+      const r = await api('POST', '/api/auth/resend-verify');
+      if (r.verified) { S.me.user.verified = true; toast('E-mail už je potvrzený.'); } else {
+        S.verifySent = Date.now(); toast(`Odkaz jsme poslali na ${S.me.user.email}.`);
+        setTimeout(renderVerify, 61000);
+      }
+    } catch (e) { toast(e.message); }
+    busy(el, false); renderVerify();
+  },
+  checkVerify: async (el) => {
+    busy(el, true, 'Ověřuji…');
+    await refreshMe();
+    if (S.me.user.verified === false) toast('Potvrzení zatím nevidíme. Otevřete odkaz z posledního e-mailu, nebo si pošlete nový.');
   },
   tradeItems: async (el) => {
     const key = settings().tradeKey;

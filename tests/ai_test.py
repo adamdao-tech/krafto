@@ -3,7 +3,7 @@
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md).
 """
 import sys, time
-from helpers import ok, sql, client, FAILS, B
+from helpers import ok, sql, client, FAILS, B, today
 
 PW = 'heslo-bezpecne-1'
 run = str(int(time.time()))[-6:]
@@ -64,7 +64,7 @@ ok(l[1]['name'] == 'Penetrace podkladu' and l[1]['unit_price'] == 35, 'podobný 
 
 print('--- 6. Všechny tarify mají stejnou AI')
 import datetime
-day = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+day = today
 L = client(f'{net}.8')
 L.post(B + '/api/auth/register', json={'terms': True, 'email': f'uroven{run}@x.cz', 'password': PW})
 level = lambda: L.post(B + '/api/ai/intake', json={'text': 'plot', 'images': [], 'plan': 'tym'}).json()['summary']

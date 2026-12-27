@@ -3,12 +3,12 @@
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md).
 """
 import datetime, io, sys, time
-from helpers import ok, sql, client, FAILS, B
+from helpers import ok, sql, client, FAILS, B, today as den
 
 PW = 'heslo-bezpecne-1'
 run = str(int(time.time()))[-6:]
 net = f'10.{int(run) % 200 + 20}.{int(run) // 200 % 250 + 1}'
-today = datetime.date.today()
+today = datetime.date.fromisoformat(den())
 
 A, X, ADM = client(f'{net}.1'), client(f'{net}.2'), client(f'{net}.3')
 ea, ex = f'podpa{run}@x.cz', f'podpx{run}@x.cz'
