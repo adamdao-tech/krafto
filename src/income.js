@@ -80,18 +80,19 @@ const invoices = (env, tenantId) => env.DB.prepare(
   return r.results.map((q) => ({ ...q, paid: round2(q.paid), left: Math.max(0, round2(q.total - q.paid)), state: invoiceState(q.total, q.paid, q.invoice_due, day) }));
 });
 
-export async function invoiceOverview(env, tenantId) {
+export async function invoiceOverview(env, tenantId, company = '') {
   const year = pragueDate(now()).slice(0, 4), month = pragueDate(now()).slice(0, 7);
   const [list, got] = await Promise.all([
-    invoices(env, tenantId),
+    invoices(env, tenantId).then((all) => (company ? all.filter((x) => x.company_id === company) : all)),
     env.DB.prepare(
       `SELECT COALESCE(SUM(CASE WHEN substr(paid_on, 1, 7) = ?2 THEN amount ELSE 0 END), 0) AS month, COALESCE(SUM(amount), 0) AS year
-         FROM payments WHERE tenant_id = ?1 AND paid_on >= ?3 AND paid_on <= ?4`).bind(tenantId, month, `${year}-01-01`, `${year}-12-31`).first(),
+         FROM payments WHERE tenant_id = ?1 AND paid_on >= ?3 AND paid_on <= ?4
+          AND (?5 = '' OR quote_id IN (SELECT id FROM quotes WHERE tenant_id = ?1 AND company_id = ?5))`).bind(tenantId, month, `${year}-01-01`, `${year}-12-31`, company).first(),
   ]);
   const sum = (f) => round2(list.filter(f).reduce((s, x) => s + x.left, 0));
   const unpaid = (x) => x.state !== 'paid';
   return {
-    invoices: list.map(({ id, title, customer_name, invoice_no, invoice_issued, invoice_due, total, paid, left, state }) => ({ id, title, customer_name, invoice_no, invoice_issued, invoice_due, total, paid, left, state })),
+    invoices: list.map(({ id, title, customer_name, company_id, invoice_no, invoice_issued, invoice_due, total, paid, left, state }) => ({ id, title, customer_name, company_id, invoice_no, invoice_issued, invoice_due, total, paid, left, state })),
     totals: { month: round2(got.month), year: round2(got.year), open: sum(unpaid), late: sum((x) => x.state === 'late') },
     firstYear: Number((list.reduce((m, x) => (x.invoice_issued < m ? x.invoice_issued : m), `${year}-01-01`)).slice(0, 4)),
   };
