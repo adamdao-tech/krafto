@@ -54,6 +54,7 @@ V Cloudflare dashboardu:
 3. **Worker:** Workers & Pages → Create → Import a repository → `adamdao-tech/krafto`.
    - Deploy command: `npx wrangler d1 migrations apply krafto-db --remote && npx wrangler deploy`
    - Migrace databáze se tak provedou automaticky při každém nasazení.
+   - Build command nech prázdný a sestavování ostatních větví (Previews Base → Builds for Preview branches) vypnuté. Build command běží pro každou větev, takže migrace v něm by měnily ostrou databázi už při pushi do `dev`.
 4. **Tajné hodnoty:** Worker → Settings → Variables and secrets → Add → typ *Secret*:
    - `ANTHROPIC_API_KEY` – klíč Claude API
    - `ADMIN_EMAILS` – tvůj e-mail (víc adres odděl čárkou). Admin uvidí záložku Admin.
