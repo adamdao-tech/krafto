@@ -1,6 +1,6 @@
 # Tým: návrh týmové spolupráce
 
-Stav: 27. 12. 2026, vývoj jen na dev.krafto.cz. Tarif Tým zůstává za 849 Kč: 5 lidí včetně majitele, 10 firem, 250 společných dotazů na AI měsíčně.
+Stav: 27. 12. 2026, první fáze je hotová na dev.krafto.cz a čeká na ruční vyzkoušení. Na ostrém webu není. Tarif Tým zůstává za 849 Kč: 5 lidí včetně majitele, 10 firem, 250 společných dotazů na AI měsíčně.
 
 ## Co už v aplikaci je a co z toho použijeme
 
@@ -63,6 +63,23 @@ E-mail, který už v Kraftu účet má, v první fázi pozvat nejde.
 5. Útoky na oprávnění, celá sada testů, ověření na dev.
 
 Tým zapíná proměnná `TEAM_ENABLED`, nastavená jen pro dev. Bez ní server pozvánky ani členy nepustí.
+
+## Jak první fázi vyzkoušet na dev
+
+Potřebujete účet s tarifem Tým (nebo Tester, zapne ho správce v Adminu), potvrzený e-mail majitele, dvě firmy a druhou e-mailovou adresu, která v Kraftu na dev účet nemá.
+
+1. V menu je **Tým**. Pozvěte kolegu jen k první firmě. Bez potvrzení nákupních cen pozvánka nesmí odejít.
+2. Pozvánku otevřete na skutečném telefonu, nastavte jméno a heslo. Tentýž odkaz podruhé nesmí fungovat.
+3. Kolega vidí jen nabídky, faktury a výdaje první firmy. V menu nemá Firmy, Tým ani Předplatné.
+4. Zkopírujte adresu nabídky druhé firmy z okna majitele a otevřete ji jako kolega. Musí napsat, že nabídku nenašel.
+5. Otevřete stejnou nabídku u majitele i u kolegy a upravte ji v obou. Druhý dostane upozornění se jménem prvního.
+6. Kolega pošle nabídku na váš e-mail, vy ji jako zákazník přijmete. E-mail o přijetí má přijít majiteli i kolegovi.
+7. Změňte kolegovi firmy. Musí se to projevit hned po další akci.
+8. Kolegu odeberte, když má aplikaci otevřenou. Dalším kliknutím skončí na přihlášení, jeho nabídky u majitele zůstanou i se jménem.
+9. Pošlete další pozvánku a odvolejte ji. Odkaz z e-mailu nesmí fungovat.
+10. Ve skutečné poště zkontrolujte, že pozvánka nepřišla do spamu.
+
+Propadnutí po 48 hodinách, plný tým a konec tarifu hlídají automatické testy (`tests/tym_*_test.py`).
 
 ## Druhá fáze
 
