@@ -163,17 +163,24 @@ export async function useAi(env, tenant, n = 1) {
           : `Tento měsíc jste využili všech ${limit} AI dotazů z tarifu. Další měsíc se obnoví, nebo přejděte na vyšší tarif.`);
     }
   }
-  await env.DB.prepare(
+  const stmts = [env.DB.prepare(
     `INSERT INTO ai_usage (tenant_id, day, calls) VALUES (?1, ?2, ?3)
      ON CONFLICT(tenant_id, day) DO UPDATE SET calls = calls + ?3`
-  ).bind(tenant.id, today(), n).run();
+  ).bind(tenant.id, today(), n)];
+  // Rozpis podle členů týmu (tenant.user = kdo se ptá). Limit z něj nezávisí.
+  if (tenant.user) stmts.push(env.DB.prepare(
+    `INSERT INTO ai_usage_members (tenant_id, user_id, day, name, calls) VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT(tenant_id, user_id, day) DO UPDATE SET calls = calls + ?5, name = ?4`
+  ).bind(tenant.id, tenant.user.id, today(), tenant.user.name, n));
+  await env.DB.batch(stmts);
 }
 
 // Vrátí dotazy, které kvůli chybě AI neproběhly. Pokud šly nad limit tarifu, vrátí je mezi dokoupené.
-export async function refundAi(env, tenantId, n = 1) {
+export async function refundAi(env, tenantId, n = 1, userId = null) {
   if (n <= 0) return;
   const t = await env.DB.prepare('SELECT plan, plan_until, plan_segments, ai_limit FROM tenants WHERE id = ?1').bind(tenantId).first();
   const stmts = [env.DB.prepare('UPDATE ai_usage SET calls = MAX(calls - ?3, 0) WHERE tenant_id = ?1 AND day = ?2').bind(tenantId, today(), n)];
+  if (userId) stmts.push(env.DB.prepare('UPDATE ai_usage_members SET calls = MAX(calls - ?4, 0) WHERE tenant_id = ?1 AND user_id = ?2 AND day = ?3').bind(tenantId, userId, today(), n));
   if (t) {
     const { limit, period } = aiLimitFor(effectivePlan(t).plan, t.ai_limit);
     const u = await getUsage(env, tenantId);
@@ -190,7 +197,7 @@ export async function withAi(env, tenant, fn) {
   try {
     return await fn();
   } catch (e) {
-    await refundAi(env, tenant.id, 1);
+    await refundAi(env, tenant.id, 1, tenant.user && tenant.user.id);
     throw e;
   }
 }

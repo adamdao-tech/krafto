@@ -1,8 +1,8 @@
 // Tým: pozvánky a členové účtu. tenantId je vždy ze session majitele, u přijetí pozvánky z ní samotné.
-import { HttpError, uid, now, str } from './util.js';
+import { HttpError, uid, now, str, today } from './util.js';
 import { hashPassword, isAdminEmail, newSecretToken, hashToken, hitLimit } from './auth.js';
 import { OWNER, ROLES } from './access.js';
-import { effectivePlan, teamSeats } from './plans.js';
+import { effectivePlan, teamSeats, aiLimitFor } from './plans.js';
 import { emailOk } from './mail.js';
 
 const INVITE_TTL = 48 * 3600000;
@@ -26,9 +26,24 @@ async function readAccess(env, tenantId, b) {
   return { all: 0, companies: ids };
 }
 
+// Kdo kolik použil AI tento a minulý měsíc. Kdo už v týmu není, v rozpisu zůstává, jinak by nesedl součet.
+async function aiByMember(env, tenantId) {
+  const month = `${today().slice(0, 8)}01`, prev = new Date(`${month}T12:00:00Z`);
+  prev.setUTCMonth(prev.getUTCMonth() - 1);
+  const { results } = await env.DB.prepare(
+    `SELECT a.user_id AS id, COALESCE((SELECT NULLIF(u.name, '') FROM users u WHERE u.id = a.user_id), MAX(a.name)) AS name,
+            SUM(CASE WHEN a.day >= ?2 THEN a.calls ELSE 0 END) AS month, SUM(CASE WHEN a.day < ?2 THEN a.calls ELSE 0 END) AS last,
+            NOT EXISTS (SELECT 1 FROM memberships m WHERE m.tenant_id = ?1 AND m.user_id = a.user_id) AS gone
+       FROM ai_usage_members a WHERE a.tenant_id = ?1 AND a.day >= ?3 GROUP BY a.user_id ORDER BY month DESC, last DESC`
+  ).bind(tenantId, month, prev.toISOString().slice(0, 10)).all();
+  return results.map((x) => ({ ...x, gone: !!x.gone }));
+}
+
 export async function teamOverview(env, session) {
   const t = now();
-  const [max, { results: members }, { results: invites }] = await Promise.all([
+  const tenant = await env.DB.prepare('SELECT plan, plan_until, plan_segments, ai_limit FROM tenants WHERE id = ?1').bind(session.tenantId).first();
+  const [ai, max, { results: members }, { results: invites }] = await Promise.all([
+    aiByMember(env, session.tenantId),
     seatsOf(env, session.tenantId),
     env.DB.prepare(
       `SELECT u.id, u.email, u.name, u.last_login, m.role, m.created, m.all_companies,
@@ -40,6 +55,7 @@ export async function teamOverview(env, session) {
   const waiting = invites.filter((i) => i.expires > t);
   return {
     seats: { max, used: members.length + waiting.length },
+    ai: { ...aiLimitFor(effectivePlan(tenant).plan, tenant.ai_limit), used: ai.reduce((n, x) => n + x.month, 0), people: ai },
     members: members.map((m) => ({ ...access(m), roleName: m.role === OWNER ? 'Majitel' : (ROLES[m.role] || { name: m.role }).name, me: m.id === session.userId })),
     invites: invites.map((i) => ({ ...access(i), expired: i.expires <= t })),
   };
