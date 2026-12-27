@@ -1,15 +1,15 @@
 """Faktury a platby řemeslníka: záloha a doplatek, stavy, izolace účtů a balíček pro účetní."""
 import csv, datetime, io, subprocess, sys, time, zipfile
 from concurrent.futures import ThreadPoolExecutor
-from helpers import B, FAILS, client, ok, sql
+from helpers import B, FAILS, client, ok, sql, today as den
 
 run = int(time.time())
 PW = 'Tajne-heslo-123'
 A, X = client(f'10.41.{run % 250}.1'), client(f'10.41.{run % 250}.2')
 for n, c in (('fa', A), ('fx', X)):
-    ok(c.post(B + '/api/auth/register', json={'email': f'{n}{run}@x.cz', 'password': PW}).status_code == 201, f'registrace {n}')
+    ok(c.post(B + '/api/auth/register', json={'terms': True, 'email': f'{n}{run}@x.cz', 'password': PW}).status_code == 201, f'registrace {n}')
 sql("UPDATE tenants SET plan = 'tester'")
-today = datetime.date.today()
+today = datetime.date.fromisoformat(den())
 day = lambda n: (today + datetime.timedelta(days=n)).isoformat()
 firm = lambda c, name, **k: c.post(B + '/api/companies', json={'name': name, 'ico': '27082440', 'bank_account': '2102075758/2010', **k}).json()['id']
 F1, F2 = firm(A, 'Ploty A', vat_payer=1), firm(A, 'Druhá firma')
@@ -148,7 +148,7 @@ ok(any(n.startswith('uctenky/') for n in z.namelist()) and b'file_key' not in z.
 
 print('--- 5. Výdaje Krafta v adminu')
 reg = client(f'10.41.{run % 250}.3')
-reg.post(B + '/api/auth/register', json={'email': f'adm{run}@x.cz', 'password': PW})
+reg.post(B + '/api/auth/register', json={'terms': True, 'email': f'adm{run}@x.cz', 'password': PW})
 sql("DELETE FROM users WHERE email = 'boss@x.cz'")
 sql(f"UPDATE users SET email = 'boss@x.cz' WHERE email = 'adm{run}@x.cz'")
 ADM = client(f'10.41.{run % 250}.3')

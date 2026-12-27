@@ -12,6 +12,7 @@ python3 tests/features_test.py   # balíčky AI, upozornění na útratu, dvouf�
 python3 tests/flows_test.py
 python3 tests/billing_test.py    # limity požadavků (Rate Limiting) a fakturace Krafta v adminu
 python3 tests/support_test.py    # zkušební verze na 14 dní a podpora s tikety
+python3 tests/dph_test.py        # plátce/neplátce DPH na dokladu a portál podpory v prohlížeči (potřebuje Playwright)
 python3 tests/ai_test.py         # převod cen s DPH při importu ceníku počítá aplikace
 #   tests/mimo_obor.js – dotazy mimo zakázky na skutečném modelu, spouští se ručně v konzoli na dev.krafto.cz (po změně modelu nebo pokynů)
 python3 tests/kits_test.py       # sady položek pod zkratkou: výpočet, izolace účtů, AI, výměna ceníku
@@ -20,6 +21,11 @@ python3 tests/account_test.py    # správa účtů, prodloužení zkušební ver
 python3 tests/income_test.py     # faktury, platby a podklady pro účetní
 python3 tests/ownmail_test.py    # odeslání nabídky z vlastní pošty (potřebuje Playwright)
 python3 tests/landing_test.py    # ukázka podle oboru na úvodní stránce (potřebuje Playwright)
+python3 tests/zaloha_verze_test.py # záloha, verze nabídky u zákazníka a referenční výpočet (Playwright, pdftotext)
+python3 tests/tester_ux_test.py  # první spuštění, otázky AI, položky mimo ceník, počítadla, přeplatek (Playwright)
+python3 tests/soubeh_test.py     # výpadek připojení, víc oken najednou, dvojklik, konec a změna tarifu (Playwright)
+python3 tests/tarif_test.py      # změna tarifu uprostřed období: výpočet, platba, přechod, obrazovka (Node, Playwright)
+python3 tests/qa4_test.py        # ověření e-mailu, datum nabídky, historie odeslání, připomínky ve všech stavech, ceník a kotvy (Node, Playwright, pdftotext)
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:

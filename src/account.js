@@ -1,6 +1,6 @@
 // Export všech dat účtu (ZIP) a smazání účtu. tenantId sem předává jen volající ze session (řemeslník)
 // nebo z adminové cesty, nikdy z těla požadavku.
-import { HttpError, now } from './util.js';
+import { HttpError, now, dayCz } from './util.js';
 import { zipStream } from './zip.js';
 import { csv } from './csv.js';
 
@@ -8,12 +8,12 @@ const enc = new TextEncoder();
 
 // Tabulky s daty účtu. Nová tabulka s tenant_id patří i sem (hlídá to tests/account_test.py).
 // Pořadí je pořadí mazání: nejdřív to, co na ostatní odkazuje.
-export const TENANT_TABLES = ['payments', 'expenses', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'companies', 'email_log', 'subscriptions'];
+export const TENANT_TABLES = ['quote_versions', 'payments', 'expenses', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'companies', 'email_log', 'subscriptions'];
 
 // ---------- Export ----------
 
 const safe = (s, max = 60) => String(s || '').replace(/[^\p{L}\p{N}._ -]+/gu, '-').replace(/^[.\s]+/, '').slice(0, max) || 'soubor';
-const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : '');
+const day = (ms) => (ms ? dayCz(ms) : '');
 
 async function* exportFiles(env, tenantId) {
   const rows = {};

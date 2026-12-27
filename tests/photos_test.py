@@ -22,7 +22,7 @@ with sync_playwright() as p:
     pg.on('console', lambda m: errs.append(m.text) if 'Content Security' in m.text else None)
     pg.goto(B + '/app')
     call = lambda m, u, d=None: pg.evaluate("async ([m,u,d]) => { const r = await fetch(u, {method: m, headers: {'content-type': 'application/json'}, body: d ? JSON.stringify(d) : undefined}); return r.json(); }", [m, u, d])
-    call('POST', '/api/auth/register', {'email': f'fotky{run}@x.cz', 'password': 'Tajne-heslo-123'})
+    call('POST', '/api/auth/register', {'terms': True, 'email': f'fotky{run}@x.cz', 'password': 'Tajne-heslo-123'})
     ids = [(lambda q: (q.get('quote') or q)['id'])(call('POST', '/api/quotes', {'title': t})) for t in ('S fotkami', 'Bez fotek')]
     count = lambda i: len(call('GET', f'/api/quotes/{ids[i]}')['quote']['files'])
 

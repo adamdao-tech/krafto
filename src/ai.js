@@ -265,12 +265,27 @@ const INTAKE_SCHEMA = {
           name: { type: 'string', description: 'Název položky (u ceníkové položky přesně podle ceníku).' },
           unit: { type: 'string' },
           qty: { type: 'number', description: 'Množství v jednotce položky.' },
+          kind: { type: 'string', enum: ['prace', 'material', 'beton', 'doprava', 'nevim'], description: 'Druh položky: prace = práce a služby, material = věci, které se kupují, beton, doprava. Když si nejsi jistý, nevim.' },
           reason: { type: 'string', description: 'Krátce, z čeho množství vychází (např. „30 m plotu / pole 2,5 m + 1“).' },
         },
-        required: ['item_no', 'name', 'unit', 'qty', 'reason'],
+        required: ['item_no', 'name', 'unit', 'qty', 'kind', 'reason'],
       },
     },
-    questions: { type: 'array', items: { type: 'string' }, description: 'Nejvýš 4 krátké otázky na údaje, které výrazně mění množství nebo cenu.' },
+    questions: {
+      type: 'array',
+      description: 'Nejvýš 6 krátkých otázek na údaje, které mění množství nebo cenu, od nejdůležitější.',
+      items: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Otázka, krátce a srozumitelně (např. „Jak dlouhý je plot?“).' },
+          type: { type: 'string', enum: ['number', 'yesno', 'choice', 'text'], description: 'number = číslo s jednotkou, yesno = ano/ne, choice = výběr z options, text = jen když nejde nic z toho.' },
+          unit: { type: 'string', description: 'Jednotka u number (m, m2, cm, ks, km), jinak prázdné.' },
+          options: { type: 'array', items: { type: 'string' }, description: '2 až 5 krátkých možností u choice, jinak prázdné pole. Možnost „Nevím“ nepřidávej, aplikace ji nabízí sama.' },
+          important: { type: 'boolean', description: 'true, když se bez odpovědi nedá spočítat hlavní část zakázky.' },
+        },
+        required: ['text', 'type', 'unit', 'options', 'important'],
+      },
+    },
   },
   required: ['off_topic', 'summary', 'lines', 'questions'],
 };
@@ -351,7 +366,17 @@ export async function planNeeds(env, { text, images, overview, trade, tradeHint 
   })).filter((n) => n.what);
 }
 
-export async function proposeLines(env, { text, images, catalog, kits = [], trade, tradeHint = '', tenantId, cache = false, model, effort, onUsage }) {
+// Otázky z modelu pro formulář v aplikaci. Co nemá platný tvar, spadne na obyčejné textové pole.
+export function cleanQuestions(list) {
+  return (Array.isArray(list) ? list : []).slice(0, 6).map((q) => {
+    const o = q && typeof q === 'object' ? q : { text: q };
+    const options = (Array.isArray(o.options) ? o.options : []).map((x) => String(x).trim().slice(0, 60)).filter((x, i, all) => x && !/^(nev[ií]m|nejsem si jist)/i.test(x) && all.indexOf(x) === i).slice(0, 5);
+    const type = o.type === 'choice' && options.length < 2 ? 'text' : ['number', 'yesno', 'choice'].includes(o.type) ? o.type : 'text';
+    return { text: String(o.text || '').trim().slice(0, 300), type, unit: type === 'number' ? String(o.unit || '').trim().slice(0, 10) : '', options: type === 'choice' ? options : [], important: o.important === true };
+  }).filter((q) => q.text);
+}
+
+export async function proposeLines(env, { text, images, answers = [], catalog, kits = [], trade, tradeHint = '', tenantId, cache = false, model, effort, onUsage }) {
   // Položky ceníku dostanou krátká pořadová čísla místo dlouhých ID (šetří zhruba polovinu tokenů).
   // Kategorie se vypisuje jen jako nadpis skupiny, ne u každé položky.
   let cat = null;
@@ -372,6 +397,7 @@ export async function proposeLines(env, { text, images, catalog, kits = [], trad
       type: 'text',
       text:
         `Popis zakázky od řemeslníka:\n${text || '(bez textu, jen fotky)'}\n\n` +
+        (answers.length ? `Odpovědi řemeslníka na doplňující otázky (platí víc než odhad z popisu, na nic z toho se už neptej):\n${answers.map((a) => `- ${a.q} ${a.a}`).join('\n')}\n\n` : '') +
         (kits.length ? kitsText(kits) : '') +
         'Navrhni položky nabídky. Používej položky z ceníku a jejich čísla; když nic nesedí, dej item_no 0. ' +
         'Množství spočítej z rozměrů v popisu a postup napiš do reason. ' +
@@ -381,7 +407,8 @@ export async function proposeLines(env, { text, images, catalog, kits = [], trad
         'Položku mimo ceník přidej jen tehdy, když by bez ní zakázka nešla udělat, a každou položku uveď jen jednou. ' +
         'Množství uváděj v jednotce položky z ceníku, tedy pytle a balení v kusech, ne v kilogramech. ' +
         'Rozměry z fotek jen odhaduj a označ „ověřte“. ' +
-        'Do questions dej nejvýš 4 nejdůležitější otázky, a to jen na údaje, které výrazně mění množství nebo cenu. Na nic, co jde rozumně odhadnout, se neptej.' +
+        'Do questions dej nejvýš 6 otázek, a to jen na údaje, které mění množství nebo cenu; na každý údaj zvlášť a tak, aby šlo odpovědět číslem, ano/ne nebo výběrem. Na nic, co jde rozumně odhadnout, se neptej. ' +
+        'Chybějící hlavní rozměr si nevymýšlej: zeptej se na něj a položky, které na něm závisí, spočítej jen tehdy, když ho jde odvodit.' +
         (tradeHint ? `\n\nObor řemeslníka: ${tradeHint}` : ''),
     },
   ];

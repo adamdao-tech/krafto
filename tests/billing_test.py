@@ -25,9 +25,9 @@ else:
 # Účty: zákazník A a B, admin
 A, Bc, ADM = client('10.7.1.1'), client('10.7.1.2'), client('10.7.1.3')
 ea, eb = f'fakta{run}@x.cz', f'faktb{run}@x.cz'
-ok(A.post(B + '/api/auth/register', json={'email': ea, 'password': PW, 'companyName': '=HYPERLINK("x")'}).status_code == 201, 'registrace A')
-ok(Bc.post(B + '/api/auth/register', json={'email': eb, 'password': PW}).status_code == 201, 'registrace B')
-ok(ADM.post(B + '/api/auth/register', json={'email': f'adm{run}@x.cz', 'password': PW}).status_code == 201, 'registrace admina')
+ok(A.post(B + '/api/auth/register', json={'terms': True, 'email': ea, 'password': PW, 'companyName': '=HYPERLINK("x")'}).status_code == 201, 'registrace A')
+ok(Bc.post(B + '/api/auth/register', json={'terms': True, 'email': eb, 'password': PW}).status_code == 201, 'registrace B')
+ok(ADM.post(B + '/api/auth/register', json={'terms': True, 'email': f'adm{run}@x.cz', 'password': PW}).status_code == 201, 'registrace admina')
 sql("DELETE FROM users WHERE email = 'boss@x.cz'")
 sql(f"UPDATE users SET email = 'boss@x.cz' WHERE email = 'adm{run}@x.cz'")
 ADM = client('10.7.1.3')

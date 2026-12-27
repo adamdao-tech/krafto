@@ -4,6 +4,7 @@
 // Zkušební verze platí TRIAL_DAYS dní od registrace (tenants.trial_until), pak nejde založit nabídku ani použít AI.
 import { HttpError, today, now } from './util.js';
 import { sendMail, mailReady, escHtml } from './mail.js';
+import { planAt } from './schedule.js';
 
 export const PLANS = {
   free:   { name: 'Zkušební', quotes: 3, aiTotal: 15, aiMonth: null, companies: 1 },
@@ -47,7 +48,7 @@ export const PACK_PLANS = ['profi', 'tym'];
 // a nic z databáze.
 export function publicPlans() {
   return {
-    trial: { days: TRIAL_DAYS, quotes: PLANS.free.quotes, ai: PLANS.free.aiTotal },
+    trial: { days: TRIAL_DAYS, quotes: PLANS.free.quotes, ai: PLANS.free.aiTotal, mails: MAIL_LIMITS.freeTotal },
     plans: PAID.map((id) => ({
       id, name: PLANS[id].name, aiMonth: PLANS[id].aiMonth, companies: PLANS[id].companies,
       packs: PACK_PLANS.includes(id), prices: { ...PRICES[id] },
@@ -58,15 +59,22 @@ export function publicPlans() {
 export const isPack = (k) => Object.prototype.hasOwnProperty.call(PACKS, k);
 export const productName = (k) => (isPack(k) ? PACKS[k].name : PLANS[k] ? PLANS[k].name : k);
 
-// Skutečný tarif účtu: zaplacený tarif po datu plan_until propadne do zkušební verze.
-export function effectivePlan(plan, until) {
+// Skutečný tarif účtu (řádek z tenants): po konci zaplaceného úseku naváže další, a když žádný není, propadne do zkušební verze.
+export function effectivePlan(row) {
+  const { plan, until, next } = planAt(row);
   const key = planKey(plan);
   const expired = PAID.includes(key) && !!until && until < today();
-  return { plan: expired ? 'free' : key, stored: key, until: until || null, expired };
+  return { plan: expired ? 'free' : key, stored: key, until: until || null, expired, next };
 }
 
 // Odeslání nabídek e-mailem: zkušební verze celkem, ostatní za den.
 export const MAIL_LIMITS = { freeTotal: 3, perDay: 40 };
+
+// Kolik e-mailů účet z Krafta odeslal: ve zkušební verzi se počítají všechny, i ty poslané sobě a připomínky.
+export async function mailsSent(env, tenantId, since = 0) {
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_log WHERE tenant_id = ?1 AND status = 'sent' AND created >= ?2").bind(tenantId, since).first();
+  return r.n;
+}
 
 const UPGRADE = 'Pro pokračování si vyberte tarif, napište nám na kontakt@krafto.cz.';
 
@@ -101,7 +109,7 @@ async function budgetAlert(env, kind, spentUsd, budget) {
     if (!res.meta.changes) return;
     const to = String(env.ALERT_EMAIL || 'kontakt@krafto.cz').trim();
     const what = kind === 'ai100'
-      ? `Denní rozpočet AI (${budget} USD) je vyčerpaný. Do půlnoci UTC AI zákazníkům nepoběží.`
+      ? `Denní rozpočet AI (${budget} USD) je vyčerpaný. Do půlnoci AI zákazníkům nepoběží.`
       : `Útrata za AI dnes přešla polovinu denního rozpočtu: ${spentUsd.toFixed(2)} z ${budget} USD.`;
     const html = `<p>${escHtml(what)}</p><p>Kdo AI používá nejvíc, najdete v adminu v části Účty. Rozpočet mění proměnná AI_GLOBAL_DAILY_USD ve wrangler.jsonc.</p>`;
     await sendMail(env, { to: [to], fromName: 'Krafto', subject: kind === 'ai100' ? 'Krafto: denní rozpočet AI vyčerpán' : 'Krafto: útrata AI přešla 50 % denního stropu', html, text: `${what}\nKdo AI používá nejvíc, najdete v adminu v části Účty.` });
@@ -161,10 +169,10 @@ export async function useAi(env, tenant, n = 1) {
 // Vrátí dotazy, které kvůli chybě AI neproběhly. Pokud šly nad limit tarifu, vrátí je mezi dokoupené.
 export async function refundAi(env, tenantId, n = 1) {
   if (n <= 0) return;
-  const t = await env.DB.prepare('SELECT plan, plan_until, ai_limit FROM tenants WHERE id = ?1').bind(tenantId).first();
+  const t = await env.DB.prepare('SELECT plan, plan_until, plan_segments, ai_limit FROM tenants WHERE id = ?1').bind(tenantId).first();
   const stmts = [env.DB.prepare('UPDATE ai_usage SET calls = MAX(calls - ?3, 0) WHERE tenant_id = ?1 AND day = ?2').bind(tenantId, today(), n)];
   if (t) {
-    const { limit, period } = aiLimitFor(effectivePlan(t.plan, t.plan_until).plan, t.ai_limit);
+    const { limit, period } = aiLimitFor(effectivePlan(t).plan, t.ai_limit);
     const u = await getUsage(env, tenantId);
     const back = Math.min(n, Math.max(0, (period === 'total' ? u.aiTotal : u.aiMonth) - limit));
     if (back > 0) stmts.push(env.DB.prepare('UPDATE tenants SET ai_extra = ai_extra + ?2 WHERE id = ?1').bind(tenantId, back));

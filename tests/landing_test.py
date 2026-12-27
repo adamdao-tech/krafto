@@ -52,6 +52,48 @@ with sync_playwright() as p:
             pg.reload(); pg.locator('#demoTrades button').nth(8 if w == 768 else 0).click()
             pg.locator('#ukazka').screenshot(path=f'/tmp/l{w}.png')
             pg.evaluate('scrollTo(0,0)'); pg.screenshot(path=f'/tmp/t{w}.png')
+    for w in (390, 1280):
+        for path, need in (('podminky', 'Zrušení a vrácení peněz'), ('soukromi', 'Údaje vašich zákazníků'), ('', 'Kolik Krafto stojí'), ('status', 'Stav služby')):
+            pg = b.new_page(viewport={'width': w, 'height': 900})
+            r = pg.goto(f'{B}/{path}')
+            foot = pg.inner_text('.site-foot')
+            ok(r.status == 200 and need in pg.inner_text('main'), f'{w} px: /{path} se zobrazí')
+            ok('Adam Salač, IČO 30410827' in foot and 'Obchodní podmínky' in foot and 'Ochrana osobních údajů' in foot, f'{w} px: /{path} má v patičce provozovatele a odkazy')
+            ok(not pg.evaluate('document.documentElement.scrollWidth > innerWidth'), f'{w} px: /{path} nepřetéká')
+            if len(sys.argv) > 1: pg.screenshot(path=f'/tmp/sh/p{w}{path}.png', full_page=path in ('podminky', 'soukromi'))
+            pg.close()
+    pg = b.new_page()
+    pg.goto(f'{B}/podminky')
+    links = sorted(set(pg.eval_on_selector_all('main a[href^="/"]', 'x => x.map(a => a.getAttribute("href"))')))
+    for l in links:
+        pg.goto(B + l)
+        ok('#' not in l or pg.locator('#' + l.split('#')[1]).count() == 1, f'odkaz {l} vede na existující místo')
+    for w in (390, 1280):
+        pg.set_viewport_size({'width': w, 'height': 900})
+        for name, path in (('Obchodní podmínky', '/podminky'), ('Ochrana osobních údajů', '/soukromi'), ('Reklamace', '/podminky#reklamace')):
+            pg.goto(B)
+            pg.click(f'.site-foot a:text-is("{name}")')
+            pg.wait_for_url(B + path)
+            ok(pg.locator('main.legal').count() == 1, f'{w} px: klik v patičce na „{name}“ otevře {path}')
+        pg.goto(f'{B}/app')
+        with pg.expect_popup() as pop:
+            pg.click('.app-foot a[href="/podminky"]')
+        ok('/podminky' in pop.value.url, f'{w} px: podmínky jdou otevřít i z aplikace')
+        pop.value.close()
+    pg = b.new_page()
+    pg.goto(f'{B}/app#/registrace')
+    pg.wait_for_selector('.auth #regTrade')
+    ok(pg.locator('.auth a[href="/podminky"]').count() == 1 and pg.locator('.auth a[href="/soukromi"]').count() == 1, 'registrace odkazuje na podmínky a ochranu údajů')
+    pg.fill('.auth input[name=name]', 'Test'); pg.fill('.auth input[name=email]', 'bez-souhlasu@x.cz'); pg.fill('.auth input[name=password]', 'Tajne-heslo-123')
+    pg.click('.auth button[type=submit]')
+    pg.wait_for_selector('#authErr:not(:empty)')
+    ok('obchodními podmínkami' in pg.inner_text('#authErr'), 'bez potvrzení podmínek se účet nezaloží')
+    ext = []
+    pg.on('request', lambda r: ext.append(r.url) if not r.url.startswith((B, 'data:', 'blob:')) else None)
+    for path in ('', 'app', 'podminky'):
+        pg.goto(f'{B}/{path}'); pg.wait_for_timeout(800)
+    ok(not ext, f'web nevolá cizí servery ({ext[:2]})')
+    ok(pg.evaluate("document.fonts.check('700 20px Archivo', 'Řč') && [...document.fonts].some((f) => f.status === 'loaded')"), 'písmo se načte od nás i s českými znaky')
     b.close()
 print(f'\n{len(FAILS)} chyb')
 sys.exit(1 if FAILS else 0)

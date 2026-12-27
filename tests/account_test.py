@@ -1,18 +1,18 @@
 """Správa účtů v adminu, prodloužení zkušební verze, komu se ozvat, export a smazání účtu, verze ceníku."""
 import datetime, io, json, sys, time, zipfile
-from helpers import B, FAILS, client, ok, sql
+from helpers import B, FAILS, client, ok, sql, today
 
 run = int(time.time())
 net = f'10.{run % 250}.{(run // 250) % 250}'
 PW = 'Tajne-heslo-123'
-day = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+day = today
 ms = lambda n: int((time.time() + n * 86400) * 1000)
 JPG = b'\xff\xd8\xff\xe0' + b'krafto' * 200
 
 
 def reg(name, i):
     c = client(f'{net}.{i}')
-    r = c.post(B + '/api/auth/register', json={'email': f'{name}{run}@x.cz', 'password': PW, 'name': name, 'companyName': f'Firma {name}'})
+    r = c.post(B + '/api/auth/register', json={'terms': True, 'email': f'{name}{run}@x.cz', 'password': PW, 'name': name, 'companyName': f'Firma {name}'})
     assert r.status_code == 201, r.text
     return c
 

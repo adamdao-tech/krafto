@@ -16,20 +16,36 @@ export const ibanOf = (c) => (c && String(c.iban || '').replace(/\s/g, '').toUpp
 
 export const vsOf = (number) => String(number || '').replace(/\D/g, '').slice(0, 10);
 
-// Záloha: první „NN %“ v textu platebních podmínek (např. „70 % předem…“).
-export function depositOf(terms, total) {
+// ---------- Záloha ----------
+// Záloha je samostatné nastavení nabídky (deposit_type, deposit_value). Text platebních podmínek na výpočet nemá vliv.
+// Jen nabídky z doby před tímto nastavením (deposit_type NULL) ji dál čtou z textu, aby se hotové doklady samy nezměnily.
+export const DEPOSIT_TYPES = ['none', 'percentage', 'fixed'];
+export function legacyDeposit(terms) {
   const m = /(\d+(?:[.,]\d+)?)\s*%/.exec(String(terms || ''));
   const pct = m ? Number(m[1].replace(',', '.')) : 0;
-  if (!(pct > 0 && pct < 100) || !(total > 0)) return null;
-  return { pct, amount: Math.round((total * pct) / 100) };
+  return pct > 0 && pct < 100 ? { type: 'percentage', value: pct } : { type: 'none', value: 0 };
 }
+export const depositSet = (q) => (DEPOSIT_TYPES.includes(q.deposit_type) ? { type: q.deposit_type, value: Number(q.deposit_value) || 0 } : legacyDeposit(q.payment_terms));
+
+// Záloha a doplatek vždy dají přesně konečnou cenu. Procentuální záloha se zaokrouhluje na celé koruny,
+// pevná se nemění; když je vyšší než cena, vrací se over a doklad nejde poslat. Stejný výpočet má public/app.js.
+export function depositOf(q, totalRaw) {
+  const total = cents(totalRaw), set = depositSet(q);
+  if (set.type === 'none' || !(set.value > 0) || !(total > 0)) return null;
+  const pct = set.type === 'percentage' ? Math.min(100, set.value) : null;
+  const amount = pct == null ? cents(set.value) : Math.min(total, Math.round((total * pct) / 10000) * 100);
+  if (!(amount > 0)) return null;
+  return { type: set.type, pct, amount: amount / 100, rest: Math.max(0, total - amount) / 100, over: amount > total };
+}
+const cents = (n) => Math.round((Number(n) || 0) * 100);
 
 // Kolik zbývá na faktuře po odečtení toho, co zákazník zaplatil nejpozději v den vystavení (záloha).
 // Pozdější platby už vystavený doklad nemění. Méně než koruna = zaplaceno.
 export function dueOf(total, prepaid) {
   const paid = Math.max(0, Math.round((Number(prepaid) || 0) * 100) / 100);
   const left = Math.round(((Number(total) || 0) - paid) * 100) / 100;
-  return { paid, left: left < 1 && paid > 0 ? 0 : left };
+  // Přeplatek (over) hlásíme až od koruny, hotovost se zaokrouhluje.
+  return { paid, left: left < 1 && paid > 0 ? 0 : left, over: left <= -1 ? -left : 0 };
 }
 
 // Text pro QR platbu (formát SPAYD, který čtou české bankovní aplikace).

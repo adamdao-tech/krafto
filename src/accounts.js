@@ -21,7 +21,7 @@ export const GROUPS = ['paying', 'trial', 'ended', 'tester', 'pending', 'blocked
 async function allAccounts(env) {
   const day = today();
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.name, t.status, t.ai_limit, t.ai_extra, t.quote_extra, t.plan, t.plan_until, t.trial_until, t.contacted_at, t.created,
+    `SELECT t.id, t.name, t.status, t.ai_limit, t.ai_extra, t.quote_extra, t.plan, t.plan_until, t.plan_segments, t.trial_until, t.contacted_at, t.created,
             u.email, u.name AS person, u.email_verified, COALESCE(u.last_login, t.created) AS last_login,
             COALESCE(a.calls, 0) AS ai_month, COALESCE(a.calls_today, 0) AS ai_today, COALESCE(a.cost, 0) AS ai_cost_month_uusd
        FROM tenants t
@@ -32,9 +32,9 @@ async function allAccounts(env) {
                     FROM ai_usage WHERE day >= ?2 GROUP BY tenant_id) a ON a.tenant_id = t.id
       ORDER BY t.created DESC`
   ).bind(day, day.slice(0, 8) + '01').all();
-  return results.map((t) => {
-    const ep = effectivePlan(t.plan, t.plan_until);
-    return { ...t, group: groupOf(t, ep), effective: ep.plan, expired: ep.expired, ends: PAID.includes(ep.stored) ? t.plan_until : ep.plan === 'free' ? t.trial_until : null };
+  return results.map(({ plan_segments, ...t }) => {
+    const ep = effectivePlan({ ...t, plan_segments });
+    return { ...t, group: groupOf(t, ep), effective: ep.plan, expired: ep.expired, ends: PAID.includes(ep.stored) ? (ep.next.at(-1) || { to: ep.until }).to : ep.plan === 'free' ? t.trial_until : null };
   });
 }
 
@@ -106,9 +106,9 @@ export async function grant(env, id, b) {
   const n = (v, max) => Math.min(max, Math.max(0, Math.round(num(v))));
   const days = n(b.days, 90), quotes = n(b.quotes, 100), ai = n(b.ai, 1000);
   if (!days && !quotes && !ai) throw new HttpError(400, 'Vyplňte, co chcete přidat.');
-  const t = await env.DB.prepare('SELECT plan, plan_until, trial_until, quote_extra FROM tenants WHERE id = ?1').bind(id).first();
+  const t = await env.DB.prepare('SELECT plan, plan_until, plan_segments, trial_until, quote_extra FROM tenants WHERE id = ?1').bind(id).first();
   if (!t) throw new HttpError(404, 'Účet nenalezen.');
-  const free = effectivePlan(t.plan, t.plan_until).plan === 'free';
+  const free = effectivePlan(t).plan === 'free';
   if ((days || quotes) && !free) throw new HttpError(400, 'Účet má placený nebo testovací tarif. Přidat mu jdou jen AI dotazy.');
   const from = t.trial_until && t.trial_until > today() ? t.trial_until : today();
   let extra = t.quote_extra;
@@ -132,7 +132,7 @@ export async function outreach(env) {
   for (const t of all) {
     if (t.group === 'tester') pick.push({ ...t, why: 'tester' });
     else if (PAID.includes(t.plan) && t.plan_until) {
-      if (t.plan_until <= addDays(day, 14) && t.plan_until >= addDays(day, -30)) pick.push({ ...t, why: 'plan' });
+      if (t.ends <= addDays(day, 14) && t.ends >= addDays(day, -30)) pick.push({ ...t, why: 'plan' });
     } else if (t.effective === 'free' && t.trial_until && t.trial_until <= addDays(day, 3)) {
       if (t.trial_until >= addDays(day, -14)) pick.push({ ...t, why: 'trial' });
     } else if (t.group === 'trial' && t.created < t0 - 2 * 86400000) pick.push({ ...t, why: 'idle' });

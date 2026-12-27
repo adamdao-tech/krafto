@@ -20,13 +20,35 @@ class H(BaseHTTPRequestHandler):
             bad_step = 'selze-hledani' in texts
             data = {'needs': 'x' if bad_step else [{'what': 'plotový panel 3D 153 cm antracit', 'search': ['panel 3D 1530 RAL 7016']}, {'what': 'sloupky', 'search': ['sloupek 60x40']}]}
         elif 'Ceník řemeslníka' in texts:
-            data = {'summary': 'Plot', 'lines': [{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': 2, 'reason': 'r'}], 'questions': []}
+            data = {'summary': 'Plot', 'lines': [{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': 2, 'kind': 'prace', 'reason': 'r'}], 'questions': []}
             data['off_topic'] = 'mimo-obor' in texts
             if 'mimo-obor' in texts:  # nejhorší případ: model dotaz označí, ale stejně na něj odpoví
                 data.update(lines=[{'item_no': 0, 'name': 'RECEPT mouka 250 g', 'unit': 'g', 'qty': 250, 'reason': 'RECEPT pečte'}], questions=['RECEPT chcete kakao?'])
             if 'obklad-material' in texts:
                 data['lines'] = [{'item_no': 0, 'name': 'Obklad 30×60 – materiál', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'},
                                  {'item_no': 0, 'name': 'Penetrace podkladu stěn', 'unit': 'm²', 'qty': 25.1, 'reason': 'r'}]
+            if 'otazky-ploty' in texts:  # položky mimo ceník a otázky, po odpovědi se množství dopočítá
+                ans = re.search(r'Jak dlouhý je plot\? ([\d,]+) m', texts)
+                n = float(ans.group(1).replace(',', '.')) if ans else 0
+                data['lines'] = ([{'item_no': 1, 'name': 'X', 'unit': 'ks', 'qty': n, 'kind': 'prace', 'reason': 'z odpovědi'}] if n else []) + [
+                    {'item_no': 0, 'name': 'Příchytka panelu zelená', 'unit': 'ks', 'qty': 39, 'kind': 'material', 'reason': 'odhad, ověřte'},
+                    {'item_no': 0, 'name': 'Neznámá věc', 'unit': 'ks', 'qty': 1, 'kind': 'nevim', 'reason': 'r'}]
+                data['questions'] = [] if n else [
+                    {'text': 'Jak dlouhý je plot?', 'type': 'number', 'unit': 'm', 'options': [], 'important': True},
+                    {'text': 'Chcete podhrabové desky?', 'type': 'yesno', 'unit': '', 'options': [], 'important': False},
+                    {'text': 'Jaký je terén?', 'type': 'choice', 'unit': '', 'options': ['Rovina', 'Svah'], 'important': False},
+                    {'text': 'Výběr bez možností', 'type': 'choice', 'unit': '', 'options': [], 'important': False}]
+            if 'elektro-kancelar' in texts:  # druhý návrh vypínač přejmenuje jen při odpovědi „Některé…“
+                more = 'Některé ve vícenásobných' in texts
+                again = 'rámečcích? ' in texts
+                row = lambda name, qty, kind: {'item_no': 0, 'name': name, 'unit': 'ks', 'qty': qty, 'kind': kind, 'reason': 'podle popisu'}
+                data['lines'] = [row('Vypínač bílý řazení 1 včetně rámečku' if more else 'Vypínač bílý řazení 1', 1, 'material'), row('Montáž vypínače řazení 1', 1, 'prace')]
+                data['lines'] += [row('Bezdrátový domovní zvonek (tlačítko + přijímač do zásuvky)' if more else 'Bezdrátový domovní zvonek', 1, 'material')]
+                data['lines'] += [] if again else [row('Krabice pod omítku', 1, 'material')]
+                data['questions'] = [{'text': 'Jsou zásuvky samostatně, nebo ve vícenásobných rámečcích?', 'type': 'choice', 'unit': '', 'options': ['Všechny samostatně', 'Některé ve vícenásobných rámečcích', 'Nevím'], 'important': False}]
+            if 'chodba-dlazba' in texts:  # bez šířky nejde nic spočítat, jen se zeptá
+                data['lines'] = []
+                data['questions'] = [{'text': 'Jak široká je chodba?', 'type': 'number', 'unit': 'm', 'options': [], 'important': True}]
             f = re.search(r'najdi: (.+)', texts)
             if f:  # vrátí čísla položek, které v poslaném výběru opravdu jsou
                 rows = dict((r.split(' | ')[1], int(r.split(' | ')[0])) for r in re.findall(r'^\d+ \| .+$', texts, re.M))

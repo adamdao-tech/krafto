@@ -3,13 +3,13 @@
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md).
 """
 import sys, time
-from helpers import ok, sql, client, FAILS, B
+from helpers import ok, sql, client, FAILS, B, today
 
 PW = 'heslo-bezpecne-1'
 run = str(int(time.time()))[-6:]
 net = f'10.{int(run) % 200 + 20}.{int(run) // 230 % 250 + 1}'
 A = client(f'{net}.7')
-ok(A.post(B + '/api/auth/register', json={'email': f'aitest{run}@x.cz', 'password': PW}).status_code == 201, 'registrace')
+ok(A.post(B + '/api/auth/register', json={'terms': True, 'email': f'aitest{run}@x.cz', 'password': PW}).status_code == 201, 'registrace')
 
 
 def imp(text):
@@ -64,9 +64,9 @@ ok(l[1]['name'] == 'Penetrace podkladu' and l[1]['unit_price'] == 35, 'podobný 
 
 print('--- 6. Všechny tarify mají stejnou AI')
 import datetime
-day = lambda n: (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+day = today
 L = client(f'{net}.8')
-L.post(B + '/api/auth/register', json={'email': f'uroven{run}@x.cz', 'password': PW})
+L.post(B + '/api/auth/register', json={'terms': True, 'email': f'uroven{run}@x.cz', 'password': PW})
 level = lambda: L.post(B + '/api/ai/intake', json={'text': 'plot', 'images': [], 'plan': 'tym'}).json()['summary']
 want = level()
 ok(want.startswith('claude-'), f'zkušební verze: {want}')
@@ -78,7 +78,7 @@ ok('claude' not in A.get(B + '/api/plans').text, 'veřejný ceník neuvádí mod
 
 print('--- 7. Velký ceník (2 000 položek)')
 V = client(f'{net}.9')
-V.post(B + '/api/auth/register', json={'email': f'velky{run}@x.cz', 'password': PW})
+V.post(B + '/api/auth/register', json={'terms': True, 'email': f'velky{run}@x.cz', 'password': PW})
 big = [{'name': f'{t} výška {1000 + h * 10} mm {c}', 'category': t, 'unit': 'ks', 'price': 100 + h, 'kind': 'material'}
        for t in ('Plotový panel 3D', 'Plotový panel 2D', 'Sloupek 60×40', 'Sloupek 80×60', 'Branka') for h in range(100) for c in ('pozink', 'RAL 6005', 'RAL 7016', 'RAL 8017')]
 big += [{'name': n, 'category': 'Ostatní', 'unit': u, 'price': 50, 'kind': k} for n, u, k in (('Montáž plotu', 'bm', 'prace'), ('Beton pytel 25 kg', 'pytel', 'beton'), ('Doprava', 'km', 'doprava'))]

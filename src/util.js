@@ -1,9 +1,10 @@
 // Drobné pomocné funkce sdílené celým Workerem.
 
 export class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -46,4 +47,7 @@ export function bufToBase64(buf) {
   return btoa(bin);
 }
 
-export const today = () => new Date().toISOString().slice(0, 10);
+// Kalendářní den v Česku (RRRR-MM-DD). Worker běží v UTC, takže by po půlnoci hodinu až dvě ukazoval včerejšek.
+const DAY_CZ = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit' });
+export const dayCz = (ms) => { const p = Object.fromEntries(DAY_CZ.formatToParts(new Date(ms)).map((x) => [x.type, x.value])); return `${p.year}-${p.month}-${p.day}`; };
+export const today = () => dayCz(Date.now());

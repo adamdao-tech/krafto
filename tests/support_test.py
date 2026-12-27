@@ -3,18 +3,18 @@
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md).
 """
 import datetime, io, sys, time
-from helpers import ok, sql, client, FAILS, B
+from helpers import ok, sql, client, FAILS, B, today as den
 
 PW = 'heslo-bezpecne-1'
 run = str(int(time.time()))[-6:]
 net = f'10.{int(run) % 200 + 20}.{int(run) // 200 % 250 + 1}'
-today = datetime.date.today()
+today = datetime.date.fromisoformat(den())
 
 A, X, ADM = client(f'{net}.1'), client(f'{net}.2'), client(f'{net}.3')
 ea, ex = f'podpa{run}@x.cz', f'podpx{run}@x.cz'
-ok(A.post(B + '/api/auth/register', json={'email': ea, 'password': PW}).status_code == 201, 'registrace A')
-ok(X.post(B + '/api/auth/register', json={'email': ex, 'password': PW}).status_code == 201, 'registrace X')
-ok(ADM.post(B + '/api/auth/register', json={'email': f'adm{run}@x.cz', 'password': PW}).status_code == 201, 'registrace admina')
+ok(A.post(B + '/api/auth/register', json={'terms': True, 'email': ea, 'password': PW}).status_code == 201, 'registrace A')
+ok(X.post(B + '/api/auth/register', json={'terms': True, 'email': ex, 'password': PW}).status_code == 201, 'registrace X')
+ok(ADM.post(B + '/api/auth/register', json={'terms': True, 'email': f'adm{run}@x.cz', 'password': PW}).status_code == 201, 'registrace admina')
 sql("DELETE FROM users WHERE email = 'boss@x.cz'")
 sql(f"UPDATE users SET email = 'boss@x.cz' WHERE email = 'adm{run}@x.cz'")
 ADM = client(f'{net}.3')
@@ -90,6 +90,27 @@ ok(ADM.post(B + f"/api/admin/tickets/{t['id']}/status", json={'status': 'uzavren
 ok(ADM.post(B + f"/api/admin/tickets/{t['id']}/status", json={'status': 'smazano'}).status_code == 400, 'neplatný stav → 400')
 r = ADM.post(B + f"/api/admin/tickets/{t['id']}/reply", json={'body': 'Ještě doplním.', 'close': True}).json()
 ok(r['status'] == 'uzavreno', 'odpověď s uzavřením')
+
+ok(client('10.61.1.1').post(B + '/api/auth/register', json={'email': 'nesouhlas@x.cz', 'password': PW}).status_code == 400, 'registrace bez souhlasu s podmínkami neprojde')
+print('--- 4b. Portál podpory: druh požadavku, nepřečtené odpovědi, vyřešení')
+r = A.post(B + '/api/tickets', data={'subject': 'Faktura za tarif', 'body': 'Kde ji najdu?', 'email': ea, 'category': 'platby'})
+t2 = r.json()['ticket']
+ok(r.status_code == 201 and t2['category'] == 'platby' and t2['unread'] is False, 'tiket má druh a nic nepřečteného')
+ok(A.post(B + '/api/tickets', data={'subject': 'Jiný druh', 'body': 'x', 'email': ea, 'category': 'hack'}).json()['ticket']['category'] == 'dotaz', 'neznámý druh spadne na „dotaz“')
+A.get(B + f"/api/tickets/{t['id']}")
+ok(A.get(B + '/api/me').json()['unreadTickets'] == 0, 'po přečtení nemá řemeslník nepřečtené odpovědi')
+ADM.post(B + f"/api/admin/tickets/{t2['id']}/reply", json={'body': 'V Předplatném.'})
+ok(A.get(B + '/api/me').json()['unreadTickets'] == 1 and X.get(B + '/api/me').json()['unreadTickets'] == 0, 'odpověď se počítá jako nepřečtená jen svému účtu')
+ok(X.get(B + f"/api/tickets/{t2['id']}").status_code == 404 and A.get(B + '/api/me').json()['unreadTickets'] == 1, 'cizí účet příznak nesmaže')
+ADM.get(B + f"/api/admin/tickets/{t2['id']}")
+ok(A.get(B + '/api/me').json()['unreadTickets'] == 1, 'otevření správcem příznak nesmaže')
+A.get(B + f"/api/tickets/{t2['id']}")
+ok(A.get(B + '/api/me').json()['unreadTickets'] == 0, 'otevření řemeslníkem příznak smaže')
+ok(X.post(B + f"/api/tickets/{t2['id']}/resolve").status_code == 404, 'cizí účet tiket nevyřeší')
+ok(A.get(B + f"/api/tickets/{t2['id']}").json()['ticket']['status'] == 'odpovezeno', 'cizí pokus stav nezměnil')
+ok(A.post(B + f"/api/tickets/{t2['id']}/resolve").json().get('status') == 'uzavreno', 'řemeslník označí tiket za vyřešený')
+A.post(B + f"/api/tickets/{t2['id']}/messages", data={'body': 'Ještě něco.'})
+ok(A.get(B + f"/api/tickets/{t2['id']}").json()['ticket']['status'] == 'nova', 'další zpráva vyřešený tiket otevře')
 
 print('--- 5. Přihlášení telefonu QR kódem')
 ok(client(f'{net}.7').post(B + '/api/auth/device-link').status_code == 401, 'kód pro telefon jde vytvořit jen přihlášený')
