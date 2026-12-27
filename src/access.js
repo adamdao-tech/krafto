@@ -76,6 +76,13 @@ export const RULES = {
   'DELETE /api/expenses/:id': 'expenses expense',
   'GET /api/expenses/:id/file': 'expenses expense',
 
+  'GET /api/team': 'team',
+  'POST /api/team/invites': 'team',
+  'POST /api/team/invites/:id/resend': 'team',
+  'DELETE /api/team/invites/:id': 'team',
+  'PUT /api/team/members/:id': 'team',
+  'DELETE /api/team/members/:id': 'team',
+
   'GET /api/account/export': 'account',
   'POST /api/account/delete': 'account',
   'GET /api/billing': 'billing',

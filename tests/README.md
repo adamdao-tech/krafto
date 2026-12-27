@@ -28,6 +28,7 @@ python3 tests/tarif_test.py      # změna tarifu uprostřed období: výpočet, 
 python3 tests/qa4_test.py        # ověření e-mailu, datum nabídky, historie odeslání, připomínky ve všech stavech, ceník a kotvy (Node, Playwright, pdftotext)
 python3 tests/qa5_test.py        # rozepsaná úhrada na faktuře, částka k úhradě v panelu, víc firem v přehledech a v editoru (Playwright)
 python3 tests/tym_test.py        # tým: oprávnění role Kolega na každé cestě API, oddělení firem, konec tarifu, odebrání (Node)
+python3 tests/tym_pozvanky_test.py # tým: pozvánky (48 hodin, jednou, odvolání, plný tým), změna firem, odebrání člena
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:

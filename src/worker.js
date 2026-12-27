@@ -16,7 +16,7 @@ import { czIban, discountOf, dueOf, depositSet, legacyDeposit, DEPOSIT_TYPES } f
 import { snapshotOf, fromVersion, latestVersion, getVersion, listVersions, assertSendable, ensureVersion, publishVersion, acceptVersion, restoreVersion, docState } from './versions.js';
 import { sendMail, mailReady, layout, escHtml, emailOk, mailButton } from './mail.js';
 import { addMonths, planAt, remaining, schedule, changeOptions } from './schedule.js';
-import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, mailsSent, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
+import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, mailsSent, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed, teamSeats } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
 import { pickCatalog, matchByName, overview } from './catalog.js';
@@ -28,6 +28,7 @@ import { exportZip, deleteAccount, purgeFiles, purgePending, unpaidInvoices } fr
 import { listPayments, prepaidOf, readDeposit, addPayment, deletePayment, invoiceOverview, invoiceState, accountantZip, platformZip } from './income.js';
 import { tenantScope, platformScope, storageUsed, listExpenses, saveExpense, deleteExpense, expenseFile } from './expenses.js';
 import { ruleFor, authorize, isOwner, can, allowedCompanies, companiesJson, companyOk } from './access.js';
+import { teamOverview, createInvite, renewInvite, revokeInvite, dropInvite, inspectInvite, acceptInvite, updateMember, removeMember } from './team.js';
 import { newSecret, verifyTotp, otpUri, newRecoveryCodes, hashRecovery } from './totp.js';
 
 // ---------- Nastavení účtu ----------
@@ -364,13 +365,14 @@ route('POST', '/api/auth/logout', async ({ env, request, secure }) => {
 const planNext = (info) => info.next.map((s) => ({ ...s, name: PLANS[s.plan].name }));
 
 route('GET', '/api/me', async ({ env, session }) => {
-  const [{ name, settings, status, plan, planInfo, aiLimit, aiExtra, quoteExtra, trialUntil }, usage, tk, un] = await Promise.all([
+  const [{ name, settings, status, plan, planInfo, aiLimit, aiExtra, quoteExtra, trialUntil }, usage, tk, un, people] = await Promise.all([
     getSettings(env, session.tenantId),
     getUsage(env, session.tenantId),
     // Správce vidí v menu počet tiketů, které čekají na odpověď.
     session.isAdmin ? env.DB.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = 'nova'").first() : null,
     // Řemeslník vidí u podpory počet odpovědí, které ještě neotevřel. Kolega jen u svých požadavků.
     env.DB.prepare('SELECT COUNT(*) AS n FROM tickets WHERE tenant_id = ?1 AND unread = 1 AND (?2 IS NULL OR user_id = ?2)').bind(session.tenantId, isOwner(session) ? null : session.userId).first(),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM memberships WHERE tenant_id = ?1').bind(session.tenantId).first(),
   ]);
   const p = PLANS[plan];
   const openTickets = tk ? tk.n : undefined;
@@ -385,6 +387,9 @@ route('GET', '/api/me', async ({ env, session }) => {
       mails: plan === 'free' ? { limit: MAIL_LIMITS.freeTotal, used: await mailsSent(env, session.tenantId) } : null,
       trialUntil: plan === 'free' ? trialUntil : null, trialOver: plan === 'free' ? trialOver(trialUntil) : false,
     },
+    // Podle toho aplikace ukáže nebo skryje části obrazovek; server si každou cestu hlídá sám (src/access.js).
+    can: Object.fromEntries(['company', 'settings', 'billing', 'team', 'account', 'pricesDelete', 'costs'].map((k) => [k, can(session, k)])),
+    team: { seats: teamSeats(env, plan), members: people.n },
     mail: !!env.EMAIL,
     openTickets,
     unreadTickets: un.n,
@@ -1204,6 +1209,68 @@ route('POST', '/api/admin/tenants/:id/contacted', async ({ env, request, params 
   if (!res.meta.changes) throw new HttpError(404, 'Účet nenalezen.');
   return json({ ok: true });
 }, { admin: true });
+
+// ---------- Tým: pozvánky a členové (src/team.js) ----------
+
+async function sendInviteMail(env, session, account, inv, isNew) {
+  const who = session.name || session.email, url = `${appUrl(env)}/app#/pozvanka/${inv.token}`;
+  try {
+    await sendMail(env, {
+      to: [inv.email], fromName: 'Krafto', replyTo: session.email, subject: `${who} vás zve do Krafta`,
+      html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br><b>${escHtml(who)}</b> (${escHtml(session.email)}) vás zve do účtu <b>${escHtml(account)}</b> v aplikaci Krafto. Budete v něm společně dělat cenové nabídky a faktury.</p>
+        ${mailButton(url, 'Přijmout pozvánku')}<p style="margin:0;color:#5B656B;font-size:13px;">Odkaz platí 48 hodin a jde použít jen jednou, nikomu ho neposílejte dál. Pokud odesílatele neznáte, e-mail ignorujte.</p>`,
+        'Krafto, cenové nabídky pro řemeslníky. Dotazy na kontakt@krafto.cz.'),
+      text: `${who} (${session.email}) vás zve do účtu ${account} v aplikaci Krafto.\n\nPozvánku přijmete tady:\n${url}\n\nOdkaz platí 48 hodin a jde použít jen jednou. Pokud odesílatele neznáte, e-mail ignorujte.`,
+    });
+  } catch (e) {
+    if (isNew) await dropInvite(env, session.tenantId, inv.id);
+    throw e;
+  }
+  return { id: inv.id, email: inv.email, expires: inv.expires };
+}
+
+function canInvite(env, session) {
+  if (env.TEAM_ENABLED !== '1') throw new HttpError(404, 'Nenalezeno.');
+  if (!session.verified) throw new HttpError(403, 'Nejdřív potvrďte svůj e-mail v Nastavení, pak můžete zvát kolegy.', 'unverified');
+  if (!mailReady(env)) throw new HttpError(503, 'Odesílání e-mailů teď nefunguje. Zkuste to prosím později.');
+}
+
+route('GET', '/api/team', async ({ env, session }) => json(await teamOverview(env, session)));
+
+route('POST', '/api/team/invites', async ({ env, request, session }) => {
+  canInvite(env, session);
+  const inv = await createInvite(env, session, await readJson(request));
+  const { name } = await getSettings(env, session.tenantId);
+  return json({ invite: await sendInviteMail(env, session, name, inv, true) }, 201);
+});
+
+route('POST', '/api/team/invites/:id/resend', async ({ env, session, params }) => {
+  canInvite(env, session);
+  const inv = await renewInvite(env, session, params.id);
+  const { name } = await getSettings(env, session.tenantId);
+  return json({ invite: await sendInviteMail(env, session, name, inv) });
+});
+
+route('DELETE', '/api/team/invites/:id', async ({ env, session, params }) => { await revokeInvite(env, session.tenantId, params.id); return json({ ok: true }); });
+
+route('PUT', '/api/team/members/:id', async ({ env, request, session, params }) => { await updateMember(env, session.tenantId, params.id, await readJson(request)); return json({ ok: true }); });
+
+route('DELETE', '/api/team/members/:id', async ({ env, session, params }) => { await removeMember(env, session.tenantId, params.id); return json({ ok: true }); });
+
+// Pozvaný člověk: kdo a kam ho zve, a založení přístupu. Odkaz jde jen v těle požadavku, v adrese je ve fragmentu.
+route('POST', '/api/auth/invite', async ({ env, request }) => {
+  const b = await readJson(request);
+  await hitLimit(env, `inviteip:${clientIp(request)}`, 60, 3600000, 'Příliš mnoho pokusů. Zkuste to za hodinu.');
+  return json(await inspectInvite(env, b.token));
+}, { auth: false });
+
+route('POST', '/api/auth/invite/accept', async ({ env, request, secure }) => {
+  const b = await readJson(request);
+  await hitLimit(env, `inviteip:${clientIp(request)}`, 60, 3600000, 'Příliš mnoho pokusů. Zkuste to za hodinu.');
+  const m = await acceptInvite(env, b);
+  await destroySession(env, request);
+  return json({ ok: true }, 201, { 'set-cookie': await createSession(env, m.userId, m.tenantId, secure) });
+}, { auth: false });
 
 // ---------- Export a smazání účtu ----------
 

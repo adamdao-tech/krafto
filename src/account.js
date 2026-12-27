@@ -8,7 +8,7 @@ const enc = new TextEncoder();
 
 // Tabulky s daty účtu. Nová tabulka s tenant_id patří i sem (hlídá to tests/account_test.py).
 // Pořadí je pořadí mazání: nejdřív to, co na ostatní odkazuje.
-export const TENANT_TABLES = ['quote_versions', 'payments', 'expenses', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'member_companies', 'companies', 'email_log', 'subscriptions'];
+export const TENANT_TABLES = ['quote_versions', 'payments', 'expenses', 'quote_lines', 'kit_items', 'kits', 'files', 'ticket_messages', 'tickets', 'quotes', 'price_items', 'invites', 'member_companies', 'companies', 'email_log', 'subscriptions'];
 
 // ---------- Export ----------
 
@@ -19,7 +19,7 @@ async function* exportFiles(env, tenantId) {
   const rows = {};
   for (const t of [...TENANT_TABLES, 'platform_invoices', 'ai_usage']) {
     const { results } = await env.DB.prepare(`SELECT * FROM ${t} WHERE tenant_id = ?1`).bind(tenantId).all();
-    rows[t] = results.map(({ tenant_id, ...r }) => r);
+    rows[t] = results.map(({ tenant_id, token_hash, ...r }) => r);
   }
   const tenant = await env.DB.prepare('SELECT name, settings, plan, plan_until, trial_until, created FROM tenants WHERE id = ?1').bind(tenantId).first();
   const { results: users } = await env.DB.prepare(
