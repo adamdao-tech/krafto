@@ -455,7 +455,7 @@ async function viewInvoices(company = (S.inv && S.inv.company) || '') {
       ${tile('Zbývá zaplatit', t.open)}${tile('Z toho po splatnosti', t.late, t.late > 0)}${tile('Přijato tento měsíc', t.month)}${tile('Přijato letos', t.year)}
     </div>
     <div id="invList"></div>
-    ${accountantBox({ firstYear: r.firstYear, companies: c.companies, note: 'Výdaje jsou nepovinné, zapíšete je v záložce <a href="#/vydaje">Výdaje</a>.' })}` : `<div class="section empty"><h2>Zatím žádná faktura</h2>
+    ${accountantBox({ firstYear: r.firstYear, companies: c.companies, company, note: 'Výdaje jsou nepovinné, zapíšete je v záložce <a href="#/vydaje">Výdaje</a>.' })}` : `<div class="section empty"><h2>Zatím žádná faktura</h2>
       <p>Fakturu vystavíte z nabídky: otevřete ji a dole přepněte na Faktura.</p><a class="btn" href="#/nabidky">Otevřít nabídky</a></div>`}`);
   if (r.invoices.length || company) renderInvoices();
 }
@@ -475,8 +475,12 @@ function renderInvoices() {
       : `<section class="section"><p class="muted">${!v.invoices.length ? 'Za tuhle firmu zatím žádná faktura není.' : v.show === 'paid' ? 'Zatím žádná zaplacená faktura. Platbu zapíšete po otevření faktury.' : 'Všechno je zaplacené.'}</p></section>`}`;
 }
 
-// Období pro účetní: měsíc, čtvrtletí nebo rok.
-function accountantBox({ firstYear, companies = [], admin = false, note }) {
+// Podklady za všechny firmy musí být výslovná volba, ať účetní jedné firmy omylem nedostane doklady druhé.
+const ALL_FIRMS = '*';
+const slug = (s) => fold(s).replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'firma';
+
+// Období pro účetní: měsíc, čtvrtletí nebo rok. company: firma, podle které je zrovna filtrovaný přehled.
+function accountantBox({ firstYear, companies = [], admin = false, note, company = '' }) {
   const y = new Date().getFullYear(), m = new Date().getMonth();
   const names = ['Leden', 'Únor', 'Březen', 'Duben', 'Květen', 'Červen', 'Červenec', 'Srpen', 'Září', 'Říjen', 'Listopad', 'Prosinec'];
   const p2 = (n) => String(n).padStart(2, '0');
@@ -492,10 +496,18 @@ function accountantBox({ firstYear, companies = [], admin = false, note }) {
     <h2>Podklady pro účetní</h2>
     <p class="muted">${admin ? 'Stáhne ZIP s fakturami za předplatné, výdaji a účtenkami. Stačí ho přeposlat.' : 'Stáhne ZIP s přijatými platbami, vystavenými fakturami, PDF faktur a zapsanými výdaji s účtenkami. Stačí ho přeposlat.'}</p>
     <div class="grid"><label>Období<select name="period">${group('Měsíc', opt)}${group('Čtvrtletí', quarters)}${group('Rok', years)}</select></label>
-      ${companies.length > 1 ? `<label>Firma<select name="company"><option value="">Všechny</option>${companies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>` : ''}</div>
+      ${companies.length > 1 ? `<label>Firma<select name="company"><option value="">Vyberte firmu…</option>${companies.map((c) => `<option value="${esc(c.id)}" ${c.id === company ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="${ALL_FIRMS}">Všechny firmy dohromady</option></select></label>` : ''}</div>
+    ${companies.length > 1 ? `<p class="acc-sum" aria-live="polite">${accSum((companies.find((c) => c.id === company) || {}).name, opt[0][1])}</p>` : ''}
     ${note ? `<p class="muted small">${note}</p>` : ''}
     <div class="row"><button class="primary" type="submit">Stáhnout podklady</button></div>
   </form>`;
+}
+
+// Co přesně se stáhne, ještě před kliknutím.
+const accSum = (firm, period) => (firm ? `Stáhne se: <b>${esc(firm)}</b>, ${esc(period.charAt(0).toLowerCase() + period.slice(1))}` : 'Vyberte firmu, pro kterou podklady jsou.');
+function renderAccSum(f) {
+  const el = $('.acc-sum', f), co = f.elements.company, per = f.elements.period;
+  if (el) el.innerHTML = accSum(co.value === ALL_FIRMS ? 'všechny firmy dohromady' : co.value && co.selectedOptions[0].text, per.selectedOptions[0].text);
 }
 
 async function downloadAccountant(f) {
@@ -503,11 +515,15 @@ async function downloadAccountant(f) {
   const btn = $('button[type=submit]', f);
   busy(btn, true, 'Připravuji…');
   try {
-    const res = await fetch(`${f.dataset.url}?${new URLSearchParams({ from, to, company: f.elements.company ? f.elements.company.value : '' })}`);
+    const co = f.elements.company ? f.elements.company.value : '';
+    if (f.elements.company && !co) throw new Error('Vyberte firmu, nebo „Všechny firmy dohromady“.');
+    // Název i obsah ZIPu musí odpovídat stejnému výběru, i když se během stahování změní.
+    const firm = !f.elements.company ? '' : co === ALL_FIRMS ? '-vsechny-firmy' : `-${slug(f.elements.company.options[f.elements.company.selectedIndex].text)}`;
+    const res = await fetch(`${f.dataset.url}?${new URLSearchParams({ from, to, company: co === ALL_FIRMS ? '' : co })}`);
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Podklady se nepodařilo připravit.');
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
-    a.href = url; a.download = `podklady-${from}-${to}.zip`; document.body.appendChild(a); a.click(); a.remove();
+    a.href = url; a.download = `podklady-${from}-${to}${firm}.zip`; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) { toast(e.message); }
   busy(btn, false);
@@ -4237,6 +4253,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.id === 'accQ') { clearTimeout(S.accTimer); S.accTimer = setTimeout(() => refreshAccounts({ q: el.value.trim() }), 250); return; }
   if (el.dataset.allfirms !== undefined) { $$('[name=company]', el.form).forEach((c) => { c.disabled = el.checked; if (el.checked) c.checked = true; }); return; }
+  if (el.form && el.form.dataset.form === 'accountant') { renderAccSum(el.form); return; }
   if (el.dataset.co === 'quoteCo') { S.quoteCo = el.value; return renderQuoteList(); }
   if (el.dataset.co === 'inv') { viewInvoices(el.value).catch((err) => { if (!(err instanceof Stale)) toast(err.message); }); return; }
   if (el.dataset.q && S.quote) {
