@@ -18,6 +18,10 @@ const full = (max) => new HttpError(409, `Tým je plný: v tarifu je ${max} lid�
 
 // Ke kterým firmám bude mít člen přístup. Firmy musí patřit tomuto účtu.
 async function readAccess(env, tenantId, b) {
+  // Bez firmy by „všechny“ znamenalo přístup ke každé, kterou majitel teprve přidá, aniž by o tom věděl.
+  if (!await env.DB.prepare('SELECT 1 FROM companies WHERE tenant_id = ?1 LIMIT 1').bind(tenantId).first()) {
+    throw new HttpError(400, 'Nejdřív přidejte firmu. Kolega dostane přístup ke konkrétním firmám.');
+  }
   if (b.all_companies === true) return { all: 1, companies: [] };
   const ids = [...new Set((Array.isArray(b.companies) ? b.companies : []).map((x) => str(x, 60)).filter(Boolean))].slice(0, 50);
   if (!ids.length) throw new HttpError(400, 'Vyberte aspoň jednu firmu.');

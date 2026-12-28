@@ -159,13 +159,26 @@ with sync_playwright() as p:
     ok('Petr Novák' not in a.locator('.people').first.inner_text() and 'už není v týmu' in a.inner_text('.ai-people'), 'odebraný zmizí ze seznamu, spotřeba AI zůstane')
     k.goto(f'{B}/app#/nabidky'); k.reload(); k.wait_for_selector('[name=password]')
     ok('Plot u lesa' not in k.inner_text('body'), 'odebraný skončí na přihlášení')
+    # Účet bez firmy: nejdřív firma, pak rovnou zpátky k pozvánce
+    nob = register('nova'); plan(nob, 'tym')
+    sql(f"UPDATE users SET email_verified = 1 WHERE id = '{nob.uid}'")
+    n = page(nob, ip='10.64.0.7')
+    go(n, 'tym'); n.click('[data-act=teamInvite]')
+    ok('zatím není žádná firma' in n.inner_text('#teamForm') and n.locator('[name=email]').count() == 0, 'bez firmy pozvat nejde a je napsané proč')
+    shot(n, '16-bez-firmy')
+    n.click('text=Přidat první firmu'); n.wait_for_selector('[data-form=company]')
+    ok('Zpět na Tým' in n.inner_text('main'), 'z formuláře firmy vede cesta zpátky')
+    n.fill('[name=name]', 'Alfa'); n.click('text=Uložit firmu'); n.wait_for_selector('#teamForm [name=email]')
+    n.fill('#teamForm [name=email]', e('alfa')); n.check('[name=costs_ok]'); n.click('text=Poslat pozvánku'); n.wait_for_selector('text=Čekající pozvánky')
+    i = team(nob)['invites'][0]
+    ok(not i['all_companies'] and len(i['companies']) == 1 and 'přístup: Alfa' in n.inner_text('main'), 'po uložení se pokračuje pozvánkou a kolega dostane jen tu firmu, ne i budoucí')
     bad = page(ip='10.64.0.5'); bad.goto(f'{B}/app#/pozvanka/{tok}'); bad.wait_for_selector('text=Pozvánku nejde použít')
     shot(bad, '15-neplatna')
     go(a, 'predplatne', '.plan-cards')
     ok('5 lidí v týmu včetně vás' in a.inner_text('.plan-cards'), 'v Předplatném je počet lidí')
     l = page(ip='10.64.0.6'); l.goto(B + '/'); l.wait_for_timeout(800)
     ok('Až 5 lidí v týmu' in l.inner_text('[data-plan=tym]') and 'v týmu' not in l.inner_text('[data-plan=profi]'), 'ceník na úvodní stránce uvádí lidi jen u tarifu Tým')
-    errs = [x for g in (a, b, k, m, bad, l) for x in g.errors]
+    errs = [x for g in (a, b, k, m, n, bad, l) for x in g.errors]
     ok(not errs, f'v prohlížeči žádná chyba {errs}')
     br.close()
 
