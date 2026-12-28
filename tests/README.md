@@ -26,6 +26,7 @@ python3 tests/tester_ux_test.py  # první spuštění, otázky AI, položky mimo
 python3 tests/soubeh_test.py     # výpadek připojení, víc oken najednou, dvojklik, konec a změna tarifu (Playwright)
 python3 tests/tarif_test.py      # změna tarifu uprostřed období: výpočet, platba, přechod, obrazovka (Node, Playwright)
 python3 tests/qa4_test.py        # ověření e-mailu, datum nabídky, historie odeslání, připomínky ve všech stavech, ceník a kotvy (Node, Playwright, pdftotext)
+python3 tests/qa6_test.py        # nálezy QA6: podklady pro účetní po firmách, název a obsah ZIPu, výdaje bez firmy (Playwright)
 python3 tests/qa5_test.py        # rozepsaná úhrada na faktuře, částka k úhradě v panelu, víc firem v přehledech a v editoru (Playwright)
 ```
 
