@@ -153,6 +153,7 @@ def pack(c, extra=''):
 names, text = pack(petr)
 ok(len([n for n in names if n.startswith('faktury/')]) == 1 and len([n for n in names if n.startswith('uctenky/')]) == 1 and 'Firma A' in text and 'Firma B' not in text and 'Zákazník B' not in text,
    'podklady pro účetní obsahují jen firmu A')
+ok('Firma: Firma A' in text and 'Více firem' not in text, 'Čtěte.txt kolegovi neprozradí, že má účet další firmy')
 ok(pack(petr, f'&company={FB}')[0] == 404, 'podklady za cizí firmu kolega nedostane')
 names, text = pack(boss)
 ok(len([n for n in names if n.startswith('faktury/')]) == 2, 'majitel má v podkladech obě firmy')

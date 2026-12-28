@@ -21,6 +21,12 @@ plan(stranger, 'tym')
 sql(f"UPDATE users SET email_verified = 1 WHERE id = '{stranger.uid}'")
 fx = stranger.post(f'{B}/api/companies', json={'name': 'Firma X'}).json()['id']
 
+empty = register('bezfirmy')
+plan(empty, 'tym')
+sql(f"UPDATE users SET email_verified = 1 WHERE id = '{empty.uid}'")
+r = [invite(empty, e('nic'))[0], invite(empty, e('nic'), all_companies=False, companies=[])[0], invite(empty, e('nic'), all_companies=False, companies=[fa])[0]]
+ok(all(x.status_code == 400 and 'Nejdřív přidejte firmu' in x.json()['error'] for x in r) and team(empty)['invites'] == [], 'bez jediné firmy pozvánka neodejde, ani s volbou všech firem')
+
 r = boss.post(f'{B}/api/team/invites', json={'email': e('a'), 'all_companies': True})
 ok(r.status_code == 400 and 'nákupní ceny' in r.json()['error'], 'bez potvrzení, že kolega uvidí nákupní ceny, pozvánka neodejde')
 ok(invite(boss, 'nesmysl')[0].status_code == 400, 'neplatný e-mail')

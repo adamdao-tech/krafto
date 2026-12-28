@@ -184,7 +184,7 @@ async function route() {
 
 // Po odhlášení nesmí v paměti zůstat data předchozího účtu.
 function forget() {
-  Object.assign(S, { invEdits: {}, backTo: null, quoteCo: '', inv: null, me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null, team: null });
+  Object.assign(S, { invEdits: {}, backTo: null, openInvite: false, quoteCo: '', inv: null, me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null, team: null });
   $('#tabs').hidden = false;
 }
 
@@ -455,7 +455,7 @@ async function viewInvoices(company = (S.inv && S.inv.company) || '') {
       ${tile('Zbývá zaplatit', t.open)}${tile('Z toho po splatnosti', t.late, t.late > 0)}${tile('Přijato tento měsíc', t.month)}${tile('Přijato letos', t.year)}
     </div>
     <div id="invList"></div>
-    ${accountantBox({ firstYear: r.firstYear, companies: c.companies, note: 'Výdaje jsou nepovinné, zapíšete je v záložce <a href="#/vydaje">Výdaje</a>.' })}` : `<div class="section empty"><h2>Zatím žádná faktura</h2>
+    ${accountantBox({ firstYear: r.firstYear, companies: c.companies, company, note: 'Výdaje jsou nepovinné, zapíšete je v záložce <a href="#/vydaje">Výdaje</a>.' })}` : `<div class="section empty"><h2>Zatím žádná faktura</h2>
       <p>Fakturu vystavíte z nabídky: otevřete ji a dole přepněte na Faktura.</p><a class="btn" href="#/nabidky">Otevřít nabídky</a></div>`}`);
   if (r.invoices.length || company) renderInvoices();
 }
@@ -475,8 +475,12 @@ function renderInvoices() {
       : `<section class="section"><p class="muted">${!v.invoices.length ? 'Za tuhle firmu zatím žádná faktura není.' : v.show === 'paid' ? 'Zatím žádná zaplacená faktura. Platbu zapíšete po otevření faktury.' : 'Všechno je zaplacené.'}</p></section>`}`;
 }
 
-// Období pro účetní: měsíc, čtvrtletí nebo rok.
-function accountantBox({ firstYear, companies = [], admin = false, note }) {
+// Podklady za všechny firmy musí být výslovná volba, ať účetní jedné firmy omylem nedostane doklady druhé.
+const ALL_FIRMS = '*';
+const slug = (s) => fold(s).replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'firma';
+
+// Období pro účetní: měsíc, čtvrtletí nebo rok. company: firma, podle které je zrovna filtrovaný přehled.
+function accountantBox({ firstYear, companies = [], admin = false, note, company = '' }) {
   const y = new Date().getFullYear(), m = new Date().getMonth();
   const names = ['Leden', 'Únor', 'Březen', 'Duben', 'Květen', 'Červen', 'Červenec', 'Srpen', 'Září', 'Říjen', 'Listopad', 'Prosinec'];
   const p2 = (n) => String(n).padStart(2, '0');
@@ -492,10 +496,18 @@ function accountantBox({ firstYear, companies = [], admin = false, note }) {
     <h2>Podklady pro účetní</h2>
     <p class="muted">${admin ? 'Stáhne ZIP s fakturami za předplatné, výdaji a účtenkami. Stačí ho přeposlat.' : 'Stáhne ZIP s přijatými platbami, vystavenými fakturami, PDF faktur a zapsanými výdaji s účtenkami. Stačí ho přeposlat.'}</p>
     <div class="grid"><label>Období<select name="period">${group('Měsíc', opt)}${group('Čtvrtletí', quarters)}${group('Rok', years)}</select></label>
-      ${companies.length > 1 ? `<label>Firma<select name="company"><option value="">Všechny</option>${companies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>` : ''}</div>
+      ${companies.length > 1 ? `<label>Firma<select name="company"><option value="">Vyberte firmu…</option>${companies.map((c) => `<option value="${esc(c.id)}" ${c.id === company ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="${ALL_FIRMS}">Všechny firmy dohromady</option></select></label>` : ''}</div>
+    ${companies.length > 1 ? `<p class="acc-sum" aria-live="polite">${accSum((companies.find((c) => c.id === company) || {}).name, opt[0][1])}</p>` : ''}
     ${note ? `<p class="muted small">${note}</p>` : ''}
     <div class="row"><button class="primary" type="submit">Stáhnout podklady</button></div>
   </form>`;
+}
+
+// Co přesně se stáhne, ještě před kliknutím.
+const accSum = (firm, period) => (firm ? `Stáhne se: <b>${esc(firm)}</b>, ${esc(period.charAt(0).toLowerCase() + period.slice(1))}` : 'Vyberte firmu, pro kterou podklady jsou.');
+function renderAccSum(f) {
+  const el = $('.acc-sum', f), co = f.elements.company, per = f.elements.period;
+  if (el) el.innerHTML = accSum(co.value === ALL_FIRMS ? 'všechny firmy dohromady' : co.value && co.selectedOptions[0].text, per.selectedOptions[0].text);
 }
 
 async function downloadAccountant(f) {
@@ -503,11 +515,15 @@ async function downloadAccountant(f) {
   const btn = $('button[type=submit]', f);
   busy(btn, true, 'Připravuji…');
   try {
-    const res = await fetch(`${f.dataset.url}?${new URLSearchParams({ from, to, company: f.elements.company ? f.elements.company.value : '' })}`);
+    const co = f.elements.company ? f.elements.company.value : '';
+    if (f.elements.company && !co) throw new Error('Vyberte firmu, nebo „Všechny firmy dohromady“.');
+    // Název i obsah ZIPu musí odpovídat stejnému výběru, i když se během stahování změní.
+    const firm = !f.elements.company ? '' : co === ALL_FIRMS ? '-vsechny-firmy' : `-${slug(f.elements.company.options[f.elements.company.selectedIndex].text)}`;
+    const res = await fetch(`${f.dataset.url}?${new URLSearchParams({ from, to, company: co === ALL_FIRMS ? '' : co })}`);
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Podklady se nepodařilo připravit.');
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
-    a.href = url; a.download = `podklady-${from}-${to}.zip`; document.body.appendChild(a); a.click(); a.remove();
+    a.href = url; a.download = `podklady-${from}-${to}${firm}.zip`; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) { toast(e.message); }
   busy(btn, false);
@@ -2270,7 +2286,7 @@ function companyForm(c) {
   const acc = S.me.tenant.name || '';
   c = c || { vat_payer: 0, is_default: S.companies.length ? 0 : 1, ...(S.companies.length ? {} : { name: acc.includes('@') ? '' : acc, email: S.me.user.email }) };
   render(`
-    <div class="head"><div><p class="muted">${S.backTo ? `<a href="#/nabidka/${esc(S.backTo.id)}" data-act="backToDoc">Zpět na nabídku ${esc(S.backTo.number)}</a>` : '<a href="#/firmy">Firmy</a>'}</p><h1>${c.id ? esc(c.name) : 'Nová firma'}</h1></div></div>
+    <div class="head"><div><p class="muted">${S.backTo && S.backTo.team ? '<a href="#/tym">Zpět na Tým</a>' : S.backTo ? `<a href="#/nabidka/${esc(S.backTo.id)}" data-act="backToDoc">Zpět na nabídku ${esc(S.backTo.number)}</a>` : '<a href="#/firmy">Firmy</a>'}</p><h1>${c.id ? esc(c.name) : 'Nová firma'}</h1></div></div>
     <form class="section" data-form="company" data-id="${esc(c.id || '')}">
       <div class="grid">
         <label>IČO<input name="ico" value="${esc(c.ico)}" inputmode="numeric" maxlength="8" autocomplete="off"></label>
@@ -2308,6 +2324,7 @@ async function submitCompany(form) {
     if (id) await api('PUT', `/api/companies/${id}`, data); else await api('POST', '/api/companies', data);
     toast('Firma uložena.');
     // Kdo přišel doplnit DIČ nebo účet z dokladu, vrátí se rovnou na něj.
+    if (S.backTo && S.backTo.team) { S.openInvite = true; location.hash = '#/tym'; return; }
     if (S.backTo) { const b = S.backTo; S.openDoc = b; location.hash = `#/nabidka/${b.id}`; return; }
     await goNextSetup('#/firmy');
   } catch (e) { $('#formErr').textContent = e.message; busy(btn, false); }
@@ -2326,6 +2343,8 @@ async function viewTeam() {
   const [t, c, me] = await fresh(Promise.all([api('GET', '/api/team'), api('GET', '/api/companies'), api('GET', '/api/me')]));
   S.team = t; S.companies = c.companies; S.me = me;
   renderTeam();
+  // Návrat po přidání první firmy: pokračuje se rovnou pozvánkou.
+  if (S.openInvite) { S.openInvite = false; if ($('[data-act=teamInvite]')) openInvite(); }
 }
 
 function renderTeam() {
@@ -2365,11 +2384,17 @@ function firmsFields(x) {
     <label class="check"><input type="checkbox" name="all" data-allfirms ${all ? 'checked' : ''}> Všechny, i ty, které přidám později</label></fieldset>`;
 }
 const readFirms = (f) => {
-  if (!f.elements.all) return S.companies.length ? { companies: S.companies.map((c) => c.id) } : { all_companies: true };
+  if (!f.elements.all) return { companies: S.companies.map((c) => c.id) };
   return f.elements.all.checked ? { all_companies: true } : { companies: $$('[name=company]:checked', f).map((x) => x.value) };
 };
 
 function openInvite() {
+  if (!S.companies.length) {
+    $('#teamForm').innerHTML = `<section class="section"><h2>Pozvat kolegu</h2>
+      <p>V účtu zatím není žádná firma. Kolega dostane přístup ke konkrétním firmám, proto nejdřív přidejte tu první.</p>
+      <div class="row"><a class="btn primary" href="#/firmy/nova" data-act="teamCompany">Přidat první firmu</a><button type="button" class="quiet" data-act="teamClose">Zrušit</button></div></section>`;
+    return;
+  }
   $('#teamForm').innerHTML = `<form class="section" data-form="teamInvite" novalidate>
     <h2>Pozvat kolegu</h2>
     <p class="muted">Pošleme mu odkaz, na kterém si nastaví jméno a heslo. Odkaz platí 48 hodin.</p>
@@ -4096,6 +4121,7 @@ const actions = {
     try { await api('POST', `/api/admin/tenants/${el.dataset.id}/contacted`, {}); li.remove(); toast('Hotovo, na 14 dní schováno.'); } catch (e) { toast(e.message); }
   },
   teamInvite: () => openInvite(),
+  teamCompany: () => { S.backTo = { team: true }; },
   teamAccess: (el) => openAccess(el.dataset.id),
   teamClose: () => { $('#teamForm').innerHTML = ''; },
   teamRemove: async (el) => {
@@ -4237,6 +4263,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.id === 'accQ') { clearTimeout(S.accTimer); S.accTimer = setTimeout(() => refreshAccounts({ q: el.value.trim() }), 250); return; }
   if (el.dataset.allfirms !== undefined) { $$('[name=company]', el.form).forEach((c) => { c.disabled = el.checked; if (el.checked) c.checked = true; }); return; }
+  if (el.form && el.form.dataset.form === 'accountant') { renderAccSum(el.form); return; }
   if (el.dataset.co === 'quoteCo') { S.quoteCo = el.value; return renderQuoteList(); }
   if (el.dataset.co === 'inv') { viewInvoices(el.value).catch((err) => { if (!(err instanceof Stale)) toast(err.message); }); return; }
   if (el.dataset.q && S.quote) {

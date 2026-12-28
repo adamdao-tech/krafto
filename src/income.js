@@ -105,23 +105,30 @@ export async function invoiceOverview(env, tenantId, company = '', allowed = nul
 
 const companyFields = ['name', 'ico', 'dic', 'street', 'city', 'zip', 'bank_account', 'iban', 'email', 'phone', 'vat_payer'];
 
-async function* accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to) {
+async function* accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to, company, allowed) {
   const by = new Map(inv.map((x) => [x.id, x]));
   const total = round2(pays.reduce((s, p) => s + p.amount, 0));
+  const { results: firms } = await env.DB.prepare('SELECT id, name FROM companies WHERE tenant_id = ?1').bind(tenantId).all();
+  // Kolega s jednou firmou nic nevybírá a o dalších firmách v účtu se z podkladů nedozví.
+  const mine = allowed ? firms.filter((c) => allowed.includes(c.id)) : firms;
+  const firm = company ? mine.find((c) => c.id === company) : allowed && mine.length === 1 && mine[0];
+  // Výdaj bez určené firmy jde do podkladů každé firmy, aby se neztratil. Účetní to musí vědět, jinak ho započítá víckrát.
+  const loose = company ? spent.filter((e) => !e.company_id).length : 0;
   yield { name: 'Čtěte.txt', data: new TextEncoder().encode([
-    `Podklady pro účetní za období ${dateCz(from)} až ${dateCz(to)}, z aplikace Krafto (krafto.cz).`, '',
+    `Podklady pro účetní za období ${dateCz(from)} až ${dateCz(to)}, z aplikace Krafto (krafto.cz).`,
+    ...(firm ? [`Firma: ${firm.name}`] : mine.length > 1 ? ['Více firem dohromady. Ke které firmě doklad patří, je v každé tabulce v posledních sloupcích.'] : []), '',
     `prijate-platby.csv: peníze přijaté v období, podle data platby (${pays.length} plateb).`,
     'vystavene-faktury.csv: faktury vystavené v období a kolik z nich je dosud zaplaceno.',
     'faktury: PDF faktur vystavených nebo zaplacených v období.', '',
     'Platby „při osobním setkání“ mohou podléhat evidenci tržeb (EET 2.0). Krafto je do EET neposílá.',
-    spent.length ? `vydaje.csv a složka uctenky: výdaje zapsané v období (${spent.length}) a jejich účtenky.` : 'Výdaje v tomhle období v Kraftu zapsané nejsou.', ''].join('\r\n')) };
+    spent.length ? `vydaje.csv a složka uctenky: výdaje zapsané v období (${spent.length}) a jejich účtenky.` : 'Výdaje v tomhle období v Kraftu zapsané nejsou.',
+    ...(loose ? ['', `POZOR, výdaje bez určené firmy: ${loose}. Ve vydaje.csv mají ve sloupci Firma „neurčeno“.`, 'Krafto je přidává do podkladů každé firmy, aby se neztratily. Ověřte, ke které firmě patří, a započítejte je jen jednou.'] : []), ''].join('\r\n')) };
   yield { name: 'prijate-platby.csv', data: csv(['Datum platby', 'Číslo faktury', 'Odběratel', 'IČO odběratele', 'Způsob platby', 'Při osobním setkání', 'Částka Kč', 'Dodavatel', 'IČO dodavatele'],
     [...pays.map((p) => { const q = by.get(p.quote_id) || {}; return [dateCz(p.paid_on), q.invoice_no, q.customer_name, q.customer_ico, METHODS[p.method], onSite(p.method) ? 'ano' : 'ne', p.amount, q.company, q.company_ico]; }),
       ['Celkem', '', '', '', '', '', total, '', '']]) };
   yield { name: 'vystavene-faktury.csv', data: csv(['Číslo faktury', 'Vystaveno', 'DUZP', 'Splatnost', 'Odběratel', 'IČO odběratele', 'Adresa odběratele', 'Předmět', 'Základ Kč', 'Sazba DPH %', 'DPH Kč', 'Celkem Kč', 'Zaplaceno Kč', 'Zbývá Kč', 'Dodavatel', 'IČO dodavatele'],
     inv.filter((q) => q.invoice_issued >= from && q.invoice_issued <= to).reverse().map((q) => [q.invoice_no, dateCz(q.invoice_issued), dateCz(q.invoice_duzp), dateCz(q.invoice_due), q.customer_name, q.customer_ico, q.customer_address, q.title,
       round2(q.subtotal - q.discount), q.vat_payer ? q.vat_rate : '', q.vat, q.total, q.paid, q.left, q.company, q.company_ico])) };
-  const { results: firms } = await env.DB.prepare('SELECT id, name FROM companies WHERE tenant_id = ?1').bind(tenantId).all();
   yield* expenseFiles(env, tenantScope(tenantId), spent, new Map(firms.map((c) => [c.id, c.name])));
   const companies = new Map();
   for (const x of pdfs) {
@@ -154,7 +161,7 @@ export async function accountantZip(env, tenantId, params, allowed = null) {
   const pdfs = inv.filter((x) => (x.invoice_issued >= from && x.invoice_issued <= to) || paidIds.has(x.id)).reverse();
   if (!pdfs.length && !spent.length) throw new HttpError(404, 'V tomhle období není žádná faktura, platba ani výdaj.');
   if (pdfs.length > MAX_PDF) throw new HttpError(400, `V období je ${pdfs.length} faktur, najednou jich jde stáhnout ${MAX_PDF}. Vyberte kratší období.`);
-  return zipStream(accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to));
+  return zipStream(accountantFiles(env, tenantId, inv, pays, pdfs, spent, from, to, company, allowed));
 }
 
 // Totéž pro provozovatele Krafta: faktury za předplatné a výdaje platformy.
