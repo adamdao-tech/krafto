@@ -2,7 +2,7 @@
 
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md), dev server spusťte s --test-scheduled.
 """
-import base64, gzip, hashlib, hmac, os, sqlite3, struct, subprocess, sys, time
+import base64, gzip, hashlib, hmac, os, sqlite3, struct, subprocess, sys, time, json, tempfile
 import requests
 
 B = 'http://127.0.0.1:8787'
@@ -128,6 +128,9 @@ P.post(B + '/api/items/bulk', json={'items': [{'name': f"Položka {i} s 'uvozovk
 count_items = sql('SELECT COUNT(*) AS n FROM price_items')[0]['n']
 ok(P.get(B + '/api/admin/storage').status_code in (403, 404), 'zákazník úložiště adminu neuvidí')
 ok(P.post(B + '/api/admin/backup').status_code in (403, 404), 'zákazník zálohu nespustí')
+kq = P.post(B + '/api/quotes').json()['id']; item = P.get(B + '/api/items').json()['items'][0]['id']
+ok(P.put(B + f'/api/quotes/{kq}', json={'title': 'Do zálohy', 'status': 'koncept', 'lines': [{'item_id': item, 'name': 'Práce', 'unit': 'ks', 'qty': 1, 'unit_price': 10, 'kind': 'prace'}]}).status_code == 200
+   and P.post(B + '/api/kits', json={'code': 'zal', 'name': 'Sada', 'unit': 'm', 'rows': [{'item_id': item, 'per_unit': 1, 'fixed': 0, 'round_up': False}]}).status_code == 201, 'nabídka a sada, které má záloha obsahovat')
 r = ADM.post(B + '/api/admin/backup')
 bk = r.json()
 ok(r.status_code == 200 and int(bk['rows']) > 10 and bk['weekly'], f"ruční záloha: {bk.get('rows')} řádků, {bk.get('gzBytes')} B gzip, týdenní {bk.get('weekly')}")
@@ -149,6 +152,21 @@ try:
     got = db.execute('SELECT COUNT(*), COUNT(DISTINCT id) FROM price_items').fetchone()
     ok(got == (count_items, count_items) and count_items >= 1200, f'záloha po částech má všechny položky a žádnou dvakrát ({got}, v databázi {count_items})')
     ok('totp_secret' in dump and 'ai_extra' in dump, 'záloha obsahuje i nové sloupce')
+    # Stejný postup jako v návodu v src/backup.js: D1 hlídá cizí klíče, takže záleží na pořadí tabulek a dat.
+    want = int(next(x for x in ADM.get(B + '/api/admin/storage').json()['backups'] if x['kind'] == 'daily')['meta']['rows'])
+    tables = [t for t, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+    children = sum(db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ('quote_lines', 'quote_versions', 'kit_items'))
+    ok(children > 0 and sum(db.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables) == want, f'v záloze jsou všechny řádky ({want}, z toho {children} navázaných na nabídky a sady)')
+    strict = sqlite3.connect(':memory:'); strict.execute('PRAGMA foreign_keys = ON')
+    strict.executescript(dump.replace('PRAGMA defer_foreign_keys = true;', ''))
+    ok(not strict.execute('PRAGMA foreign_key_check').fetchall(), 'odkazované řádky jsou v záloze dřív než ty, které na ně odkazují')
+    with tempfile.TemporaryDirectory() as tmp:
+        open(tmp + '/wrangler.jsonc', 'w').write(json.dumps({'name': 'obnova', 'compatibility_date': '2026-12-01', 'd1_databases': [{'binding': 'DB', 'database_name': 'obnova', 'database_id': 'obnova'}]}))
+        open(tmp + '/denni.sql', 'w', encoding='utf-8', newline='').write(dump)
+        d1 = lambda *a: subprocess.run([ROOT + '/node_modules/.bin/wrangler', 'd1', 'execute', 'obnova', '--local', *a], capture_output=True, text=True, cwd=tmp)
+        r = d1('--file', 'denni.sql')
+        n = d1('--json', '--command', 'SELECT (SELECT COUNT(*) FROM price_items) AS items, (SELECT COUNT(*) FROM quote_lines) AS lines')
+        ok(r.returncode == 0 and json.loads(n.stdout)[0]['results'][0] == {'items': count_items, 'lines': db.execute('SELECT COUNT(*) FROM quote_lines').fetchone()[0]}, f'záloha jde obnovit do D1 podle návodu' + ('' if r.returncode == 0 else ': ' + r.stderr[-300:]))
 except Exception as e:
     ok(False, f'obnova zálohy: {e}')
 stale = lambda: len(sql("SELECT id FROM error_log WHERE path = 'cron:backup'"))

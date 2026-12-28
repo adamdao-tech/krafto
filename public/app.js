@@ -34,6 +34,7 @@ const S = {
   kits: [], kitTips: [],
   itemFilter: '',
   save: { timer: null, running: false, again: false },
+  invEdits: {}, // rozepsané údaje faktury podle nabídky, ať nezmizí při přepnutí záložky nebo doplnění firmy
 };
 
 class ApiError extends Error { constructor(status, msg, code) { super(msg); this.status = status; this.code = code; } }
@@ -139,6 +140,7 @@ async function route() {
   if (lo) lo.title = `Odhlásit se (${S.me.user.email})`;
   document.body.classList.toggle('admin', isAdmin);
   const [, view, id, sub] = (location.hash.slice(1) || '/nabidky').split('/');
+  if (view !== 'firmy') S.backTo = null;
   if (view !== 'podpora') S.lastPage = location.hash || '#/nabidky';
   if (S.me.tenant.status !== 'active' && !isAdmin && view !== 'podpora') return viewInactive();
   if (view === 'registrace' || view === 'prihlaseni') { hideSetupBar(); return viewSignedIn(view); }
@@ -168,7 +170,7 @@ async function route() {
 
 // Po odhlášení nesmí v paměti zůstat data předchozího účtu.
 function forget() {
-  Object.assign(S, { me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null });
+  Object.assign(S, { invEdits: {}, backTo: null, quoteCo: '', inv: null, me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null });
   $('#tabs').hidden = false;
 }
 
@@ -382,24 +384,36 @@ function aiLeft() {
 const aiLeftText = () => { const n = aiLeft(); return `Použije 1 dotaz na AI, ${n > 1 && n < 5 ? 'zbývají' : 'zbývá'} ${pocet(n, 'dotaz', 'dotazy', 'dotazů')}.`; };
 
 async function viewQuotes() {
-  const [q, su] = await fresh(Promise.all([api('GET', '/api/quotes'), api('GET', '/api/setup').catch(() => null), refreshMe()]));
-  S.quotes = q.quotes;
+  const [q, su, c] = await fresh(Promise.all([api('GET', '/api/quotes'), api('GET', '/api/setup').catch(() => null), api('GET', '/api/companies'), refreshMe()]));
+  S.quotes = q.quotes; S.companies = c.companies;
+  if (!S.companies.some((x) => x.id === S.quoteCo)) S.quoteCo = '';
   if (su) S.setup = su;
   render(`
     ${S.quotes.length ? docTabs('nabidky') : ''}
     <div class="head">
-      <div><h1>Nabídky</h1>${S.quotes.length ? `<p class="muted">${S.quotes.length} ${S.quotes.length === 1 ? 'nabídka' : S.quotes.length < 5 ? 'nabídky' : 'nabídek'}</p>` : ''}</div>
+      <div><h1>Nabídky</h1>${S.quotes.length ? '<p class="muted" id="quoteCount"></p>' : ''}</div>
       <button class="primary" data-act="newQuote">Nová nabídka</button>
     </div>
     <div id="planNote">${planNote()}</div>
     <div id="installSlot">${installHint()}</div>
     ${setupCard()}
     ${S.quotes.length
-      ? `<ul class="list">${S.quotes.map(quoteRow).join('')}</ul>`
+      ? `${companyFilter('quoteCo', S.quoteCo)}<div id="quoteList"></div>`
       : setupSteps().some((x) => !x.done) && !setupHidden() ? '' : `<div class="section empty"><h2>Zatím žádná nabídka</h2>
           <p>Vytvořte první. Zakázku popíšete, nadiktujete nebo vyfotíte a položky se doplní z vašeho ceníku.</p>
           <button class="primary" data-act="newQuote">Nová nabídka</button></div>`}
   `);
+  if (S.quotes.length) renderQuoteList();
+}
+
+// Účet s víc firmami: v přehledech je vidět, za kterou firmu doklad je, a jde podle ní filtrovat.
+const manyCompanies = () => S.companies.length > 1;
+const supplierTxt = (id) => { const c = manyCompanies() && S.companies.find((x) => x.id === id); return c ? `dodavatel ${esc(c.name)}, ` : ''; };
+const companyFilter = (key, value) => (manyCompanies() ? `<label class="co-filter">Dodavatel<select data-co="${key}"><option value="">Všechny firmy</option>${S.companies.map((c) => `<option value="${esc(c.id)}" ${value === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : '');
+function renderQuoteList() {
+  const list = S.quoteCo ? S.quotes.filter((q) => q.company_id === S.quoteCo) : S.quotes;
+  $('#quoteCount').textContent = `${pocet(list.length, 'nabídka', 'nabídky', 'nabídek')}${S.quoteCo ? ` z ${S.quotes.length}` : ''}`;
+  $('#quoteList').innerHTML = list.length ? `<ul class="list">${list.map(quoteRow).join('')}</ul>` : '<section class="section"><p class="muted">Za tuhle firmu zatím žádná nabídka není.</p></section>';
 }
 
 // ---------- Faktury: nezaplacené, zaplacené a podklady pro účetní ----------
@@ -410,22 +424,26 @@ const METHODS = { prevod: 'Převodem', hotove: 'Hotově', karta: 'Kartou na mís
 const isoToday = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Prague' });
 const docTabs = (active) => `<nav class="subtabs" aria-label="Nabídky, faktury a výdaje">${[['nabidky', 'Nabídky'], ['faktury', 'Faktury'], ['vydaje', 'Výdaje']].map(([k, l]) => `<a href="#/${k}" ${k === active ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 
-async function viewInvoices() {
-  const [r, c] = await fresh(Promise.all([api('GET', '/api/invoices'), api('GET', '/api/companies')]));
-  S.inv = { ...r, companies: c.companies, show: (S.inv && S.inv.show) || 'unpaid', n: 100 };
+async function viewInvoices(company = (S.inv && S.inv.company) || '') {
+  const [r, c] = await fresh(Promise.all([api('GET', `/api/invoices?${new URLSearchParams({ company })}`), api('GET', '/api/companies')]));
+  S.companies = c.companies;
+  // Firmu mezitím někdo smazal: filtr by zůstal zapnutý a nešel vypnout.
+  if (company && !(manyCompanies() && c.companies.some((x) => x.id === company))) return viewInvoices('');
+  S.inv = { ...r, company, companies: c.companies, show: (S.inv && S.inv.show) || 'unpaid', n: 100 };
   const t = r.totals;
   const tile = (label, value, bad) => `<div class="tile${bad ? ' bad' : ''}"><span>${label}</span><b>${kc(value)}</b></div>`;
   render(`
     ${docTabs('faktury')}
     <div class="head"><div><h1>Faktury</h1></div></div>
-    ${r.invoices.length ? `
+    ${r.invoices.length || company ? companyFilter('inv', company) : ''}
+    ${r.invoices.length || company ? `
     <div class="tiles">
       ${tile('Zbývá zaplatit', t.open)}${tile('Z toho po splatnosti', t.late, t.late > 0)}${tile('Přijato tento měsíc', t.month)}${tile('Přijato letos', t.year)}
     </div>
     <div id="invList"></div>
-    ${accountantBox({ firstYear: r.firstYear, companies: c.companies, note: 'Výdaje jsou nepovinné, zapíšete je v záložce <a href="#/vydaje">Výdaje</a>.' })}` : `<div class="section empty"><h2>Zatím žádná faktura</h2>
+    ${accountantBox({ firstYear: r.firstYear, companies: c.companies, company, note: 'Výdaje jsou nepovinné, zapíšete je v záložce <a href="#/vydaje">Výdaje</a>.' })}` : `<div class="section empty"><h2>Zatím žádná faktura</h2>
       <p>Fakturu vystavíte z nabídky: otevřete ji a dole přepněte na Faktura.</p><a class="btn" href="#/nabidky">Otevřít nabídky</a></div>`}`);
-  if (r.invoices.length) renderInvoices();
+  if (r.invoices.length || company) renderInvoices();
 }
 
 function renderInvoices() {
@@ -438,13 +456,17 @@ function renderInvoices() {
     `<button type="button" data-act="invShow" data-k="${k}" aria-pressed="${v.show === k}">${l} <span>${v.invoices.filter(test[k]).length}</span></button>`).join('')}</div>
     ${list.length ? `<ul class="list">${list.slice(0, v.n).map((x) => `<li><a class="item" href="#/nabidka/${esc(x.id)}" data-act="openInvoice" data-id="${esc(x.id)}">
       <span class="no">${esc(x.invoice_no)}</span><span class="who">${esc(x.customer_name || x.title || 'Bez zákazníka')}</span><span class="sum">${kc(x.state === 'paid' ? x.total : x.left)}</span>
-      <span class="meta"><span class="status ${PAY_CLS[x.state]}">${PAY_TXT[x.state]}</span>${x.state !== 'paid' && x.paid > 0 ? `uhrazeno ${kc(x.paid)} z ${kc(x.total)}, ` : ''}${x.state === 'paid' ? `vystavená ${dateCz(x.invoice_issued)}` : `splatnost ${dateCz(x.invoice_due)}`}</span></a></li>`).join('')}</ul>
+      <span class="meta"><span class="status ${PAY_CLS[x.state]}">${PAY_TXT[x.state]}</span>${x.state !== 'paid' && x.paid > 0 ? `uhrazeno ${kc(x.paid)} z ${kc(x.total)}, ` : ''}${supplierTxt(x.company_id)}${x.state === 'paid' ? `vystavená ${dateCz(x.invoice_issued)}` : `splatnost ${dateCz(x.invoice_due)}`}</span></a></li>`).join('')}</ul>
       ${list.length > v.n ? '<div class="row pager"><button type="button" data-act="invMore">Zobrazit další</button></div>' : ''}`
-      : `<section class="section"><p class="muted">${v.show === 'paid' ? 'Zatím žádná zaplacená faktura. Platbu zapíšete po otevření faktury.' : 'Všechno je zaplacené.'}</p></section>`}`;
+      : `<section class="section"><p class="muted">${!v.invoices.length ? 'Za tuhle firmu zatím žádná faktura není.' : v.show === 'paid' ? 'Zatím žádná zaplacená faktura. Platbu zapíšete po otevření faktury.' : 'Všechno je zaplacené.'}</p></section>`}`;
 }
 
-// Období pro účetní: měsíc, čtvrtletí nebo rok.
-function accountantBox({ firstYear, companies = [], admin = false, note }) {
+// Podklady za všechny firmy musí být výslovná volba, ať účetní jedné firmy omylem nedostane doklady druhé.
+const ALL_FIRMS = '*';
+const slug = (s) => fold(s).replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'firma';
+
+// Období pro účetní: měsíc, čtvrtletí nebo rok. company: firma, podle které je zrovna filtrovaný přehled.
+function accountantBox({ firstYear, companies = [], admin = false, note, company = '' }) {
   const y = new Date().getFullYear(), m = new Date().getMonth();
   const names = ['Leden', 'Únor', 'Březen', 'Duben', 'Květen', 'Červen', 'Červenec', 'Srpen', 'Září', 'Říjen', 'Listopad', 'Prosinec'];
   const p2 = (n) => String(n).padStart(2, '0');
@@ -460,10 +482,18 @@ function accountantBox({ firstYear, companies = [], admin = false, note }) {
     <h2>Podklady pro účetní</h2>
     <p class="muted">${admin ? 'Stáhne ZIP s fakturami za předplatné, výdaji a účtenkami. Stačí ho přeposlat.' : 'Stáhne ZIP s přijatými platbami, vystavenými fakturami, PDF faktur a zapsanými výdaji s účtenkami. Stačí ho přeposlat.'}</p>
     <div class="grid"><label>Období<select name="period">${group('Měsíc', opt)}${group('Čtvrtletí', quarters)}${group('Rok', years)}</select></label>
-      ${companies.length > 1 ? `<label>Firma<select name="company"><option value="">Všechny</option>${companies.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>` : ''}</div>
+      ${companies.length > 1 ? `<label>Firma<select name="company"><option value="">Vyberte firmu…</option>${companies.map((c) => `<option value="${esc(c.id)}" ${c.id === company ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="${ALL_FIRMS}">Všechny firmy dohromady</option></select></label>` : ''}</div>
+    ${companies.length > 1 ? `<p class="acc-sum" aria-live="polite">${accSum((companies.find((c) => c.id === company) || {}).name, opt[0][1])}</p>` : ''}
     ${note ? `<p class="muted small">${note}</p>` : ''}
     <div class="row"><button class="primary" type="submit">Stáhnout podklady</button></div>
   </form>`;
+}
+
+// Co přesně se stáhne, ještě před kliknutím.
+const accSum = (firm, period) => (firm ? `Stáhne se: <b>${esc(firm)}</b>, ${esc(period.charAt(0).toLowerCase() + period.slice(1))}` : 'Vyberte firmu, pro kterou podklady jsou.');
+function renderAccSum(f) {
+  const el = $('.acc-sum', f), co = f.elements.company, per = f.elements.period;
+  if (el) el.innerHTML = accSum(co.value === ALL_FIRMS ? 'všechny firmy dohromady' : co.value && co.selectedOptions[0].text, per.selectedOptions[0].text);
 }
 
 async function downloadAccountant(f) {
@@ -471,11 +501,15 @@ async function downloadAccountant(f) {
   const btn = $('button[type=submit]', f);
   busy(btn, true, 'Připravuji…');
   try {
-    const res = await fetch(`${f.dataset.url}?${new URLSearchParams({ from, to, company: f.elements.company ? f.elements.company.value : '' })}`);
+    const co = f.elements.company ? f.elements.company.value : '';
+    if (f.elements.company && !co) throw new Error('Vyberte firmu, nebo „Všechny firmy dohromady“.');
+    // Název i obsah ZIPu musí odpovídat stejnému výběru, i když se během stahování změní.
+    const firm = !f.elements.company ? '' : co === ALL_FIRMS ? '-vsechny-firmy' : `-${slug(f.elements.company.options[f.elements.company.selectedIndex].text)}`;
+    const res = await fetch(`${f.dataset.url}?${new URLSearchParams({ from, to, company: co === ALL_FIRMS ? '' : co })}`);
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Podklady se nepodařilo připravit.');
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
-    a.href = url; a.download = `podklady-${from}-${to}.zip`; document.body.appendChild(a); a.click(); a.remove();
+    a.href = url; a.download = `podklady-${from}-${to}${firm}.zip`; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) { toast(e.message); }
   busy(btn, false);
@@ -584,6 +618,7 @@ function refreshPayBox(payments) {
   if (box) box.outerHTML = payBoxHtml();
   const paper = $('#docview .paper');
   if (paper && S.docView === 'invoice') paper.innerHTML = docHtml('invoice');
+  renderTotalBar();
 }
 
 function quoteRow(q) {
@@ -591,7 +626,7 @@ function quoteRow(q) {
     <span class="no">${esc(q.number)}</span>
     <span class="who">${esc(q.customer_name || q.title || 'Bez zákazníka')}</span>
     <span class="sum">${kc(q.total)}</span>
-    <span class="meta"><span class="status ${esc(q.status)}">${STATUS[q.status] || q.status}</span>${q.pay ? `<span class="status ${PAY_CLS[q.pay]}">${PAY_TXT[q.pay]}</span>` : ''}${q.invoice_no ? `faktura ${esc(q.invoice_no)}, ` : ''}${q.title && q.customer_name ? esc(q.title) + ', ' : ''}${dateCz(q.created)}</span>
+    <span class="meta"><span class="status ${esc(q.status)}">${STATUS[q.status] || q.status}</span>${q.pay ? `<span class="status ${PAY_CLS[q.pay]}">${PAY_TXT[q.pay]}</span>` : ''}${q.invoice_no ? `faktura ${esc(q.invoice_no)}, ` : ''}${supplierTxt(q.company_id)}${q.title && q.customer_name ? esc(q.title) + ', ' : ''}${dateCz(q.created)}</span>
   </a></li>`;
 }
 
@@ -628,7 +663,7 @@ async function viewQuote(id) {
   const f = (key, label, attrs = '') => `<label>${label}<input data-q="${key}" value="${esc(qq[key])}" ${attrs}></label>`;
   render(`
     <div class="head">
-      <div><p class="muted"><a href="#/nabidky">Nabídky</a></p><h1 class="num">${esc(qq.number)}</h1></div>
+      <div><p class="muted"><a href="#/nabidky">Nabídky</a></p><h1 class="num">${esc(qq.number)}</h1>${manyCompanies() ? supplierSelect(qq) : ''}</div>
       <div class="row">
         <select data-q="status" aria-label="Stav nabídky">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${qq.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
         ${isMobile() || isStandalone() ? '' : `<button class="quiet" data-act="phoneQr" data-id="${esc(qq.id)}" title="Naskenujte telefonem a nabídka se otevře v mobilu">Otevřít v mobilu</button>`}
@@ -681,9 +716,7 @@ async function viewQuote(id) {
       ${foldBox('terms', 'Podmínky a poznámka', `<label class="wide">Platební podmínky<textarea data-q="payment_terms" rows="2">${esc(qq.payment_terms)}</textarea></label>
         <label class="wide">Vícepráce<textarea data-q="extra_work" rows="2">${esc(qq.extra_work)}</textarea></label>
         <label class="wide">Poznámka (nepovinné)<textarea data-q="note" rows="2">${esc(qq.note)}</textarea></label>`)}
-      ${foldBox('sup', 'Dodavatel, platnost a DPH', `<label>Dodavatel<select data-q="company_id">${S.companies.length
-          ? S.companies.map((c) => `<option value="${esc(c.id)}" ${qq.company_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.vat_payer ? ' (plátce DPH)' : ''}</option>`).join('')
-          : '<option value="">Nejdřív přidejte firmu v záložce Firmy</option>'}</select></label>
+      ${foldBox('sup', manyCompanies() ? 'Platnost a DPH' : 'Dodavatel, platnost a DPH', `${manyCompanies() ? '' : supplierSelect(qq)}
         ${f('valid_until', 'Platná do', 'type="date"')}
         <div class="wide vat-box">${vatSwitch('edit')}</div>`, !S.companies.length || !qq.company_id)}
     </section>
@@ -722,6 +755,11 @@ async function viewQuote(id) {
   if (S.docView && S.docView !== 'edit') showDocView(S.docView);
 }
 
+// Výběr dodavatele. S víc firmami je hned pod číslem nabídky, s jednou zůstává ve sbalené části.
+const supplierSelect = (q) => `<label class="supplier">Dodavatel<select data-q="company_id" ${q.invoice_no ? 'disabled' : ''}>${S.companies.length
+  ? `${S.companies.some((c) => c.id === q.company_id) ? '' : '<option value="">Vyberte firmu</option>'}${S.companies.map((c) => `<option value="${esc(c.id)}" ${q.company_id === c.id ? 'selected' : ''}>${esc(c.name)}${c.vat_payer ? ' (plátce DPH)' : ''}</option>`).join('')}`
+  : '<option value="">Nejdřív přidejte firmu v záložce Firmy</option>'}</select></label>`;
+
 // Sbalená část editoru: vedle názvu je vidět, co je uvnitř vyplněné, takže se kvůli kontrole nemusí otvírat.
 function foldBox(key, title, inner, open) {
   return `<details class="fold"${open ? ' open' : ''}><summary><b>${title}</b> <span class="fold-info" data-fold="${key}"></span></summary><div class="grid">${inner}</div></details>`;
@@ -732,7 +770,7 @@ function renderFolds() {
   const info = {
     cust: [q.customer_address, q.customer_ico && `IČO ${q.customer_ico}`].filter(Boolean).join(', ') || 'nepovinné',
     terms: [short(q.payment_terms) || 'bez platebních podmínek', q.extra_work.trim() && 'vícepráce', q.note.trim() && 'poznámka'].filter(Boolean).join(' + '),
-    sup: [t.company ? t.company.name : 'chybí dodavatel', q.valid_until && `platí do ${dateCz(q.valid_until)}`, t.company && (t.vatPayer ? 'plátce DPH' : 'neplátce DPH')].filter(Boolean).join(', '),
+    sup: [t.company ? !manyCompanies() && t.company.name : 'chybí dodavatel', q.valid_until && `platí do ${dateCz(q.valid_until)}`, t.company && (t.vatPayer ? 'plátce DPH' : 'neplátce DPH')].filter(Boolean).join(', '),
   };
   $$('[data-fold]').forEach((el) => { el.textContent = info[el.dataset.fold]; });
 }
@@ -770,7 +808,7 @@ function vatSwitch(group) {
   const opt = (v, l) => `<label><input type="radio" name="vatPayer-${group}" value="${v}" data-vat ${t.vatPayer === !!v ? 'checked' : ''}><span>${l}</span></label>`;
   return `<fieldset class="vat-switch"><legend>DPH na dokladu</legend>
     <div class="vat-opts">${opt(0, 'Nejsem plátce DPH')}${opt(1, `Jsem plátce DPH (${nf.format(t.rate)} %)`)}</div>
-    ${t.vatPayer && !c.dic ? '<p class="muted small">Firma nemá vyplněné DIČ, na dokladu plátce chybět nesmí. <a href="#/firmy/' + esc(c.id) + '">Doplnit DIČ</a></p>' : ''}
+    ${t.vatPayer && !c.dic ? '<p class="muted small">Firma nemá vyplněné DIČ, na dokladu plátce chybět nesmí. <a href="#/firmy/' + esc(c.id) + '" data-act="fixCompany">Doplnit DIČ</a></p>' : ''}
     ${differs ? `<p class="muted small">U firmy ${esc(c.name)} máte uloženo „${c.vat_payer ? 'plátce DPH' : 'neplátce DPH'}“, tahle volba platí jen pro tento doklad.
       <button type="button" class="linkish" data-act="vatToCompany">Uložit i k firmě</button></p>` : ''}
   </fieldset>`;
@@ -844,15 +882,25 @@ function renderDiscountFields() {
     + field('Celá nabídka', 'data-q="discount_pct"', toNum(S.quote.discount_pct), 'Sleva na celou nabídku v procentech');
 }
 
+// Spodní panel. Na faktuře se zaplacenou zálohou je hlavní částka to, co zbývá uhradit, a celková cena je vedle.
+function renderTotalBar() {
+  if (!S.quote || !$('#grand')) return;
+  const t = quoteTotals(), q = S.quote;
+  const paid = S.docView !== 'invoice' ? 0 : q.invoice_no ? r2((q.payments || []).reduce((a, p) => a + p.amount, 0)) : invoiceDue(t.total).paid;
+  const left = Math.max(0, r2(t.total - paid));
+  $('#parts').innerHTML = paid > 0 ? `<span>Celkem ${kc(t.total)}</span><span>Zaplaceno ${kc(paid)}</span>`
+    : (t.discount > 0 ? `<span>Sleva −${kc(t.discount)}</span>` : '') + (t.vatPayer
+      ? `<span>Bez DPH ${kc(t.base)}</span><span>DPH ${nf.format(t.rate)} % ${kc(t.vat)}</span>`
+      : '<span>Neplátce DPH</span>');
+  $('#grand').innerHTML = paid > 0 ? `<small>K úhradě</small> ${kc(left < 1 ? 0 : left)}` : kc(t.total);
+}
+
 function updateTotals() {
   if (!S.quote || !$('#grand')) return;
   const t = quoteTotals();
   renderDiscountFields();
-  $('#parts').innerHTML = (t.discount > 0 ? `<span>Sleva −${kc(t.discount)}</span>` : '') + (t.vatPayer
-    ? `<span>Bez DPH ${kc(t.base)}</span><span>DPH ${nf.format(t.rate)} % ${kc(t.vat)}</span>`
-    : '<span>Neplátce DPH</span>');
+  renderTotalBar();
   const dl = $('#discountAmt'); if (dl) dl.textContent = t.discount > 0 ? `−${kc(t.discount)} z ${kc(t.subtotal)}` : '';
-  $('#grand').textContent = kc(t.total);
   renderDep();
   renderFolds();
   renderNext();
@@ -1377,9 +1425,13 @@ function onDepInput(el) {
 function invoiceDue(total) {
   const q = S.quote, d = S.invDraft;
   const paid = q.invoice_no ? r2((q.payments || []).filter((p) => p.paid_on <= q.invoice_issued).reduce((a, p) => a + p.amount, 0))
-    : Math.max(0, r2(toNum(d && d.deposit)));
+    : Math.max(0, r2(toNum(d && d.id === q.id ? d.deposit : 0)));
   const left = r2(total - paid);
   return { paid, left: paid > 0 && left < 1 ? 0 : left, over: left <= -1 ? -left : 0 };
+}
+function depOverTxt() {
+  const { over } = invoiceDue(quoteTotals().total);
+  return over > 0 ? `Zákazník zaplatil o ${kc(over)} víc, než je cena. Zkontrolujte výši přijaté platby. S touhle částkou fakturu nejde vystavit.` : '';
 }
 function spayd(iban, amount, vs, msg) {
   if (!iban || !(amount > 0)) return '';
@@ -1453,7 +1505,7 @@ async function showDocView(view) {
   S.docView = view;
   $$('.docnav [data-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === view)));
   const ed = $('#editor'), dv = $('#docview');
-  if (view === 'edit') { ed.hidden = false; dv.innerHTML = ''; return; }
+  if (view === 'edit') { ed.hidden = false; dv.innerHTML = ''; renderTotalBar(); return; }
   await flushSave();
   await loadQrLib().catch(() => {});
   ed.hidden = true;
@@ -1464,24 +1516,25 @@ async function showDocView(view) {
   const today = isoToday();
   let top;
   if (inv && !q.invoice_no) {
-    S.invDraft = { issued: today, duzp: today, due: plusDays(today, toNum(st.dueDays) || 14), deposit: '' };
+    // Co už řemeslník vyplnil, přežije přepnutí záložky, doplnění firmy i návštěvu jiné nabídky.
+    S.invDraft = { id: q.id, issued: today, duzp: today, due: plusDays(today, toNum(st.dueDays) || 14), deposit: '', paid_on: today, method: 'prevod', ...S.invEdits[q.id] };
     const agreed = depositOf(q, quoteTotals().total);
     top = `<section class="section">
       <h2>Vystavit fakturu</h2>
       <p class="muted">Zkontrolujte náhled níže. Po vystavení dostane faktura číslo z vaší řady a nabídka se označí jako fakturovaná.</p>
       <div class="grid">
-        <label>Datum vystavení<input type="date" id="invIssued" data-draft="issued" value="${S.invDraft.issued}"></label>
-        <label>DUZP<input type="date" id="invDuzp" data-draft="duzp" value="${S.invDraft.duzp}"></label>
-        <label>Splatnost<input type="date" id="invDue" data-draft="due" value="${S.invDraft.due}"></label>
+        <label>Datum vystavení<input type="date" id="invIssued" data-draft="issued" value="${esc(S.invDraft.issued)}"></label>
+        <label>DUZP<input type="date" id="invDuzp" data-draft="duzp" value="${esc(S.invDraft.duzp)}"></label>
+        <label>Splatnost<input type="date" id="invDue" data-draft="due" value="${esc(S.invDraft.due)}"></label>
       </div>
       <div class="vat-box">${vatSwitch('doc')}</div>
       <h3>Zaplatil už zákazník zálohu?</h3>
       <p class="muted small">Odečte se od částky k úhradě i od QR platby. ${agreed ? `Podle nabídky má záloha být ${kc(agreed.amount)}. ` : ''}Když nic nezaplatil, nechte částku prázdnou.</p>
       <div class="grid">
-        <label>Zaplacená záloha v Kč<input id="depAmount" data-draft="deposit" inputmode="decimal" autocomplete="off"></label>
-        <label>Zaplaceno dne<input type="date" id="depDate" value="${today}" max="${today}"></label>
-        <p class="wide err" id="depOver" role="alert"></p>
-        <label>Jak zaplatil<select id="depMethod">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+        <label>Zaplacená záloha v Kč<input id="depAmount" data-draft="deposit" value="${esc(S.invDraft.deposit)}" inputmode="decimal" autocomplete="off"></label>
+        <label>Zaplaceno dne<input type="date" id="depDate" data-draft="paid_on" value="${esc(S.invDraft.paid_on)}" max="${today}"></label>
+        <p class="wide err" id="depOver" role="alert">${depOverTxt()}</p>
+        <label>Jak zaplatil<select id="depMethod" data-draft="method">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}" ${S.invDraft.method === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </div>
       <p class="muted small" id="vatDep" ${quoteTotals().vatPayer ? '' : 'hidden'}>Pro plátce DPH: Krafto zálohu jen odečte od částky k úhradě, DPH na faktuře počítá z celé zakázky. Jak zálohu správně vyúčtovat, ověřte s účetní.</p>
       <div class="row issue"><button class="primary" data-act="issueInvoice">Vystavit fakturu</button></div>
@@ -1511,9 +1564,10 @@ async function showDocView(view) {
   if (zl) notes.push(`<b>${zl === 1 ? '1 položka má' : `${zl} ${zl < 5 ? 'položky mají' : 'položek má'}`} cenu 0 Kč.</b> Před odesláním ji doplňte v Konceptu, jinak bude v nabídce zdarma.`);
   if (!c) notes.push('<b>Na dokumentu chybí dodavatel.</b> Vyberte firmu v Konceptu, případně ji přidejte v záložce <a href="#/firmy">Firmy</a>.');
   // Bez účtu chybí QR platba: na faktuře vždy, na nabídce jen když se platí záloha.
-  else if (!ibanOf(c) && (inv ? invoiceDue(quoteTotals().total).left > 0 : dep)) notes.push(`Dokument bude bez QR platby, firma nemá vyplněné číslo účtu. <a href="#/firmy/${esc(c.id)}">Doplnit účet</a>`);
+  else if (!ibanOf(c) && (inv ? invoiceDue(quoteTotals().total).left > 0 : dep)) notes.push(`Dokument bude bez QR platby, firma nemá vyplněné číslo účtu. <a href="#/firmy/${esc(c.id)}" data-act="fixCompany">Doplnit účet</a>`);
   const warn = !notes.length ? '' : notes.length === 1 ? `<div class="plan-note" id="docNotes"><p>${notes[0]}</p></div>` : `<div class="plan-note" id="docNotes"><ul>${notes.map((n) => `<li>${n}</li>`).join('')}</ul></div>`;
   dv.innerHTML = `${top}${inv && q.invoice_no ? payBoxHtml() : ''}${warnVer}${warn}${view === 'quote' ? shareBox() : ''}<div class="paper">${docHtml(view)}</div>${inv ? eetNote() : ''}`;
+  renderTotalBar();
   window.scrollTo(0, 0);
 }
 
@@ -1592,6 +1646,8 @@ async function issueInvoice(btn) {
       deposit: { amount: $('#depAmount').value, paid_on: $('#depDate').value, method: $('#depMethod').value },
     });
     Object.assign(S.quote, r);
+    delete S.invEdits[S.quote.id];
+    const sup = $('[data-q=company_id]'); if (sup) sup.disabled = true;
     const del = $('[data-act=delQuote]'); if (del) del.remove();
     const sel = $('[data-q=status]'); if (sel) sel.value = r.status;
     toast(`Faktura ${r.invoice_no} vystavena.`);
@@ -2190,6 +2246,7 @@ const COMPANY_FIELDS = [
 ];
 
 async function viewCompanies(id) {
+  if (!id) S.backTo = null;
   S.companies = (await fresh(api('GET', '/api/companies'))).companies;
   if (id) return companyForm(id === 'nova' ? null : S.companies.find((c) => c.id === id));
   render(`
@@ -2208,7 +2265,7 @@ function companyForm(c) {
   const acc = S.me.tenant.name || '';
   c = c || { vat_payer: 0, is_default: S.companies.length ? 0 : 1, ...(S.companies.length ? {} : { name: acc.includes('@') ? '' : acc, email: S.me.user.email }) };
   render(`
-    <div class="head"><div><p class="muted"><a href="#/firmy">Firmy</a></p><h1>${c.id ? esc(c.name) : 'Nová firma'}</h1></div></div>
+    <div class="head"><div><p class="muted">${S.backTo ? `<a href="#/nabidka/${esc(S.backTo.id)}" data-act="backToDoc">Zpět na nabídku ${esc(S.backTo.number)}</a>` : '<a href="#/firmy">Firmy</a>'}</p><h1>${c.id ? esc(c.name) : 'Nová firma'}</h1></div></div>
     <form class="section" data-form="company" data-id="${esc(c.id || '')}">
       <div class="grid">
         <label>IČO<input name="ico" value="${esc(c.ico)}" inputmode="numeric" maxlength="8" autocomplete="off"></label>
@@ -2245,6 +2302,8 @@ async function submitCompany(form) {
   try {
     if (id) await api('PUT', `/api/companies/${id}`, data); else await api('POST', '/api/companies', data);
     toast('Firma uložena.');
+    // Kdo přišel doplnit DIČ nebo účet z dokladu, vrátí se rovnou na něj.
+    if (S.backTo) { const b = S.backTo; S.openDoc = b; location.hash = `#/nabidka/${b.id}`; return; }
     await goNextSetup('#/firmy');
   } catch (e) { $('#formErr').textContent = e.message; busy(btn, false); }
 }
@@ -2556,7 +2615,7 @@ function aiBudget(a) {
   return `<div class="budget${pct >= 100 ? ' over' : pct >= 50 ? ' warn' : ''}">
     <p><b>AI dnes: ${usdTxt(a.usd)} z ${usdTxt(a.budget)}</b> <span class="muted">${pct} % denního stropu, ${pocet(a.calls, 'dotaz', 'dotazy', 'dotazů')}</span></p>
     <div class="meter"><i style="width:${Math.min(100, Math.max(a.usd > 0 ? 1 : 0, pct))}%"></i></div>
-    ${pct >= 100 ? '<p class="err">Strop je vyčerpaný, AI teď zákazníkům neběží. Obnoví se o půlnoci.</p>' : pct >= 50 ? '<p class="small">Po dosažení stropu přestane AI fungovat všem zákazníkům až do půlnoci UTC.</p>' : ''}</div>`;
+    ${pct >= 100 ? '<p class="err">Strop je vyčerpaný, AI teď zákazníkům neběží. Obnoví se o půlnoci.</p>' : pct >= 50 ? '<p class="small">Po dosažení stropu přestane AI fungovat všem zákazníkům až do půlnoci.</p>' : ''}</div>`;
 }
 
 async function viewAdminAccounts() {
@@ -3861,6 +3920,8 @@ const actions = {
   invShow: (el) => { S.inv.show = el.dataset.k; S.inv.n = 100; renderInvoices(); },
   invMore: () => { S.inv.n += 100; renderInvoices(); },
   // Z přehledu faktur se nabídka otevře rovnou na faktuře.
+  fixCompany: () => { S.backTo = { id: S.quote.id, number: S.quote.number, view: S.docView || 'edit' }; },
+  backToDoc: () => { S.openDoc = S.backTo; },
   openInvoice: (el) => { S.openDoc = { id: el.dataset.id, view: 'invoice' }; },
   delPayment: async (el) => {
     if (!confirm('Smazat tuhle platbu? Faktura bude zase nezaplacená.')) return;
@@ -3994,6 +4055,9 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.id === 'accQ') { clearTimeout(S.accTimer); S.accTimer = setTimeout(() => refreshAccounts({ q: el.value.trim() }), 250); return; }
+  if (el.form && el.form.dataset.form === 'accountant') { renderAccSum(el.form); return; }
+  if (el.dataset.co === 'quoteCo') { S.quoteCo = el.value; return renderQuoteList(); }
+  if (el.dataset.co === 'inv') { viewInvoices(el.value).catch((err) => { if (!(err instanceof Stale)) toast(err.message); }); return; }
   if (el.dataset.q && S.quote) {
     S.quote[el.dataset.q] = el.dataset.q === 'discount_pct' ? Math.min(100, Math.max(0, toNum(el.value))) : el.value;
     if (el.dataset.q === 'company_id') { const c = S.companies.find((x) => x.id === el.value); S.quote.vat_payer = c && c.vat_payer ? 1 : 0; renderVat(); }
@@ -4001,6 +4065,7 @@ document.addEventListener('input', (e) => {
     if (el.dataset.q === 'payment_terms') renderDep();
     renderFolds();
     scheduleSave();
+    if (el.dataset.q === 'company_id' && S.docView && S.docView !== 'edit') showDocView(S.docView);
     if (S.docView === 'invoice' && el.dataset.q.startsWith('invoice_') && $('.paper')) $('.paper').innerHTML = docHtml('invoice');
   } else if (el.dataset.dep && S.quote) {
     onDepInput(el);
@@ -4027,8 +4092,10 @@ document.addEventListener('input', (e) => {
     scheduleSave();
   } else if (el.dataset.draft && S.invDraft) {
     S.invDraft[el.dataset.draft] = el.value;
+    S.invEdits[S.quote.id] = { ...S.invEdits[S.quote.id], [el.dataset.draft]: el.value };
     const over = $('#depOver');
-    if (over) { const d = invoiceDue(quoteTotals().total); over.textContent = d.over > 0 ? `Zákazník zaplatil o ${kc(d.over)} víc, než je cena. Zkontrolujte výši přijaté platby. S touhle částkou fakturu nejde vystavit.` : ''; }
+    if (over) over.textContent = depOverTxt();
+    renderTotalBar();
     if ($('.paper')) $('.paper').innerHTML = docHtml('invoice');
   } else if (el.dataset.intake === 'text') {
     S.intake.text = el.value;
