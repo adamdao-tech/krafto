@@ -39,6 +39,8 @@ with sync_playwright() as p:
         shown = lambda: {c.get_attribute('data-plan'): num(c.locator('.price').inner_text()) for c in pg.locator('.plan[data-plan]').all()}
         ok(shown() == {'start': 249, 'profi': 449, 'tym': 849}, f'{w} px: měsíční ceny')
         ok('150 dotazů na AI měsíčně' in pg.inner_text('[data-plan=profi]') and '100 za 149' in pg.inner_text('[data-plan=profi]').replace('\u00a0', ' '), f'{w} px: limity z /api/plans')
+        can = pg.locator('#proc .can li b').all_inner_texts()
+        ok(len(can) == 6 and {'Výdaje a účtenky', 'Podklady pro účetní', 'Faktury a zálohy'} <= set(can), f'{w} px: úvodní stránka říká, co Krafto umí kromě nabídek')
         pg.click('.period [data-period="12"]')
         ok(shown() == {'start': 199, 'profi': 358, 'tym': 679} and '4 290' in pg.inner_text('[data-plan=profi] .total').replace('\u00a0', ' '), f'{w} px: roční ceny')
         ok(not pg.evaluate('document.documentElement.scrollWidth > innerWidth'), f'{w} px: ceník nepřetéká')
