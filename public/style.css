@@ -150,9 +150,10 @@ h3 { font-size: 16px; font-weight: 700; }
   }
   .tabs a { flex: 1 1 0; min-width: 0; justify-content: center; height: var(--tap); padding: 0 2px; font-size: 13px; letter-spacing: -0.01em; }
   body.authed .app-foot { padding-bottom: 96px; }
-  /* Správce má v liště o záložku víc, proto kratší popisek. */
-  body.admin .tabs .long { display: none; }
-  body.admin .tabs .short { display: inline; }
+  /* Šest záložek se na telefon vejde s kratším popiskem. Správce jich má víc, k Postupu se dostane z Podpory. */
+  body .tabs .long { display: none; }
+  body .tabs .short { display: inline; }
+  body.admin .tabs [data-tab=postup] { display: none; }
 }
 
 /* ---------- Rozvržení ---------- */
@@ -339,9 +340,24 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
 #toast {
   position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
   background: var(--ink); color: var(--paper); padding: 12px 18px; border-radius: var(--radius);
-  font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; max-width: 90vw;
+  font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; width: max-content; max-width: min(90vw, 560px);
 }
+/* V nabídce je dole součet a přepínač dokladů, hláška je nesmí zakrýt. */
+body:has(.bottomdock) #toast { bottom: 160px; }
+@media (max-width: 720px) { body:has(.bottomdock) #toast { bottom: calc(224px + env(safe-area-inset-bottom)); } }
+@media (max-width: 350px) { body:has(.bottomdock) #toast { bottom: calc(256px + env(safe-area-inset-bottom)); } }
 #toast.show { opacity: 1; }
+#toast.ok { display: flex; align-items: center; gap: 10px; }
+#toast .fajfka { width: 22px; height: 22px; }
+#toast .fajfka circle { fill: none; }
+/* Fajfka z grafiky Krafta. Tah se dokreslí jednou, jako když se něco odškrtne. */
+.fajfka { width: 28px; height: 28px; flex: none; }
+.fajfka circle { fill: var(--ink); }
+.fajfka path { fill: none; stroke: var(--signal); stroke-width: 52; stroke-dasharray: 290; animation: fajfka .4s ease-out .1s both; }
+@keyframes fajfka { from { stroke-dashoffset: 290; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .fajfka path { animation: none; } }
+.ok-head { display: flex; align-items: center; gap: 12px; }
+.ok-head .fajfka { width: 36px; height: 36px; }
 .spinner { width: 18px; height: 18px; border: 3px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } #toast { transition: none; } }
@@ -434,6 +450,20 @@ main:has(.admin-table) { max-width: 1240px; }
 .drop b { font-weight: 700; }
 .drop .file { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-weight: 600; }
 .drop .file button { position: relative; z-index: 1; min-height: 34px; }
+.drop.slim { flex-direction: row; justify-content: flex-start; gap: 14px; min-height: 84px; padding: 14px 18px; text-align: left; }
+.drop.slim > span:last-child { display: grid; gap: 2px; }
+.drop.slim .drop-icon { flex: none; }
+.drop.slim .muted { max-width: none; }
+.drop.slim .drop-title { font-size: 16px; }
+.file-pick { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; align-content: start; }
+.file-pick .field-name { color: var(--muted); font-size: 14px; font-weight: 500; }
+.file-pick p { margin: 0; }
+.picked { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 6px 6px 12px; }
+.picked[hidden] { display: none; }
+.picked img { width: 44px; height: 44px; object-fit: cover; border-radius: 4px; }
+.picked .fname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picked .small { flex: none; white-space: nowrap; }
+.picked button { margin-left: auto; }
 .file-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
 .file-list li { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; }
 .file-list li + li { border-top: 1px solid var(--line); }
@@ -890,6 +920,45 @@ dialog.dlg .pick:has(input:checked) { border-color: var(--ink); box-shadow: inse
   .next-row > button { flex: 1 1 100%; }
 }
 .verify-box:empty, .mails-left:empty, #sentLog:empty { display: none; }
-.verify-box .zero-note .row { margin-top: 10px; }
+.verify-box .zero-note .row, #sendDlg .verify-box .zero-note .row { margin-top: 10px; justify-content: flex-start; }
+.verify-box button { max-width: 100%; white-space: normal; }
 .sent-more > summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; font-size: 14px; min-height: 36px; display: flex; align-items: center; }
 .sent-log b { color: var(--ink); } .sent-log .err { color: var(--danger, #b3261e); }
+
+@media (max-width: 380px) { .tabs a { font-size: 12px; padding: 0; } }
+
+/* Na nejužších telefonech by se logo krylo se stavem služby a s Podporou. */
+@media (max-width: 350px) { .bar .svc span { display: none; } .bar .wordmark img { height: 24px; } .bar { justify-content: flex-start; padding-left: 56px; } }
+
+/* ---------- Prázdný ceník: dvě cesty ---------- */
+.choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; margin-top: 8px; }
+.choice > div { display: flex; flex-direction: column; align-items: flex-start; border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 18px; }
+.choice h3 { margin: 0 0 6px; }
+.choice p { margin: 0 0 16px; }
+.choice .btn, .choice button { margin-top: auto; }
+
+/* ---------- Postup ---------- */
+.guide .lead { font-size: 18px; max-width: 62ch; margin: 0 0 20px; }
+.guide ol { list-style: none; margin: 0; padding: 0; }
+.guide-nav ol { counter-reset: nav; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 0 24px; border-top: 1px solid var(--line-strong); }
+.guide-nav li { counter-increment: nav; border-bottom: 1px solid var(--line); }
+.guide-nav a { display: flex; gap: 12px; align-items: center; min-height: 44px; color: var(--ink); font-weight: 600; text-decoration: none; }
+.guide-nav a:hover { text-decoration: underline; }
+.guide-nav a::before { content: counter(nav); min-width: 1ch; font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; }
+.guide-steps { counter-reset: guide; }
+.guide-steps > li { counter-increment: guide; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px 48px; align-items: start; padding: 48px 0; border-bottom: 1px solid var(--line-strong); scroll-margin-top: 64px; }
+.guide-steps > li:last-child { border-bottom: 0; }
+.guide-text h2 { font-size: 26px; margin: 0 0 12px; outline: none; }
+.guide-text h2::before { content: counter(guide); display: block; font-size: 44px; line-height: 1; font-weight: 900; font-variation-settings: "wdth" 125; margin-bottom: 8px; }
+.guide-text ul { margin: 0 0 16px; padding-left: 20px; max-width: 58ch; }
+.guide-text li { margin-bottom: 8px; line-height: 1.5; }
+.guide-tip { border-left: 4px solid var(--ink); padding-left: 14px; max-width: 58ch; margin: 0 0 16px; }
+.guide-shots { display: flex; gap: 24px; }
+.guide-shots figure { flex: none; width: 250px; margin: 0; border: 8px solid var(--bar); border-radius: 30px; overflow: hidden; background: var(--bar); outline: 1px solid var(--line-strong); }
+.guide-shots img { display: block; width: 100%; height: auto; }
+.guide-steps > .n3 { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 900px) {
+  .guide-steps > li { grid-template-columns: minmax(0, 1fr); padding: 36px 0; }
+  .guide-shots { overflow-x: auto; scroll-snap-type: x proximity; margin: 0 -16px; padding: 0 16px 8px; scroll-padding: 0 16px; }
+  .guide-shots figure { width: 230px; scroll-snap-align: start; }
+}

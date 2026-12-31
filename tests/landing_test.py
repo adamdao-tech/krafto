@@ -39,6 +39,12 @@ with sync_playwright() as p:
         shown = lambda: {c.get_attribute('data-plan'): num(c.locator('.price').inner_text()) for c in pg.locator('.plan[data-plan]').all()}
         ok(shown() == {'start': 249, 'profi': 449, 'tym': 849}, f'{w} px: měsíční ceny')
         ok('150 dotazů na AI měsíčně' in pg.inner_text('[data-plan=profi]') and '100 za 149' in pg.inner_text('[data-plan=profi]').replace('\u00a0', ' '), f'{w} px: limity z /api/plans')
+        pg.evaluate("document.querySelectorAll('img[loading]').forEach((i) => { i.loading = 'eager'; })")
+        pg.wait_for_timeout(500)
+        ok(pg.locator('#po-odeslani img').count() == 4 and pg.evaluate("[...document.images].every((i) => i.complete && i.naturalWidth > 0)"), f'{w} px: všechny obrázky se načtou')
+        ok(pg.locator('.trades svg').count() == 6, f'{w} px: ikony řemesel')
+        can = pg.locator('#proc .can li b').all_inner_texts()
+        ok(len(can) == 6 and {'Výdaje a účtenky', 'Podklady pro účetní', 'Faktury a zálohy'} <= set(can), f'{w} px: úvodní stránka říká, co Krafto umí kromě nabídek')
         pg.click('.period [data-period="12"]')
         ok(shown() == {'start': 199, 'profi': 358, 'tym': 679} and '4 290' in pg.inner_text('[data-plan=profi] .total').replace('\u00a0', ' '), f'{w} px: roční ceny')
         ok(not pg.evaluate('document.documentElement.scrollWidth > innerWidth'), f'{w} px: ceník nepřetéká')
@@ -52,8 +58,8 @@ with sync_playwright() as p:
             pg.reload(); pg.locator('#demoTrades button').nth(8 if w == 768 else 0).click()
             pg.locator('#ukazka').screenshot(path=f'/tmp/l{w}.png')
             pg.evaluate('scrollTo(0,0)'); pg.screenshot(path=f'/tmp/t{w}.png')
-    for w in (390, 1280):
-        for path, need in (('podminky', 'Zrušení a vrácení peněz'), ('soukromi', 'Údaje vašich zákazníků'), ('', 'Kolik Krafto stojí'), ('status', 'Stav služby')):
+    for w in (320, 390, 1280):
+        for path, need in (('podminky', 'Zrušení a vrácení peněz'), ('soukromi', 'Údaje vašich zákazníků'), ('', 'Kolik Krafto stojí'), ('status', 'Stav služby'), ('novinky', 'Co je nového')):
             pg = b.new_page(viewport={'width': w, 'height': 900})
             r = pg.goto(f'{B}/{path}')
             foot = pg.inner_text('.site-foot')
@@ -64,11 +70,16 @@ with sync_playwright() as p:
             pg.close()
     pg = b.new_page()
     pg.goto(f'{B}/podminky')
+    pg.goto(f'{B}/novinky')
+    days = pg.eval_on_selector_all('.news time', 'x => x.map(t => t.dateTime)')
+    ok(len(days) > 2 and days == sorted(days, reverse=True) and len(set(days)) == len(days), 'novinky jsou od nejnovější a žádné datum se neopakuje')
+    ok('kolega' not in pg.inner_text('main').lower() and 'tým' not in pg.inner_text('main').lower(), 'novinky neslibují týmovou spolupráci, která ještě není na ostrém webu')
+    pg.goto(f'{B}/podminky')
     links = sorted(set(pg.eval_on_selector_all('main a[href^="/"]', 'x => x.map(a => a.getAttribute("href"))')))
     for l in links:
         pg.goto(B + l)
         ok('#' not in l or pg.locator('#' + l.split('#')[1]).count() == 1, f'odkaz {l} vede na existující místo')
-    for w in (390, 1280):
+    for w in (320, 390, 1280):
         pg.set_viewport_size({'width': w, 'height': 900})
         for name, path in (('Obchodní podmínky', '/podminky'), ('Ochrana osobních údajů', '/soukromi'), ('Reklamace', '/podminky#reklamace')):
             pg.goto(B)

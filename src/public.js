@@ -80,7 +80,7 @@ export function quotePage({ q, c, token, state, justAccepted, error, updated }) 
   // Nahoře je stav a to hlavní (od koho, co, za kolik, do kdy), pak celá nabídka a až pod ní potvrzení.
   let top = '', confirm = '';
   if (justAccepted || state.why === 'accepted') {
-    top = `<div class="pub-box ok"><h2>Nabídka je přijatá</h2><p>${q.accepted_at ? `Přijato ${esc(dateCz(q.accepted_at))}${q.accepted_by ? `, ${esc(q.accepted_by)}` : ''}. ` : ''}Dodavatel se vám ozve s dalším postupem.${contact ? ` Kontakt: ${contact}.` : ''}</p></div>`;
+    top = `<div class="pub-box ok"><h2 class="ok-head"><svg class="fajfka" viewBox="0 0 400 400" aria-hidden="true"><circle cx="200" cy="200" r="200"/><path d="M104 208l66 66 128-138"/></svg>Nabídka je přijatá</h2><p>${q.accepted_at ? `Přijato ${esc(dateCz(q.accepted_at))}${q.accepted_by ? `, ${esc(q.accepted_by)}` : ''}. ` : ''}Dodavatel se vám ozve s dalším postupem.${contact ? ` Kontakt: ${contact}.` : ''}</p></div>`;
   } else if (state.can) {
     if (updated) top = '<div class="pub-box warn" role="alert"><h2>Nabídka se mezitím změnila</h2><p>Dodavatel ji aktualizoval a vaše potvrzení jsme neuložili. Níže je nejnovější verze. Zkontrolujte prosím cenu a položky a potvrďte ji znovu.</p></div>';
     confirm = `<form class="pub-box" id="potvrzeni" method="post" action="/n/${esc(token)}/prijmout">

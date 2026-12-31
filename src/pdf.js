@@ -27,7 +27,7 @@ export function dateCz(v) {
   if (Number.isNaN(d.getTime())) return '';
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Prague', day: 'numeric', month: 'numeric', year: 'numeric' })
     .formatToParts(d).map((x) => [x.type, x.value]));
-  return `${p.day}. ${p.month}. ${p.year}`;
+  return `${Number(p.day)}. ${Number(p.month)}. ${p.year}`; // en-GB doplňuje nuly, česky se píše 1. 2. 2027
 }
 
 // Zalomí text do řádků podle šířky; zachová ruční konce řádků.

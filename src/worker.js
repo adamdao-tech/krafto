@@ -19,6 +19,7 @@ import { addMonths, planAt, remaining, schedule, changeOptions } from './schedul
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, mailsSent, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
+import { STEPS, guideImage } from './guide.js';
 import { pickCatalog, matchByName, overview } from './catalog.js';
 import { loadKits, saveKit, expandKit, previewKit, kitAmount } from './kits.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
@@ -598,6 +599,13 @@ route('POST', '/api/items', async ({ env, request, session }) => {
 
 // Šablony oborů: seznam a vzorové položky ceníku (bez cen).
 route('GET', '/api/trades', async () => json({ trades: tradeList() }), { auth: false });
+// Postup je jen pro přihlášené, proto jde přes API a ne ze složky public/.
+route('GET', '/api/guide', async () => json({ steps: STEPS }));
+route('GET', '/api/guide/img/:name', async ({ params }) => {
+  const img = guideImage(params.name);
+  if (!img) throw new HttpError(404, 'Nenalezeno.');
+  return new Response(img, { headers: { 'content-type': 'image/webp', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' } });
+});
 route('GET', '/api/trades/:key', async ({ params }) => {
   const k = tradeKey(params.key);
   if (!k) throw new HttpError(404, 'Obor nenalezen.');
@@ -910,7 +918,8 @@ route('GET', '/api/files/:id', async ({ env, session, params }) => {
   if (!f || !env.FILES) throw new HttpError(404, 'Soubor nenalezen.');
   const obj = await env.FILES.get(f.r2_key);
   if (!obj) throw new HttpError(404, 'Soubor nenalezen.');
-  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  // Fotka se do prohlížeče neukládá, aby po odhlášení nešla znovu otevřít.
+  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 });
 
 route('DELETE', '/api/files/:id', async ({ env, session, params }) => {
@@ -1376,7 +1385,7 @@ function quoteMail(q, c, message, senderName, kind = 'quote', link = null) {
   const due = dueOf(q.total, q.prepaid);
   const lines = [];
   if (message) lines.push(`<p style="margin:0 0 16px;white-space:pre-line;">${escHtml(message)}</p>`);
-  else lines.push(`<p style="margin:0 0 16px;">Dobrý den,<br>v příloze posílám ${inv ? 'fakturu' : 'cenovou nabídku'}${q.title ? ` na ${escHtml(q.title)}` : ''}.</p>`);
+  else lines.push(`<p style="margin:0 0 16px;">Dobrý den,<br>v příloze posílám ${inv ? 'fakturu' : 'cenovou nabídku'}${q.title ? ` ${inv ? 'za' : 'na'} zakázku ${escHtml(q.title)}` : ''}.</p>`);
   lines.push(`<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 18px;width:100%;border-top:1px solid #D3D8D4;">
     <tr><td style="padding:10px 0;color:#5B656B;">${inv ? 'Faktura' : 'Nabídka'}</td><td style="padding:10px 0;text-align:right;">${escHtml(inv ? q.invoice_no : q.number)}</td></tr>
     ${inv && q.invoice_due ? `<tr><td style="padding:0 0 10px;color:#5B656B;">Splatnost</td><td style="padding:0 0 10px;text-align:right;">${escHtml(dateCz(q.invoice_due))}</td></tr>` : ''}
@@ -1389,7 +1398,7 @@ function quoteMail(q, c, message, senderName, kind = 'quote', link = null) {
   const sign = [senderName, c && c.name !== senderName ? c.name : '', c && c.phone, c && c.email].filter(Boolean).map(escHtml).join('<br>');
   if (!message) lines.push(`<p style="margin:0;">S pozdravem<br>${sign}</p>`);
   const text = [
-    message || `Dobrý den,\nv příloze posílám ${inv ? 'fakturu' : 'cenovou nabídku'}${q.title ? ` na ${q.title}` : ''}.`,
+    message || `Dobrý den,\nv příloze posílám ${inv ? 'fakturu' : 'cenovou nabídku'}${q.title ? ` ${inv ? 'za' : 'na'} zakázku ${q.title}` : ''}.`,
     '', inv ? `Faktura: ${q.invoice_no}` : `Nabídka: ${q.number}`,
     inv ? (q.invoice_due ? `Splatnost: ${dateCz(q.invoice_due)}` : '') : (q.valid_until ? `Platí do: ${dateCz(q.valid_until)}` : ''),
     ...(inv && due.paid > 0 ? [`Už zaplaceno: ${kc(due.paid)} z ${kc(q.total)}`] : []),
@@ -1663,10 +1672,10 @@ async function runReminders(env) {
           const sign = [senderName, c && c.phone, c && c.email].filter(Boolean).map(escHtml).join('<br>');
           const mail = await sendMail(env, {
             to: [r.to_addr], fromName: senderName, replyTo, subject: `Připomínka: cenová nabídka ${q.number}${q.title ? `: ${q.title}` : ''}`,
-            html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>před pár dny jsem vám posílal(a) cenovou nabídku${q.title ? ` na ${escHtml(q.title)}` : ''} za <b>${escHtml(kc(q.total))}</b>. Chtěl(a) jsem se zeptat, jestli vám vyhovuje, nebo jestli k ní máte nějaké dotazy.</p>
+            html: layout(`<p style="margin:0 0 14px;">Dobrý den,<br>před pár dny jsem vám posílal(a) cenovou nabídku${q.title ? ` na zakázku ${escHtml(q.title)}` : ''} za <b>${escHtml(kc(q.total))}</b>. Chtěl(a) jsem se zeptat, jestli vám vyhovuje, nebo jestli k ní máte nějaké dotazy.</p>
               ${mailButton(link, 'Zobrazit a přijmout nabídku')}<p style="margin:0;">S pozdravem<br>${sign}</p>`,
               'Odesláno přes <a href="https://krafto.cz" style="color:#5B656B;">Krafto</a>. Na tento e-mail můžete rovnou odpovědět, odpověď dorazí odesílateli.'),
-            text: `Dobrý den,\npřed pár dny jsem vám posílal(a) cenovou nabídku${q.title ? ` na ${q.title}` : ''} za ${kc(q.total)}. Vyhovuje vám, nebo k ní máte dotazy?\n\nNabídka online: ${link}\n\nS pozdravem\n${senderName}`,
+            text: `Dobrý den,\npřed pár dny jsem vám posílal(a) cenovou nabídku${q.title ? ` na zakázku ${q.title}` : ''} za ${kc(q.total)}. Vyhovuje vám, nebo k ní máte dotazy?\n\nNabídka online: ${link}\n\nS pozdravem\n${senderName}`,
           });
           await logMail(env, { tenantId, q: { ...q, id: r.id }, to: r.to_addr, kind: 'reminder', status: 'sent', version: q.version, messageId: mail && mail.messageId }).run();
           sent++;
@@ -2211,7 +2220,7 @@ route('GET', '/api/admin/ticket-files/:id', async ({ env, params }) => {
   if (!f || !env.FILES) throw new HttpError(404, 'Soubor nenalezen.');
   const obj = await env.FILES.get(f.r2_key);
   if (!obj) throw new HttpError(404, 'Soubor nenalezen.');
-  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 }, { admin: true });
 
 route('POST', '/api/admin/tickets/:id/reply', async ({ env, request, params }) => {
