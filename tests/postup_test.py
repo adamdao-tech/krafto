@@ -82,11 +82,13 @@ with sync_playwright() as p:
     pg = page(C, 390); pg.goto(B + '/app#/cenik'); pg.wait_for_selector('.choice')
     ok(pg.locator('.choice a[href="#/nastaveni"]').is_visible() and pg.locator('[data-act=tradeItems]').count() == 0, 'bez oboru nabídne jeho výběr v Nastavení')
 
-    print('--- 4. Majitel týmu')
-    sql(f"UPDATE tenants SET plan = 'tym', plan_until = '2099-01-01' WHERE id = (SELECT m.tenant_id FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = 'post1-{run}@x.cz')")
-    for w in (1280, 1000, 390):
-        pg = page(A, w); pg.goto(B + '/app#/podpora'); pg.wait_for_selector('#tkList')
-        ok(pg.locator('#tabs [data-tab=postup]').is_visible() == (w > 720), f'{w} px: záložka Postup {"je" if w > 720 else "není, menu by se nevešlo"}')
-        ok(pg.locator('main a[href="#/postup"]').is_visible(), f'{w} px: na Postup vede i Podpora')
-        ok(pg.evaluate('document.documentElement.scrollWidth') <= w, f'{w} px: nic nepřetéká')
+    seats = next(x for x in anon.get(B + '/api/plans').json()['plans'] if x['id'] == 'tym').get('seats', 1)
+    if seats > 1:  # jen se zapnutou týmovou spoluprací
+        print('--- 4. Majitel týmu')
+        sql(f"UPDATE tenants SET plan = 'tym', plan_until = '2099-01-01' WHERE id = (SELECT m.tenant_id FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = 'post1-{run}@x.cz')")
+        for w in (1280, 1000, 390):
+            pg = page(A, w); pg.goto(B + '/app#/podpora'); pg.wait_for_selector('#tkList')
+            ok(pg.locator('#tabs [data-tab=postup]').is_visible() == (w > 720), f'{w} px: záložka Postup {"je" if w > 720 else "není, menu by se nevešlo"}')
+            ok(pg.locator('main a[href="#/postup"]').is_visible(), f'{w} px: na Postup vede i Podpora')
+            ok(pg.evaluate('document.documentElement.scrollWidth') <= w, f'{w} px: nic nepřetéká')
 print('CHYBY:', len(FAILS)); sys.exit(1 if FAILS else 0)
