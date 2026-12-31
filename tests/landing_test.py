@@ -58,7 +58,7 @@ with sync_playwright() as p:
             pg.reload(); pg.locator('#demoTrades button').nth(8 if w == 768 else 0).click()
             pg.locator('#ukazka').screenshot(path=f'/tmp/l{w}.png')
             pg.evaluate('scrollTo(0,0)'); pg.screenshot(path=f'/tmp/t{w}.png')
-    for w in (390, 1280):
+    for w in (320, 390, 1280):
         for path, need in (('podminky', 'Zrušení a vrácení peněz'), ('soukromi', 'Údaje vašich zákazníků'), ('', 'Kolik Krafto stojí'), ('status', 'Stav služby'), ('novinky', 'Co je nového')):
             pg = b.new_page(viewport={'width': w, 'height': 900})
             r = pg.goto(f'{B}/{path}')
@@ -79,7 +79,7 @@ with sync_playwright() as p:
     for l in links:
         pg.goto(B + l)
         ok('#' not in l or pg.locator('#' + l.split('#')[1]).count() == 1, f'odkaz {l} vede na existující místo')
-    for w in (390, 1280):
+    for w in (320, 390, 1280):
         pg.set_viewport_size({'width': w, 'height': 900})
         for name, path in (('Obchodní podmínky', '/podminky'), ('Ochrana osobních údajů', '/soukromi'), ('Reklamace', '/podminky#reklamace')):
             pg.goto(B)
