@@ -343,6 +343,17 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
   font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; max-width: 90vw;
 }
 #toast.show { opacity: 1; }
+#toast.ok { display: flex; align-items: center; gap: 10px; }
+#toast .fajfka { width: 22px; height: 22px; }
+#toast .fajfka circle { fill: none; }
+/* Fajfka z grafiky Krafta. Tah se dokreslí jednou, jako když se něco odškrtne. */
+.fajfka { width: 28px; height: 28px; flex: none; }
+.fajfka circle { fill: var(--ink); }
+.fajfka path { fill: none; stroke: var(--signal); stroke-width: 52; stroke-dasharray: 290; animation: fajfka .4s ease-out .1s both; }
+@keyframes fajfka { from { stroke-dashoffset: 290; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .fajfka path { animation: none; } }
+.ok-head { display: flex; align-items: center; gap: 12px; }
+.ok-head .fajfka { width: 36px; height: 36px; }
 .spinner { width: 18px; height: 18px; border: 3px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } #toast { transition: none; } }
@@ -435,6 +446,20 @@ main:has(.admin-table) { max-width: 1240px; }
 .drop b { font-weight: 700; }
 .drop .file { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-weight: 600; }
 .drop .file button { position: relative; z-index: 1; min-height: 34px; }
+.drop.slim { flex-direction: row; justify-content: flex-start; gap: 14px; min-height: 84px; padding: 14px 18px; text-align: left; }
+.drop.slim > span:last-child { display: grid; gap: 2px; }
+.drop.slim .drop-icon { flex: none; }
+.drop.slim .muted { max-width: none; }
+.drop.slim .drop-title { font-size: 16px; }
+.file-pick { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; align-content: start; }
+.file-pick .field-name { color: var(--muted); font-size: 14px; font-weight: 500; }
+.file-pick p { margin: 0; }
+.picked { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 6px 6px 12px; }
+.picked[hidden] { display: none; }
+.picked img { width: 44px; height: 44px; object-fit: cover; border-radius: 4px; }
+.picked .fname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picked .small { flex: none; white-space: nowrap; }
+.picked button { margin-left: auto; }
 .file-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
 .file-list li { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; }
 .file-list li + li { border-top: 1px solid var(--line); }

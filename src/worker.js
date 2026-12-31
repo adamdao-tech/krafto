@@ -604,7 +604,7 @@ route('GET', '/api/guide', async () => json({ steps: STEPS }));
 route('GET', '/api/guide/img/:name', async ({ params }) => {
   const img = guideImage(params.name);
   if (!img) throw new HttpError(404, 'Nenalezeno.');
-  return new Response(img, { headers: { 'content-type': 'image/webp', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' } });
+  return new Response(img, { headers: { 'content-type': 'image/webp', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' } });
 });
 route('GET', '/api/trades/:key', async ({ params }) => {
   const k = tradeKey(params.key);
@@ -918,7 +918,8 @@ route('GET', '/api/files/:id', async ({ env, session, params }) => {
   if (!f || !env.FILES) throw new HttpError(404, 'Soubor nenalezen.');
   const obj = await env.FILES.get(f.r2_key);
   if (!obj) throw new HttpError(404, 'Soubor nenalezen.');
-  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  // Fotka se do prohlížeče neukládá, aby po odhlášení nešla znovu otevřít.
+  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 });
 
 route('DELETE', '/api/files/:id', async ({ env, session, params }) => {
@@ -2219,7 +2220,7 @@ route('GET', '/api/admin/ticket-files/:id', async ({ env, params }) => {
   if (!f || !env.FILES) throw new HttpError(404, 'Soubor nenalezen.');
   const obj = await env.FILES.get(f.r2_key);
   if (!obj) throw new HttpError(404, 'Soubor nenalezen.');
-  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' } });
+  return new Response(obj.body, { headers: { 'content-type': f.mime, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 }, { admin: true });
 
 route('POST', '/api/admin/tickets/:id/reply', async ({ env, request, params }) => {

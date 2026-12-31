@@ -77,9 +77,13 @@ async function loadItems() {
   if (!r.same) { S.items = r.items; S.sources = r.sources || []; S.itemsV = r.v; }
 }
 
-function toast(msg) {
+// Fajfka z grafiky Krafta: ukazuje se, když se něco povedlo nebo potvrdilo.
+const FAJFKA = '<svg class="fajfka" viewBox="0 0 400 400" aria-hidden="true"><circle cx="200" cy="200" r="200"/><path d="M104 208l66 66 128-138"/></svg>';
+const toastOk = (msg) => toast(msg, true);
+function toast(msg, ok) {
   const t = $('#toast');
-  t.textContent = msg;
+  t.classList.toggle('ok', !!ok);
+  t.innerHTML = `${ok ? FAJFKA : ''}<span>${esc(msg)}</span>`;
   t.classList.add('show');
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => t.classList.remove('show'), 3200);
@@ -225,7 +229,7 @@ async function verifyEmail(token) {
     await api('POST', '/api/auth/verify', { token });
     if (S.me) S.me.user.verified = true;
     if (VERIFY_TAB) VERIFY_TAB.postMessage('ok');
-    authShell(`<h2>E-mail je potvrzený</h2><p>Teď můžete z Krafta posílat nabídky a faktury.</p><a class="btn primary" href="#/nabidky">Pokračovat do Krafta</a>`);
+    authShell(`<h2 class="ok-head">${FAJFKA}E-mail je potvrzený</h2><p>Teď můžete z Krafta posílat nabídky a faktury.</p><a class="btn primary" href="#/nabidky">Pokračovat do Krafta</a>`);
   } catch (e) {
     // Neúspěch musí být vidět, jinak to vypadá, že je hotovo. Nový odkaz si nechá poslat přihlášený uživatel.
     if (!S.me) { try { const r = await fetch('/api/me'); if (r.ok) S.me = await r.json(); } catch { /* bez připojení nebo nepřihlášený */ } }
@@ -564,9 +568,9 @@ function openExpense(x) {
       <label>Číslo dokladu (nepovinné)<input name="doc_no" value="${esc(e.doc_no)}"></label>
       ${v.vat || e.vat != null ? `<label>Z toho DPH v Kč (nepovinné)<input name="vat" inputmode="decimal" value="${n(e.vat)}"></label>` : ''}
       ${v.companies.length > 1 ? `<label>Firma<select name="company_id"><option value="">Neurčeno</option>${v.companies.map((c) => `<option value="${esc(c.id)}" ${e.company_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : ''}
-      <label class="wide">Účtenka: fotka nebo PDF (nepovinné)<input type="file" name="file" accept="image/*,application/pdf"></label>
+      ${filePick({ label: 'Účtenka (nepovinné)', title: x && x.has_file ? 'Nahradit účtenku' : 'Vyfoťte nebo vyberte účtenku', hint: 'Klikněte sem, nebo soubor přetáhněte. Fotka nebo PDF do 10 MB.', accept: 'image/*,application/pdf',
+        saved: x && x.has_file ? `<a href="${v.base}/${esc(x.id)}/file" target="_blank" rel="noopener">Účtenka</a> už je uložená. Když vyberete novou, nahradí ji.` : '' })}
     </div>
-    ${x && x.has_file ? '<p class="muted small">Účtenka už je uložená. Když vyberete novou, nahradí ji.</p>' : ''}
     <p class="err" id="expErr" role="alert"></p>
     <div class="row"><button class="primary" type="submit">${x ? 'Uložit změny' : 'Uložit výdaj'}</button><button type="button" class="quiet" data-act="expClose">Zrušit</button></div>
   </form>`;
@@ -589,7 +593,7 @@ async function submitExpense(f) {
       fd.append('file', await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.85)), `${(file.name || 'uctenka').replace(/\.\w+$/, '')}.jpg`);
     }
     await api(v.edit ? 'PUT' : 'POST', v.edit ? `${v.base}/${encodeURIComponent(v.edit.id)}` : v.base, fd);
-    toast('Výdaj uložený.');
+    toastOk('Výdaj uložený.');
     await viewExpenses(v.admin);
   } catch (e) { if (!(e instanceof Stale)) { const err = $('#expErr'); if (err) err.textContent = e.message; busy(btn, false); } }
 }
@@ -599,15 +603,15 @@ function payBoxHtml() {
   const q = S.quote, pays = q.payments || [];
   const total = quoteTotals().total;
   const paid = r2(pays.reduce((a, p) => a + p.amount, 0)), left = Math.max(0, r2(total - paid));
-  const done = left < 1;
+  const isPaid = left < 1;
   const eet = pays.some((p) => p.method !== 'prevod' && p.paid_on >= '2027-01-01');
   return `<section class="section" id="payBoxInv">
-    <h2>${r2(paid - total) >= 1 ? `Přeplaceno o ${kc(paid - total)}` : done ? 'Faktura je zaplacená' : paid > 0 ? `Zbývá zaplatit ${kc(left)}` : 'Platba'}</h2>
-    ${pays.length ? `<p class="muted">Celkem ${kc(total)}, zaplaceno ${kc(paid)}, zbývá ${kc(done ? 0 : left)}.</p>` : ''}
+    <h2${isPaid && r2(paid - total) < 1 ? ' class="ok-head"' : ''}>${r2(paid - total) >= 1 ? `Přeplaceno o ${kc(paid - total)}` : isPaid ? `${FAJFKA}Faktura je zaplacená` : paid > 0 ? `Zbývá zaplatit ${kc(left)}` : 'Platba'}</h2>
+    ${pays.length ? `<p class="muted">Celkem ${kc(total)}, zaplaceno ${kc(paid)}, zbývá ${kc(isPaid ? 0 : left)}.</p>` : ''}
     ${pays.length ? `<ul class="list plain">${pays.map((p) => `<li class="row between"><span><b>${kc(p.amount)}</b> <span class="muted">${METHODS[p.method]}, ${dateCz(p.paid_on)}</span></span>
       <button type="button" class="quiet" data-act="delPayment" data-id="${esc(p.id)}">Smazat</button></li>`).join('')}</ul>` : ''}
     ${eet ? '<p class="plan-note"><b>Platbu při osobním setkání nejspíš musíte zaevidovat v EET 2.0.</b> Krafto ji do EET neposílá. Můžete použít bezplatnou aplikaci MOJE EET na <a href="https://eet.gov.cz" target="_blank" rel="noopener">eet.gov.cz</a>.</p>' : ''}
-    ${done ? '' : `<form data-form="payment"><div class="grid">
+    ${isPaid ? '' : `<form data-form="payment"><div class="grid">
         <label>Jak zákazník zaplatil<select name="method">${Object.entries(METHODS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
         <label>Kdy<input type="date" name="paid_on" value="${isoToday()}" max="${isoToday()}" required></label>
         <label>Částka v Kč<input name="amount" inputmode="decimal" value="${esc(String(left).replace('.', ','))}"></label>
@@ -994,7 +998,7 @@ async function saveQuote() {
     if (S.save.timer || S.save.again) delete r.share_changed;
     Object.assign(q, r);
     const sel = $('[data-q=status]'); if (sel && r.status && sel.value !== r.status) sel.value = r.status;
-    if (accepted) toast(`Zákazník nabídku přijal${r.accepted_by ? ` (${r.accepted_by})` : ''}.`);
+    if (accepted) toastOk(`Zákazník nabídku přijal${r.accepted_by ? ` (${r.accepted_by})` : ''}.`);
     S.save.failed = 0;
     if (!S.save.timer && !S.save.again) setSaved('Uloženo');
     renderShareNote();
@@ -1653,7 +1657,7 @@ async function issueInvoice(btn) {
     const sup = $('[data-q=company_id]'); if (sup) sup.disabled = true;
     const del = $('[data-act=delQuote]'); if (del) del.remove();
     const sel = $('[data-q=status]'); if (sel) sel.value = r.status;
-    toast(`Faktura ${r.invoice_no} vystavena.`);
+    toastOk(`Faktura ${r.invoice_no} vystavena.`);
     showDocView('invoice');
   } catch (e) { toast(e.message); busy(btn, false); }
 }
@@ -2008,7 +2012,7 @@ async function submitKit(form) {
   try {
     const body = { code: k.code, name: k.name, unit: k.unit, note: k.note, rows: kitRowsPayload() };
     if (k.id) await api('PUT', `/api/kits/${encodeURIComponent(k.id)}`, body); else await api('POST', '/api/kits', body);
-    toast(`Sada uložena. V nabídce napište třeba „${k.code.trim().toLowerCase()} 25“.`);
+    toastOk(`Sada uložena. V nabídce napište třeba „${k.code.trim().toLowerCase()} 25“.`);
     location.hash = '#/cenik/sady';
   } catch (e) { err.textContent = e.message; busy(btn, false); }
 }
@@ -2072,7 +2076,7 @@ function renderImport() {
     <div class="stack">
       <label class="drop" id="importDrop">
         <input type="file" id="importFile" accept=".pdf,image/*,.csv,.txt,.tsv" multiple aria-label="Soubory s ceníkem">
-        <span class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></span>
+        ${DROP_ICON}
         <span class="drop-title">${S.imp.files.length ? 'Přidat další soubory' : 'Vyberte soubory s ceníkem'}</span>
         <span class="muted">Klikněte sem, nebo soubory přetáhněte. Můžete vybrat víc souborů najednou (PDF, fotky, CSV, každý nejvýš 15 MB).</span>
       </label>
@@ -2120,6 +2124,38 @@ function renderImportKeepText() {
   const t = $('#importText') ? $('#importText').value : '';
   renderImport();
   if ($('#importText')) $('#importText').value = t;
+}
+
+const DROP_ICON = '<span class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></span>';
+
+// Výběr jednoho souboru ve formuláři: stejná plocha jako u ceníku, pod ní vybraný soubor s náhledem.
+function filePick({ id = '', label, title, hint, accept, saved = '' }) {
+  return `<div class="file-pick wide" data-title="${esc(title)}">
+    <span class="field-name">${esc(label)}</span>
+    <label class="drop slim"><input type="file" name="file" ${id ? `id="${id}"` : ''} accept="${accept}" aria-label="${esc(label)}">
+      ${DROP_ICON}<span><span class="drop-title">${esc(title)}</span><span class="muted">${esc(hint)}</span></span></label>
+    <div class="picked" aria-live="polite" hidden></div>${saved ? `<p class="muted small">${saved}</p>` : ''}
+  </div>`;
+}
+
+function showPicked(input) {
+  const box = input.closest('.file-pick'), out = $('.picked', box), f = input.files[0];
+  // Přetažením jde vložit i soubor, který by výběr nenabídl.
+  if (f && !(/^image\//.test(f.type) || (f.type === 'application/pdf' && input.accept.includes('pdf')))) {
+    input.value = '';
+    toast(input.accept.includes('pdf') ? 'Vyberte fotku nebo PDF.' : 'Vyberte obrázek.');
+    return showPicked(input);
+  }
+  $('.drop-title', box).textContent = f ? 'Vybrat jiný soubor' : box.dataset.title;
+  out.hidden = !f;
+  out.innerHTML = '';
+  if (!f) return;
+  out.innerHTML = `${FAJFKA}<span class="fname">${esc(f.name)}</span> <span class="muted small">${fileSize(f.size)}</span><button type="button" class="quiet" data-act="unpick" aria-label="Odebrat ${esc(f.name)}">Odebrat</button>`;
+  if (/^image\//.test(f.type)) {
+    const img = new Image();
+    img.alt = ''; img.onload = () => { URL.revokeObjectURL(img.src); if (input.files[0] === f) $('.fajfka', out).replaceWith(img); };
+    img.src = URL.createObjectURL(f);
+  }
 }
 
 // Zvýraznění plochy při přetahování souboru.
@@ -2302,7 +2338,7 @@ async function aresLookup(btn) {
     const d = await api('GET', `/api/ares/${ico}`);
     for (const k of ['name', 'dic', 'street', 'city', 'zip']) if (d[k]) form[k].value = d[k];
     if (d.dic) form.vat_payer.checked = true;
-    toast('Údaje načteny z ARES. Plátcovství DPH a účet zkontrolujte.');
+    toastOk('Údaje načteny z ARES. Plátcovství DPH a účet zkontrolujte.');
   } catch (e) { toast(e.message); }
   busy(btn, false);
 }
@@ -2316,7 +2352,7 @@ async function submitCompany(form) {
   busy(btn, true, 'Ukládám…');
   try {
     if (id) await api('PUT', `/api/companies/${id}`, data); else await api('POST', '/api/companies', data);
-    toast('Firma uložena.');
+    toastOk('Firma uložena.');
     // Kdo přišel doplnit DIČ nebo účet z dokladu, vrátí se rovnou na něj.
     if (S.backTo) { const b = S.backTo; S.openDoc = b; location.hash = `#/nabidka/${b.id}`; return; }
     await goNextSetup('#/firmy');
@@ -2486,7 +2522,7 @@ async function submitSettings(form) {
     const r = await api('PUT', '/api/settings', Object.fromEntries(new FormData(form)));
     S.me.tenant.settings = r.settings;
     S.me.tenant.name = form.tenantName.value || S.me.tenant.name;
-    toast('Nastavení uloženo.');
+    toastOk('Nastavení uloženo.');
     if (S.setup && !S.setup.settingsSaved) { busy(btn, false); return goNextSetup(null); }
   } catch (e) { toast(e.message); }
   busy(btn, false);
@@ -2562,7 +2598,7 @@ async function submitSetupIco(form) {
   try {
     const d = await api('GET', `/api/ares/${ico || '0'}`);
     await api('POST', '/api/companies', { name: d.name, ico, dic: d.dic || '', street: d.street || '', city: d.city || '', zip: d.zip || '', email: S.me.user.email, vat_payer: !!d.dic, is_default: true });
-    toast(`Firma ${d.name} uložena${d.dic ? ' jako plátce DPH, zkontrolujte to v záložce Firmy' : ''}.`);
+    toastOk(`Firma ${d.name} uložena${d.dic ? ' jako plátce DPH, zkontrolujte to v záložce Firmy' : ''}.`);
     viewQuotes();
   } catch (e) { const er = $('#icoErr'); if (er) er.textContent = e.message; busy(btn, false); }
 }
@@ -2852,7 +2888,7 @@ async function sendQuote(form, self) {
     const r = await api('POST', `/api/quotes/${encodeURIComponent(S.quote.id)}/send`, body);
     refreshMe();
     $('#sendDlg').close();
-    toast(self ? `PDF odesláno na ${r.to}.` : `${doc === 'invoice' ? 'Faktura' : 'Nabídka'} odeslána na ${r.to}.`);
+    toastOk(self ? `PDF odesláno na ${r.to}.` : `${doc === 'invoice' ? 'Faktura' : 'Nabídka'} odeslána na ${r.to}.`);
     if (!self) {
       if (!S.quote.customer_email) { S.quote.customer_email = body.to; const f = $('[data-q=customer_email]'); if (f) f.value = body.to; scheduleSave(); }
       if (r.status && r.status !== S.quote.status) { S.quote.status = r.status; const sel = $('[data-q=status]'); if (sel) sel.value = r.status; }
@@ -3070,7 +3106,7 @@ async function orderPack(btn) {
     await api('POST', '/api/billing/order', { pack: k.id });
     await viewBilling();
     const box = $('#payBox'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    toast('Objednávka vytvořena. Dotazy přičteme, jakmile platba dorazí.');
+    toastOk('Objednávka vytvořena. Dotazy přičteme, jakmile platba dorazí.');
   } catch (e) { toast(e.message); busy(btn, false); }
 }
 
@@ -3105,7 +3141,7 @@ async function sendOrder(body) {
   await viewBilling();
   S.billing.period = period;
   const box = $('#payBox'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  toast('Objednávka vytvořena. Platební údaje jsme poslali i e-mailem.');
+  toastOk('Objednávka vytvořena. Platební údaje jsme poslali i e-mailem.');
 }
 
 async function submitChange(f) {
@@ -3313,7 +3349,7 @@ async function deviceLogin(token, quoteId) {
   try {
     await api('POST', '/api/auth/device', { token });
     S.me = null;
-    toast('Telefon je přihlášený.');
+    toastOk('Telefon je přihlášený.');
   } catch (e) {
     toast(e.message);
   }
@@ -3425,7 +3461,7 @@ function viewNewTicket() {
       <label>Předmět<input id="tkSubject" name="subject" maxlength="150" placeholder="Např. nejde nahrát ceník" required></label>
       <label>Popis<textarea id="tkBody" name="body" rows="7" maxlength="5000" placeholder="Co jste dělali, co se stalo a co jste čekali."></textarea></label>
       <div class="grid">
-        <label>Snímek obrazovky (nepovinné)<input id="tkFile" name="file" type="file" accept="image/*"></label>
+        ${filePick({ id: 'tkFile', label: 'Snímek obrazovky (nepovinné)', title: 'Přidat snímek', hint: 'Klikněte sem, nebo obrázek přetáhněte.', accept: 'image/*' })}
         <label>E-mail pro odpověď<input id="tkEmail" name="email" type="email" autocomplete="email" value="${esc(S.me.user.email)}" required></label>
       </div>
       <div class="row"><button class="primary" type="submit">Odeslat požadavek</button><a class="btn quiet" href="#/podpora">Zrušit</a></div>
@@ -3446,7 +3482,7 @@ async function viewTicket(id) {
         <section class="section">${tkThread(r.messages, (f) => `/api/files/${esc(f)}`, 'Vy', (S.me.user.email[0] || '?').toUpperCase())}</section>
         <form class="section tk-form" data-form="ticketMsg" data-id="${esc(t.id)}" novalidate>
           <label>${done ? 'Napsat znovu' : waiting ? 'Doplnit zprávu' : 'Odpovědět'}<textarea id="tkMsg" name="body" rows="4" maxlength="5000"></textarea></label>
-          <label>Snímek obrazovky (nepovinné)<input id="tkMsgFile" name="file" type="file" accept="image/*"></label>
+          ${filePick({ id: 'tkMsgFile', label: 'Snímek obrazovky (nepovinné)', title: 'Přidat snímek', hint: 'Klikněte sem, nebo obrázek přetáhněte.', accept: 'image/*' })}
           <div class="row"><button class="primary" type="submit">Odeslat</button></div>
         </form>
       </div>
@@ -3476,11 +3512,11 @@ async function submitTicket(f, kind) {
   try {
     if (kind === 'ticket') {
       const r = await api('POST', '/api/tickets', await ticketData(f));
-      toast(`Požadavek #${r.ticket.number} je odeslaný. Odpovíme e-mailem.`);
+      toastOk(`Požadavek #${r.ticket.number} je odeslaný. Odpovíme e-mailem.`);
       location.hash = `#/podpora/${r.ticket.id}`;
     } else {
       await api('POST', `/api/tickets/${f.dataset.id}/messages`, await ticketData(f));
-      toast('Zpráva odeslaná.');
+      toastOk('Zpráva odeslaná.');
       viewTicket(f.dataset.id);
     }
   } catch (e) { toast(e.message); busy(btn, false); }
@@ -3719,7 +3755,7 @@ const actions = {
   ownBack: () => { $('#ownBox').hidden = true; $('#sendDlg form').hidden = false; },
   ownCopy: async (el) => {
     const addr = el.dataset.what === 'to';
-    try { await navigator.clipboard.writeText(addr ? S.own.to : S.own.text); toast(addr ? 'Adresa zkopírována.' : 'Text zkopírován.'); } catch { toast('Kopírování prohlížeč nepovolil.'); return; }
+    try { await navigator.clipboard.writeText(addr ? S.own.to : S.own.text); toastOk(addr ? 'Adresa zkopírována.' : 'Text zkopírován.'); } catch { toast('Kopírování prohlížeč nepovolil.'); return; }
     if (!addr) ownAsk();
   },
   orderPack: (el) => orderPack(el),
@@ -3766,7 +3802,7 @@ const actions = {
     busy(el, true, 'Zveřejňuji…');
     try {
       const r = await shareQuote(true);
-      toast(`Zákazník teď na odkazu uvidí verzi ${r.version}. Dejte mu o změně vědět.`);
+      toastOk(`Zákazník teď na odkazu uvidí verzi ${r.version}. Dejte mu o změně vědět.`);
       if (S.docView === 'quote') showDocView('quote');
     } catch (e) { toast(e.message); busy(el, false); }
   },
@@ -3774,7 +3810,7 @@ const actions = {
     const v = Number(el.dataset.v), id = S.quote.id;
     if (!confirm(`Vrátit rozpracovanou nabídku do podoby verze ${v}? Pozdější úpravy se ztratí.`)) return;
     clearTimeout(S.save.timer); S.save.timer = null;
-    try { await saveNow(); await api('POST', `/api/quotes/${encodeURIComponent(id)}/versions/${v}/restore`); toast(`Nabídka je zpátky ve verzi ${v}.`); await viewQuote(id); } catch (e) { toast(e.message); }
+    try { await saveNow(); await api('POST', `/api/quotes/${encodeURIComponent(id)}/versions/${v}/restore`); toastOk(`Nabídka je zpátky ve verzi ${v}.`); await viewQuote(id); } catch (e) { toast(e.message); }
   },
   depTerms: () => {
     const q = S.quote;
@@ -3784,7 +3820,7 @@ const actions = {
   },
   copyShare: async () => {
     const v = $('#shareUrl').value;
-    try { await navigator.clipboard.writeText(v); toast('Odkaz zkopírován.'); } catch { $('#shareUrl').select(); toast('Odkaz označen, zkopírujte ho.'); }
+    try { await navigator.clipboard.writeText(v); toastOk('Odkaz zkopírován.'); } catch { $('#shareUrl').select(); toast('Odkaz označen, zkopírujte ho.'); }
   },
   unshare: async () => {
     if (!confirm('Zrušit odkaz? Zákazník, který ho má, nabídku už neotevře. Nový odkaz můžete kdykoli vytvořit.')) return;
@@ -3805,8 +3841,8 @@ const actions = {
     busy(el, true, 'Posílám…');
     try {
       const r = await api('POST', '/api/auth/resend-verify');
-      if (r.verified) { S.me.user.verified = true; toast('E-mail už je potvrzený.'); } else {
-        S.verifySent = Date.now(); toast(`Odkaz jsme poslali na ${S.me.user.email}.`);
+      if (r.verified) { S.me.user.verified = true; toastOk('E-mail už je potvrzený.'); } else {
+        S.verifySent = Date.now(); toastOk(`Odkaz jsme poslali na ${S.me.user.email}.`);
         setTimeout(renderVerify, 61000);
       }
     } catch (e) { toast(e.message); }
@@ -3826,13 +3862,13 @@ const actions = {
       const have = new Set(S.items.map((i) => fold(i.name)));
       const items = t.items.filter((i) => !have.has(fold(i.name))).map((i) => ({ ...i, price: 0 }));
       if (items.length) await api('POST', '/api/items/bulk', { items });
-      toast(`Vloženo ${items.length} vzorových položek. Doplňte k nim ceny.`);
+      toastOk(`Vloženo ${items.length} vzorových položek. Doplňte k nim ceny.`);
       await gotoItems();
     } catch (e) { toast(e.message); busy(el, false); }
   },
   runBackup: async (el) => {
     busy(el, true, 'Zálohuji…');
-    try { const r = await api('POST', '/api/admin/backup'); toast(`Záloha hotová: ${r.rows} řádků, ${bytesTxt(r.gzBytes)}.`); viewAdminStatus(); } catch (e) { toast(e.message); busy(el, false); }
+    try { const r = await api('POST', '/api/admin/backup'); toastOk(`Záloha hotová: ${r.rows} řádků, ${bytesTxt(r.gzBytes)}.`); viewAdminStatus(); } catch (e) { toast(e.message); busy(el, false); }
   },
   twofaSetup: async () => { try { renderTwofa(await api('POST', '/api/2fa/setup')); } catch (e) { toast(e.message); } },
   twofaDone: () => renderTwofa(),
@@ -3847,7 +3883,7 @@ const actions = {
     if (!confirm('Platba dorazila? Tarif se zapne a prodlouží.')) return;
     try {
       const r = await api('POST', `/api/admin/subscriptions/${el.dataset.id}/paid`);
-      toast(`${r.to ? `Zaplaceno, tarif platí do ${dateCz(r.to)}.` : 'Zaplaceno, AI dotazy připsány.'}${r.invoice ? ` Faktura ${r.invoice}.` : ''}`);
+      toastOk(`${r.to ? `Zaplaceno, tarif platí do ${dateCz(r.to)}.` : 'Zaplaceno, AI dotazy připsány.'}${r.invoice ? ` Faktura ${r.invoice}.` : ''}`);
       viewAdminBilling();
     } catch (e) { toast(e.message); }
   },
@@ -3861,12 +3897,12 @@ const actions = {
       const o = $(`[data-q=company_id] option[value="${c.id}"]`);
       if (o) o.textContent = `${c.name}${c.vat_payer ? ' (plátce DPH)' : ''}`;
       renderVat();
-      toast('Uloženo k firmě, nové nabídky to budou mít stejně.');
+      toastOk('Uloženo k firmě, nové nabídky to budou mít stejně.');
     } catch (e) { toast(e.message); busy(el, false); }
   },
   tkFilter: (el) => { S.tkFilter = el.dataset.k; tkRenderList(); },
   tkResolve: async (el) => {
-    try { await api('POST', `/api/tickets/${encodeURIComponent(el.dataset.id)}/resolve`); toast('Požadavek je vyřešený.'); viewTicket(el.dataset.id); } catch (e) { toast(e.message); }
+    try { await api('POST', `/api/tickets/${encodeURIComponent(el.dataset.id)}/resolve`); toastOk('Požadavek je vyřešený.'); viewTicket(el.dataset.id); } catch (e) { toast(e.message); }
   },
   instTab: (el) => { S.instTab = el.dataset.k; const box = $('#install'); if (box) box.innerHTML = installSection(); },
   phoneQr: (el) => openPhoneQr(el.dataset.id || ''),
@@ -3942,10 +3978,11 @@ const actions = {
   },
   adminStatus: async (el) => {
     if (el.dataset.status === 'blocked' && !confirm(`Zablokovat účet ${S.acc.name}? Uživatel se hned odhlásí.`)) return;
-    if (await adminUpdate({ status: el.dataset.status })) toast('Účet upraven.');
+    if (await adminUpdate({ status: el.dataset.status })) toastOk('Účet upraven.');
   },
   expNew: () => openExpense(null),
   expEdit: (el) => openExpense(S.exp.expenses.find((x) => x.id === el.dataset.id)),
+  unpick: (el) => { const i = $('input', el.closest('.file-pick')); i.value = ''; showPicked(i); i.focus(); },
   expClose: () => { $('#expForm').innerHTML = ''; },
   expMore: () => { S.exp.n += 100; renderExpenses(); },
   expDel: async (el) => {
@@ -3995,7 +4032,7 @@ document.addEventListener('submit', (e) => {
     const btn = $('button[type=submit]', f), quoteId = S.quote.id;
     busy(btn, true, 'Zapisuji…');
     return api('POST', `/api/quotes/${encodeURIComponent(quoteId)}/payments`, Object.fromEntries(new FormData(f)))
-      .then((r) => { if (S.quote && S.quote.id === quoteId) refreshPayBox(r.payments); toast('Platba zapsaná.'); })
+      .then((r) => { if (S.quote && S.quote.id === quoteId) refreshPayBox(r.payments); toastOk('Platba zapsaná.'); })
       .catch((err) => { toast(err.message); busy(btn, false); });
   }
   if (kind === 'accGrant') {
@@ -4022,7 +4059,7 @@ document.addEventListener('submit', (e) => {
         authShell(`<h2>Zkontrolujte e-mail</h2><p>Pokud k adrese <b>${esc(data.email)}</b> existuje účet, poslali jsme na ni odkaz na nové heslo. Platí hodinu. Nevidíte ho? Podívejte se i do spamu.</p>
           <p class="switch"><a href="#" data-act="authMode" data-mode="login">Zpět na přihlášení</a></p>`);
       } else {
-        toast('Heslo je změněné. Přihlaste se novým heslem.');
+        toastOk('Heslo je změněné. Přihlaste se novým heslem.');
         location.hash = '';
         S.me = null;
         showAuth('login');
@@ -4062,21 +4099,21 @@ document.addEventListener('submit', (e) => {
     const btn = $('button[type=submit]', f);
     busy(btn, true, 'Ukládám…');
     return api('POST', '/api/admin/subscriptions', Object.fromEntries(new FormData(f)))
-      .then((r) => { toast(`Uloženo, tarif platí do ${dateCz(r.to)}.${r.invoice ? ` Faktura ${r.invoice}.` : ''}`); viewAdminBilling(); })
+      .then((r) => { toastOk(`Uloženo, tarif platí do ${dateCz(r.to)}.${r.invoice ? ` Faktura ${r.invoice}.` : ''}`); viewAdminBilling(); })
       .catch((err) => { toast(err.message); busy(btn, false); });
   }
   if (kind === 'notice') {
     const d = Object.fromEntries(new FormData(f));
     const iso = (v) => (v ? new Date(v).toISOString() : '');
     return api('POST', '/api/admin/notices', { ...d, starts: iso(d.starts), ends: iso(d.ends) })
-      .then(() => { toast('Oznámení zveřejněno.'); viewAdminStatus(); })
+      .then(() => { toastOk('Oznámení zveřejněno.'); viewAdminStatus(); })
       .catch((err) => toast(err.message));
   }
   if (kind === 'kit') return submitKit(f);
   if (kind === 'addItem') {
     const data = Object.fromEntries(new FormData(f));
     api('POST', '/api/items', data).then(async () => {
-      toast('Položka přidána.');
+      toastOk('Položka přidána.');
       S.itemFilter = '';
       // Formulář zůstane otevřený pro další položku, kategorie, jednotka a druh se předvyplní.
       S.addDefaults = { category: data.category, unit: data.unit, kind: data.kind };
@@ -4187,6 +4224,7 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.type === 'file' && el.closest('.file-pick')) { showPicked(el); return; }
   if (el.id === 'regTrade') { $('#regTradeOther').hidden = el.value !== 'jine'; return; }
   if ('vat' in el.dataset && S.quote) { setVat(el.value === '1'); return; }
   if (el.id === 'intakePhotos') { addIntakePhotos([...el.files]); el.value = ''; }
@@ -4205,10 +4243,10 @@ document.addEventListener('change', (e) => {
   else if (el.id === 'invYear') viewAdminInvoicing(el.value);
   else if (el.dataset.f && el.closest('tr[data-item]')) saveItemRow(el.closest('tr[data-item]'));
   else if (el.id === 'accSort') refreshAccounts({ sort: el.value });
-  else if (el.id === 'accPlan') adminUpdate({ plan: el.value }).then((ok) => ok && toast('Tarif změněn.'));
+  else if (el.id === 'accPlan') adminUpdate({ plan: el.value }).then((ok) => ok && toastOk('Tarif změněn.'));
   else if (el.id === 'accLimit') {
     const v = el.value.trim();
-    adminUpdate({ ai_limit: v === '' ? null : toNum(v) }).then((ok) => ok && toast('AI limit uložen.'));
+    adminUpdate({ ai_limit: v === '' ? null : toNum(v) }).then((ok) => ok && toastOk('AI limit uložen.'));
   }
 });
 
@@ -4222,7 +4260,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
   const box = $('#install'); if (box) box.innerHTML = installSection();
   const slot = $('#installSlot'); if (slot && !$('#installHint')) slot.innerHTML = installHint();
 });
-window.addEventListener('appinstalled', () => { S.installPrompt = null; toast('Krafto je nainstalované na ploše.'); });
+window.addEventListener('appinstalled', () => { S.installPrompt = null; toastOk('Krafto je nainstalované na ploše.'); });
 const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isMobile = () => window.matchMedia('(max-width: 720px)').matches || isIos();

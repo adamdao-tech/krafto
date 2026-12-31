@@ -29,6 +29,7 @@ python3 tests/qa4_test.py        # ověření e-mailu, datum nabídky, historie 
 python3 tests/qa6_test.py        # nálezy QA6: podklady pro účetní po firmách, název a obsah ZIPu, výdaje bez firmy (Playwright)
 python3 tests/qa5_test.py        # rozepsaná úhrada na faktuře, částka k úhradě v panelu, víc firem v přehledech a v editoru (Playwright)
 python3 tests/postup_test.py      # Postup jen pro přihlášené a prázdný ceník se dvěma cestami (Playwright)
+python3 tests/qa7_test.py        # soubory po odhlášení, vložení účtenky a snímku, potvrzení s fajfkou (Playwright)
 ```
 
 `wrangler.mock.jsonc` je kopie `wrangler.jsonc` bez vlastních domén a bez bindingu `ai` (ten by chtěl přihlášení do Cloudflaru), včetně `ratelimits`, a s těmito hodnotami ve `vars`:
