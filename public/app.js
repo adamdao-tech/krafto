@@ -637,6 +637,9 @@ function refreshPayBox(payments) {
   if (box) box.outerHTML = payBoxHtml();
   const paper = $('#docview .paper');
   if (paper && S.docView === 'invoice') paper.innerHTML = docHtml('invoice');
+  // U zaplacené faktury už chybějící QR platba nevadí.
+  const qr = $('#docNotes [data-qr]');
+  if (qr && invoiceDue(quoteTotals().total).left <= 0) (qr.closest('li') || $('#docNotes')).remove();
   renderTotalBar();
 }
 
@@ -1590,7 +1593,7 @@ async function showDocView(view) {
   if (zl) notes.push(`<b>${zl === 1 ? '1 položka má' : `${zl} ${zl < 5 ? 'položky mají' : 'položek má'}`} cenu 0 Kč.</b> Před odesláním ji doplňte v Konceptu, jinak bude v nabídce zdarma.`);
   if (!c) notes.push('<b>Na dokumentu chybí dodavatel.</b> Vyberte firmu v Konceptu' + (may('company') ? ', případně ji přidejte v záložce <a href="#/firmy">Firmy</a>.' : '.'));
   // Bez účtu chybí QR platba: na faktuře vždy, na nabídce jen když se platí záloha.
-  else if (!ibanOf(c) && (inv ? invoiceDue(quoteTotals().total).left > 0 : dep)) notes.push(`Dokument bude bez QR platby, firma nemá vyplněné číslo účtu. ${may('company') ? `<a href="#/firmy/${esc(c.id)}" data-act="fixCompany">Doplnit účet</a>` : 'Doplní ho majitel účtu.'}`);
+  else if (!ibanOf(c) && (inv ? invoiceDue(quoteTotals().total).left > 0 : dep)) notes.push(`<span data-qr></span>Dokument bude bez QR platby, firma nemá vyplněné číslo účtu. ${may('company') ? `<a href="#/firmy/${esc(c.id)}" data-act="fixCompany">Doplnit účet</a>` : 'Doplní ho majitel účtu.'}`);
   const warn = !notes.length ? '' : notes.length === 1 ? `<div class="plan-note" id="docNotes"><p>${notes[0]}</p></div>` : `<div class="plan-note" id="docNotes"><ul>${notes.map((n) => `<li>${n}</li>`).join('')}</ul></div>`;
   dv.innerHTML = `${top}${inv && q.invoice_no ? payBoxHtml() : ''}${warnVer}${warn}${view === 'quote' ? shareBox() : ''}<div class="paper">${docHtml(view)}</div>${inv ? eetNote() : ''}`;
   renderTotalBar();
@@ -3003,8 +3006,8 @@ function defaultMessage(kind) {
   const q = S.quote;
   const c = S.companies.find((x) => x.id === q.company_id) || {};
   const what = kind === 'invoice'
-    ? `fakturu ${q.invoice_no}${q.title ? ` za ${q.title}` : ''}. ${invoiceDue(quoteTotals().total).left > 0 ? `Splatnost je ${dateCz(q.invoice_due)}${ibanOf(c) ? ', platit můžete i QR kódem na faktuře' : ''}` : 'Je už celá zaplacená, posílám ji pro vaši evidenci'}`
-    : `cenovou nabídku${q.title ? ` na ${q.title}` : ''}`;
+    ? `fakturu ${q.invoice_no}${q.title ? ` za zakázku ${q.title}` : ''}. ${invoiceDue(quoteTotals().total).left > 0 ? `Splatnost je ${dateCz(q.invoice_due)}${ibanOf(c) ? ', platit můžete i QR kódem na faktuře' : ''}` : 'Je už celá zaplacená, posílám ji pro vaši evidenci'}`
+    : `cenovou nabídku${q.title ? ` na zakázku ${q.title}` : ''}`;
   return `Dobrý den,\nv příloze posílám ${what}.\nKdyby vám cokoli nebylo jasné, ozvěte se.\n\nS pozdravem\n${c.name || S.me.user.name || ''}${c.phone ? `\n${c.phone}` : ''}`;
 }
 
