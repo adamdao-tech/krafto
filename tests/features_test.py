@@ -2,6 +2,8 @@
 
 Běží proti stejnému prostředí jako security_test.py (viz tests/README.md), dev server spusťte s --test-scheduled.
 """
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import base64, gzip, hashlib, hmac, os, sqlite3, struct, subprocess, sys, time, json, tempfile
 import requests
 
@@ -83,7 +85,9 @@ ADM.put(B + f'/api/admin/tenants/{P_ID}', json={'plan': 'profi', 'status': 'acti
 
 print('--- 2. Upozornění na útratu AI')
 sql("DELETE FROM sys_flags")
-sql("INSERT INTO ai_usage (tenant_id, day, calls, cost_uusd) VALUES ('global-test', date('now'), 0, 6000000)")
+# Krafto počítá den podle Prahy, date('now') v SQLite je UTC a po půlnoci by test hlásil chybu.
+DEN = datetime.now(ZoneInfo('Europe/Prague')).date().isoformat()
+sql(f"INSERT INTO ai_usage (tenant_id, day, calls, cost_uusd) VALUES ('global-test', '{DEN}', 0, 6000000)")
 r = P.post(B + '/api/ai/intake', json={'text': 'Plot 10 m'})
 flags = [x['key'] for x in sql('SELECT key FROM sys_flags')]
 ok(r.status_code == 200 and any(k.startswith('ai50:') for k in flags), f'nad 50 % rozpočtu se zapíše upozornění: {flags}')
