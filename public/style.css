@@ -340,8 +340,12 @@ tr.cat td { background: var(--paper); font-weight: 700; padding: 10px 4px 6px; b
 #toast {
   position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
   background: var(--ink); color: var(--paper); padding: 12px 18px; border-radius: var(--radius);
-  font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; max-width: 90vw;
+  font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; width: max-content; max-width: min(90vw, 560px);
 }
+/* V nabídce je dole součet a přepínač dokladů, hláška je nesmí zakrýt. */
+body:has(.bottomdock) #toast { bottom: 160px; }
+@media (max-width: 720px) { body:has(.bottomdock) #toast { bottom: calc(224px + env(safe-area-inset-bottom)); } }
+@media (max-width: 350px) { body:has(.bottomdock) #toast { bottom: calc(256px + env(safe-area-inset-bottom)); } }
 #toast.show { opacity: 1; }
 #toast.ok { display: flex; align-items: center; gap: 10px; }
 #toast .fajfka { width: 22px; height: 22px; }
@@ -916,11 +920,15 @@ dialog.dlg .pick:has(input:checked) { border-color: var(--ink); box-shadow: inse
   .next-row > button { flex: 1 1 100%; }
 }
 .verify-box:empty, .mails-left:empty, #sentLog:empty { display: none; }
-.verify-box .zero-note .row { margin-top: 10px; }
+.verify-box .zero-note .row, #sendDlg .verify-box .zero-note .row { margin-top: 10px; justify-content: flex-start; }
+.verify-box button { max-width: 100%; white-space: normal; }
 .sent-more > summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; font-size: 14px; min-height: 36px; display: flex; align-items: center; }
 .sent-log b { color: var(--ink); } .sent-log .err { color: var(--danger, #b3261e); }
 
 @media (max-width: 380px) { .tabs a { font-size: 12px; padding: 0; } }
+
+/* Na nejužších telefonech by se logo krylo se stavem služby a s Podporou. */
+@media (max-width: 350px) { .bar .svc span { display: none; } .bar .wordmark img { height: 24px; } .bar { justify-content: flex-start; padding-left: 56px; } }
 
 /* ---------- Prázdný ceník: dvě cesty ---------- */
 .choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; margin-top: 8px; }

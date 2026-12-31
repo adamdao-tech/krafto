@@ -117,7 +117,8 @@ with sync_playwright() as p:
         ok(pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'{h}: vejde se na mobil')
         shot('qa5-mobil-' + h.split('/')[0])
     all_, one = A.get(B + '/api/invoices').json(), A.get(B + '/api/invoices', params={'company': F2}).json()
-    ok(all_['totals']['year'] == 356 and one['totals']['year'] == 0 and one['totals']['open'] == 1000 and all_['totals']['open'] == 1152.2, f"součty podle firmy ({one['totals']})")
+    # Platba je ze včerejška: 1. ledna už patří do loňských příjmů.
+    ok(all_['totals']['year'] == (356 if yest[:4] == today()[:4] else 0) and one['totals']['year'] == 0 and one['totals']['open'] == 1000 and all_['totals']['open'] == 1152.2, f"součty podle firmy ({one['totals']})")
     r = X.get(B + '/api/invoices', params={'company': F1}).json()
     ok(r['invoices'] == [] and r['totals']['year'] == 0, 'cizí firma ve filtru nic neukáže')
     ok(not errs, f'bez chyb v aplikaci ({errs})')

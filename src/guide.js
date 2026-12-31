@@ -16,7 +16,7 @@ const IMAGES = { firma, cenik, zadani, otazky, navrh, polozky, zakaznik, nahled,
 // need: oprávnění, bez kterého krok nedává smysl (kolega firmu nezakládá). link: kam krok v aplikaci vede.
 export const STEPS = [
   { id: 'firma', title: 'Načtěte svou firmu', need: 'company', link: ['#/firmy', 'Otevřít Firmy'],
-    text: ['Zadejte IČO. Název a adresa se doplní z registru ARES.', 'Přidejte telefon a e-mail, zákazník je uvidí na nabídce.', 'Číslo účtu stačí doplnit před první zálohou nebo fakturou.'],
+    text: ['Dejte Přidat firmu, zadejte IČO a potom Načíst z ARES. Název a adresa se doplní samy.', 'Přidejte telefon a e-mail, zákazník je uvidí na nabídce.', 'Číslo účtu stačí doplnit před první zálohou nebo fakturou. Nakonec dejte Uložit firmu.'],
     images: [['firma', 'Údaje firmy s telefonem, e-mailem a volbou plátce DPH']] },
   { id: 'cenik', title: 'Připravte si ceník', link: ['#/cenik/polozky', 'Otevřít Ceník'],
     text: ['Máte ceník od dodavatele? Nahrajte PDF, fotku nebo CSV. Krafto položky přečte, vy je zkontrolujete a uložíte.', 'Nemáte ho? Vložte vzorové položky pro svůj obor a doplňte k nim ceny.', 'Když jsou v ceníku nákupní ceny, nastavte si v Nastavení přirážku.'],
