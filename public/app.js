@@ -176,6 +176,7 @@ async function route() {
     if (view === 'tym') return await viewTeam();
     if (view === 'admin' && isAdmin) return await viewAdmin(id, sub);
     if (view === 'podpora') return await viewSupport(id);
+    if (view === 'postup') return await viewGuide(id);
     return await viewQuotes();
   } catch (e) {
     if (!(e instanceof Stale) && e.status !== 401) renderError(e);
@@ -184,7 +185,7 @@ async function route() {
 
 // Po odhlášení nesmí v paměti zůstat data předchozího účtu.
 function forget() {
-  Object.assign(S, { invEdits: {}, backTo: null, openInvite: false, quoteCo: '', inv: null, me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null, team: null });
+  Object.assign(S, { invEdits: {}, backTo: null, openInvite: false, quoteCo: '', inv: null, me: null, items: [], sources: [], itemsV: '', companies: [], quotes: [], quote: null, kits: [], setup: null, billing: null, team: null, guide: null });
   $('#tabs').hidden = false;
 }
 
@@ -1694,8 +1695,8 @@ const polozek = (n) => pocet(n, 'položka', 'položky', 'položek');
 function cenikPanel() {
   const [, , p] = (location.hash.slice(1) || '').split('/');
   if (p === 'sady' || p === 'nahrane' || p === 'polozky') return p;
-  // Prázdný ceník začíná nahráním.
-  return S.items.length ? 'polozky' : 'nahrane';
+  // I prázdný ceník začíná na Položkách: tam je na výběr nahrání ceníku i vzorové položky podle oboru.
+  return 'polozky';
 }
 
 async function viewItems() {
@@ -1710,7 +1711,7 @@ async function viewItems() {
       <div><h1>Ceník</h1><p class="muted">${Object.keys(KIND).every((x) => !kindMarkup(x, st))
         ? 'Ceny bez DPH. Do nabídky jdou tak, jak jsou. Když máte v ceníku nákupní ceny od dodavatele, ' + (may('settings') ? 'nastavte si přirážku v <a href="#/nastaveni">Nastavení</a>.' : 'přirážku nastaví majitel účtu.')
         : `Ceny bez DPH a bez přirážky. Prodejní cenu Krafto dopočítá: ${Object.entries(KIND).map(([x, v]) => `${v.toLowerCase()} +${nf.format(kindMarkup(x, st))} %`).join(', ')} (${may('settings') ? 'změníte v <a href="#/nastaveni">Nastavení</a>' : 'nastavuje majitel účtu'}).`}</p></div>
-      ${panel === 'nahrane' ? '' : `<a class="btn ${panel === 'sady' ? '' : 'primary'}" href="#/cenik/nahrane">Nahrát ceník</a>`}
+      ${panel === 'nahrane' || (panel === 'polozky' && !S.items.length) ? '' : `<a class="btn ${panel === 'sady' ? '' : 'primary'}" href="#/cenik/nahrane">Nahrát ceník</a>`}
     </div>
     <nav class="kind-tabs panel-tabs" aria-label="Části ceníku">
       ${tab('polozky', S.items.length ? '#/cenik' : '#/cenik/polozky', 'Položky', S.items.length)}
@@ -1747,6 +1748,19 @@ function renderSourcesPanel() {
 const emptyItemsHelp = () => `
   <p class="muted">Položky můžete <a href="#/cenik/polozky">přidat ručně</a>${settings().tradeKey ? ', nebo začít s typickými položkami pro váš obor a doplnit k nim ceny.</p><p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p>'
     : may('settings') ? '. Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>' : '.</p>'}`;
+
+// Prázdný ceník: dvě rovnocenné cesty vedle sebe.
+function emptyItemsChoice() {
+  const st = settings();
+  return `<div class="choice">
+    <div><h3>Mám ceník</h3><p class="muted">PDF, fotka nebo CSV od dodavatele. Krafto položky přečte a vy je zkontrolujete.</p>
+      <a class="btn primary" href="#/cenik/nahrane">Nahrát ceník</a></div>
+    <div><h3>Ceník nemám</h3>${st.tradeKey
+      ? `<p class="muted">Vložíme typické položky pro obor${st.trade ? ` <b>${esc(st.trade)}</b>` : ''}, zatím bez cen. Ty doplníte sami.</p><button type="button" data-act="tradeItems">Použít vzorový ceník</button>`
+      : may('settings') ? '<p class="muted">Vyberte si v Nastavení obor a nabídneme vám typické položky.</p><a class="btn" href="#/nastaveni">Vybrat obor</a>'
+        : '<p class="muted">Položky přidáte ručně tlačítkem nahoře.</p>'}</div>
+  </div>`;
+}
 
 function renderItemsPanel() {
   $('#cenikPanel').innerHTML = `
@@ -1816,8 +1830,7 @@ function renderItemsTable() {
   const box = $('#itemsTable');
   if (!box) return;
   if (!S.items.length) {
-    box.innerHTML = `<p class="muted">Ceník je prázdný. <a href="#/cenik/nahrane">Nahrajte ho z dokumentu</a>, nebo přidejte položky ručně.</p>
-      ${settings().tradeKey ? '<p><button type="button" data-act="tradeItems">Vložit vzorové položky pro můj obor</button></p><p class="muted small">Vloží typické položky bez cen. Ceny pak doplníte sami.</p>' : '<p class="muted small">Když si v <a href="#/nastaveni">Nastavení</a> vyberete obor, můžete začít se vzorovými položkami.</p>'}`;
+    box.innerHTML = emptyItemsChoice();
     return;
   }
   const words = searchWords(S.itemFilter);
@@ -2714,7 +2727,7 @@ function setupCard() {
   if (!next) return `<section class="section setup"><div class="section-head"><h2>Máte hotovo to hlavní</h2>${hide}</div>${more}</section>`;
   return `<section class="section setup">
     <div class="section-head"><h2>${steps[0].done ? 'Pojďme na první nabídku' : `Vítejte v Kraftu${first ? `, ${esc(first)}` : ''}`}</h2>${hide}</div>
-    <p class="muted">Tři kroky k vaší první cenové nabídce.</p>
+    <p class="muted">Tři kroky k vaší první cenové nabídce. Celou cestu až k faktuře ukazuje <a href="#/postup">Postup</a>.</p>
     <ol class="setup-steps">${steps.map((x) => `<li class="${x.done ? 'done' : x === next ? 'next' : ''}">
       <span class="mark" aria-hidden="true">${x.done ? '✓' : ''}</span>
       <div><b>${esc(x.title)}</b>${x.done ? '<span class="muted small"> hotovo</span>' : `<p>${x.text}</p>`}
@@ -3525,6 +3538,27 @@ function tkThread(messages, fileUrl, me, initials) {
 // Boční panel s údaji o požadavku (stejný pro řemeslníka i správce).
 const tkInfo = (rows, extra = '') => `<aside class="section tk-info"><h2>Údaje</h2><dl>${rows.filter(Boolean).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>${extra}</aside>`;
 
+// ---------- Postup: jak s Kraftem pracovat (texty a snímky jen pro přihlášené, src/guide.js) ----------
+async function viewGuide(id) {
+  if (!S.guide) S.guide = (await fresh(api('GET', '/api/guide'))).steps;
+  const steps = S.guide.filter((x) => !x.need || may(x.need));
+  const src = (n) => (n.startsWith('/') ? n : `/api/guide/img/${encodeURIComponent(n)}`);
+  render(`<div class="guide">
+    <h1>Postup</h1>
+    <p class="lead">Od prázdného účtu k zaplacené faktuře. Snímky jsou z telefonu. Na počítači je to stejné, jen menu je nahoře.</p>
+    <nav class="guide-nav" aria-label="Kroky postupu"><ol>${steps.map((x) => `<li><a href="#/postup/${esc(x.id)}">${esc(x.title)}</a></li>`).join('')}</ol></nav>
+    <ol class="guide-steps">${steps.map((x) => `<li id="postup-${esc(x.id)}" class="n${x.images.length}">
+      <div class="guide-text"><h2 tabindex="-1">${esc(x.title)}</h2>
+        <ul>${x.text.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+        ${x.tip ? `<p class="guide-tip">${esc(x.tip)}</p>` : ''}
+        ${x.link ? `<a class="btn" href="${esc(x.link[0])}">${esc(x.link[1])}</a>` : ''}</div>
+      ${x.images.length ? `<div class="guide-shots" ${x.images.length > 1 ? `tabindex="0" role="region" aria-label="Snímky: ${esc(x.title)}"` : ''}>${x.images.map(([n, alt]) => `<figure><img src="${esc(src(n))}" width="280" height="606" loading="lazy" alt="${esc(alt)}"></figure>`).join('')}</div>` : ''}
+    </li>`).join('')}</ol>
+  </div>`);
+  const el = id && document.getElementById(`postup-${id}`);
+  if (el) { el.scrollIntoView(); $('h2', el).focus({ preventScroll: true }); }
+}
+
 async function viewSupport(id) {
   if (id === 'novy') return viewNewTicket();
   if (id) return viewTicket(id);
@@ -3533,7 +3567,7 @@ async function viewSupport(id) {
   S.me.unreadTickets = S.tk.tickets.filter((t) => t.unread).length;
   helpCount();
   render(`
-    <div class="head"><div><h1>Podpora</h1><p class="muted">Napište nám, když něco nefunguje nebo nevíte, jak dál. Odpověď přijde na e-mail a najdete ji i tady.</p></div>
+    <div class="head"><div><h1>Podpora</h1><p class="muted">Napište nám, když něco nefunguje nebo nevíte, jak dál. Odpověď přijde na e-mail a najdete ji i tady. Jak s Kraftem pracovat krok za krokem, ukazuje <a href="#/postup">Postup</a>.</p></div>
       <a class="btn primary" href="#/podpora/novy">Nový požadavek</a></div>
     <div id="tkList"></div>
     <section class="section faq">

@@ -31,6 +31,8 @@ export const RULES = {
   'GET /api/ares/:ico': 'company',
 
   'GET /api/trades/:key': 'self',
+  'GET /api/guide': 'self',
+  'GET /api/guide/img/:name': 'self',
   'GET /api/items': 'prices',
   'POST /api/items': 'prices',
   'POST /api/items/bulk': 'prices',

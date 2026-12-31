@@ -31,7 +31,7 @@
   "send_email": [{ "name": "EMAIL" }],
 
   // Písmo pro PDF nabídek se do Workeru přibalí jako binární data.
-  "rules": [{ "type": "Data", "globs": ["**/*.ttf"], "fallthrough": true }],
+  "rules": [{ "type": "Data", "globs": ["**/*.ttf", "**/*.webp"], "fallthrough": true }],
 
   "vars": {
     "CLAUDE_MODEL": "claude-sonnet-5-6",

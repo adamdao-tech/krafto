@@ -19,6 +19,7 @@ import { addMonths, planAt, remaining, schedule, changeOptions } from './schedul
 import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productName, planKey, effectivePlan, TRIAL_DAYS, addDays, trialOver, MAIL_LIMITS, mailsSent, getUsage, aiLimitFor, withAi, useAi, refundAi, checkQuoteAllowed, checkCompanyAllowed, teamSeats } from './plans.js';
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
+import { STEPS, guideImage } from './guide.js';
 import { pickCatalog, matchByName, overview } from './catalog.js';
 import { loadKits, saveKit, expandKit, previewKit, kitAmount } from './kits.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
@@ -617,6 +618,13 @@ route('POST', '/api/items', async ({ env, request, session }) => {
 
 // Šablony oborů: seznam a vzorové položky ceníku (bez cen).
 route('GET', '/api/trades', async () => json({ trades: tradeList() }), { auth: false });
+// Postup je jen pro přihlášené, proto jde přes API a ne ze složky public/.
+route('GET', '/api/guide', async () => json({ steps: STEPS }));
+route('GET', '/api/guide/img/:name', async ({ params }) => {
+  const img = guideImage(params.name);
+  if (!img) throw new HttpError(404, 'Nenalezeno.');
+  return new Response(img, { headers: { 'content-type': 'image/webp', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' } });
+});
 route('GET', '/api/trades/:key', async ({ params }) => {
   const k = tradeKey(params.key);
   if (!k) throw new HttpError(404, 'Obor nenalezen.');

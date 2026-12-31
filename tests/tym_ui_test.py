@@ -78,7 +78,7 @@ with sync_playwright() as p:
     b.wait_for_timeout(600)
     ok(tok not in b.url and b.evaluate('location.hash') == '#/nabidky', 'použitý odkaz nezůstane v adrese')
     tabs = [x.inner_text().strip() for x in b.locator('#tabs a:visible').all()]
-    ok(tabs == ['Nabídky', 'Ceník', 'Nastavení'], f'kolega má v menu jen svoje části {tabs}')
+    ok(tabs == ['Nabídky', 'Ceník', 'Nastavení', 'Postup'], f'kolega má v menu jen svoje části {tabs}')
     ok('Plot u lesa' in b.inner_text('main') or 'Karel Zákazník' in b.inner_text('main'), 'vidí nabídky své firmy')
     ok('Tři kroky' not in b.inner_text('main') and 'předplatné' not in b.inner_text('main').lower(), 'průvodce majitele ani předplatné kolega nevidí')
     shot(b, '4-kolega-nabidky-mobil')
