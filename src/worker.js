@@ -20,6 +20,7 @@ import { PLANS, PRICES, PAID, PACKS, PACK_PLANS, publicPlans, isPack, productNam
 import { quotePage, notFoundPage, acceptState, PUBLIC_HEADERS } from './public.js';
 import { TRADES, tradeKey, tradeList } from './trades.js';
 import { STEPS, guideImage } from './guide.js';
+import { previewPage, freshRequest, frameable } from './preview.js';
 import { pickCatalog, matchByName, overview } from './catalog.js';
 import { loadKits, saveKit, expandKit, previewKit, kitAmount } from './kits.js';
 import { getSupplier, saveSupplier, supplierReady, issueInvoice, unbilled, parseInvoice, invoicesCsv, pragueDate } from './invoicing.js';
@@ -2627,44 +2628,52 @@ async function handleApi(request, env, url, ctx) {
   throw new HttpError(404, 'Nenalezeno.');
 }
 
+async function serve(request, env, ctx) {
+  const url = new URL(request.url);
+  // Jediná oficiální adresa je krafto.cz (cookie přihlášení platí jen pro ni).
+  if (url.hostname === 'www.krafto.cz') {
+    url.hostname = 'krafto.cz';
+    return Response.redirect(url.toString(), 301);
+  }
+  // Obecný strop na API a veřejné nabídky z jedné IP (běžné používání se k němu nepřiblíží).
+  if ((url.pathname.startsWith('/api/') || url.pathname.startsWith('/n/')) && !(await rateGate(env, 'RL_API', clientIp(request)))) {
+    return url.pathname.startsWith('/n/')
+      ? new Response(RL_MSG, { status: 429, headers: { ...PUBLIC_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' } })
+      : json({ error: RL_MSG }, 429, { 'retry-after': '60' });
+  }
+  if (url.pathname.startsWith('/n/')) {
+    try {
+      return await handlePublic(request, env, url, ctx);
+    } catch (e) {
+      console.error(e);
+      ctx.waitUntil(logError(env, '/n/…', 500, e && e.message).catch(() => {}));
+      return new Response(notFoundPage(), { status: 500, headers: PUBLIC_HEADERS });
+    }
+  }
+  if (url.pathname.startsWith('/api/')) {
+    try {
+      return await handleApi(request, env, url, ctx);
+    } catch (e) {
+      if (e instanceof HttpError) {
+        // Chyby AI a e-mailů (502) se počítají do stavu služby.
+        if (e.status === 502) ctx.waitUntil(logError(env, url.pathname, e.status, e.message).catch(() => {}));
+        return json({ error: e.message, code: e.code }, e.status);
+      }
+      console.error(e);
+      ctx.waitUntil(logError(env, url.pathname, 500, e && e.message).catch(() => {}));
+      return json({ error: 'Na serveru nastala chyba. Zkuste to znovu. Stav služby najdete na krafto.cz/status.' }, 500);
+    }
+  }
+  return env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    // Jediná oficiální adresa je krafto.cz (cookie přihlášení platí jen pro ni).
-    if (url.hostname === 'www.krafto.cz') {
-      url.hostname = 'krafto.cz';
-      return Response.redirect(url.toString(), 301);
-    }
-    // Obecný strop na API a veřejné nabídky z jedné IP (běžné používání se k němu nepřiblíží).
-    if ((url.pathname.startsWith('/api/') || url.pathname.startsWith('/n/')) && !(await rateGate(env, 'RL_API', clientIp(request)))) {
-      return url.pathname.startsWith('/n/')
-        ? new Response(RL_MSG, { status: 429, headers: { ...PUBLIC_HEADERS, 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' } })
-        : json({ error: RL_MSG }, 429, { 'retry-after': '60' });
-    }
-    if (url.pathname.startsWith('/n/')) {
-      try {
-        return await handlePublic(request, env, url, ctx);
-      } catch (e) {
-        console.error(e);
-        ctx.waitUntil(logError(env, '/n/…', 500, e && e.message).catch(() => {}));
-        return new Response(notFoundPage(), { status: 500, headers: PUBLIC_HEADERS });
-      }
-    }
-    if (url.pathname.startsWith('/api/')) {
-      try {
-        return await handleApi(request, env, url, ctx);
-      } catch (e) {
-        if (e instanceof HttpError) {
-          // Chyby AI a e-mailů (502) se počítají do stavu služby.
-          if (e.status === 502) ctx.waitUntil(logError(env, url.pathname, e.status, e.message).catch(() => {}));
-          return json({ error: e.message, code: e.code }, e.status);
-        }
-        console.error(e);
-        ctx.waitUntil(logError(env, url.pathname, 500, e && e.message).catch(() => {}));
-        return json({ error: 'Na serveru nastala chyba. Zkuste to znovu. Stav služby najdete na krafto.cz/status.' }, 500);
-      }
-    }
-    return env.ASSETS.fetch(request);
+    if (env.MOBILE_PREVIEW !== '1') return serve(request, env, ctx);
+    // Jen dev: náhled v šířce telefonu (src/preview.js).
+    const { pathname } = new URL(request.url);
+    if (pathname === '/mobil' || pathname === '/index_mobile.php') return previewPage();
+    return !pathname.startsWith('/api/') ? frameable(await serve(freshRequest(request), env, ctx)) : serve(request, env, ctx);
   },
 
   // Cron (wrangler.jsonc → triggers): v noci záloha databáze do R2, ráno připomínky nabídek.
