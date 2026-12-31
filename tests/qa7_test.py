@@ -1,5 +1,5 @@
 """Nálezy QA7: soubory po odhlášení, vložení účtenky a snímku, potvrzení s fajfkou. Potřebuje Playwright."""
-import base64, io, os, sys, time
+import io, os, re, sys, time
 from PIL import Image
 from playwright.sync_api import sync_playwright
 from helpers import B, FAILS, client, ok, sql, today
@@ -65,6 +65,21 @@ with sync_playwright() as p:
     pub = b.new_context(viewport={'width': 390, 'height': 800}).new_page(); pub.goto(B + '/n/' + url.split('/n/')[1])
     pub.click('#potvrzeni button[type=submit]'); pub.wait_for_selector('.pub-box.ok .fajfka')
     ok('Nabídka je přijatá' in pub.inner_text('.pub-box.ok') and pub.locator('.ok-head .fajfka').bounding_box()['width'] == 36, 'zákazník po přijetí vidí fajfku'); pub.wait_for_timeout(700); SHOTS and pub.screenshot(path=f'{SHOTS}/prijato.png')
+
+    ok(not re.search(r'\b0\d\. |\. 0\d\. ', pub.inner_text('main')), 'datum u zákazníka je bez nul, stejně jako v aplikaci')
+
+    print('--- 4b. Malý telefon')
+    m = page(320); m.goto(f'{B}/app#/nabidka/{qid}'); m.wait_for_selector('.docnav')
+    hit = m.evaluate("(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), l = r('.wordmark img'); return [r('.bar .svc').right <= l.left, l.right <= r('.bar .help').left]; })()")
+    ok(hit == [True, True], f'320 px: logo nezakrývá stav služby ani Podporu {hit}')
+    m.locator('.docnav button', has_text='Cenová nabídka').click(); m.wait_for_selector('#shareUrl')
+    m.get_by_role('button', name='Kopírovat').click(); m.wait_for_selector('#toast.show'); m.wait_for_timeout(300)
+    t, d = m.locator('#toast').bounding_box(), m.locator('.bottomdock').bounding_box()
+    ok(t['y'] + t['height'] <= d['y'] and t['width'] <= 320, f'320 px: hláška nezakrývá součet ({t["y"] + t["height"]:.0f} a {d["y"]:.0f})'); shot(m, 'maly')
+    m.get_by_role('button', name='Odeslat e-mailem').first.click(); m.wait_for_selector('#sendDlg[open]')
+    ok('na zakázku Koupelna' in m.input_value('#sendDlg [name=message]'), 'text e-mailu je česky správně')
+    ins = m.evaluate("(() => { const b = document.querySelector('.verify-box .row').getBoundingClientRect(); return [...document.querySelectorAll('.verify-box .row button')].every((x) => x.getBoundingClientRect().left >= b.left - 1 && x.getBoundingClientRect().right <= b.right + 1); })()")
+    ok(ins, '320 px: tlačítka pro ověření e-mailu nepřetékají z rámečku')
 
     print('--- 5. Po odhlášení se neotevře ani fotka, kterou už prohlížeč viděl')
     pg.goto(B + urls[0]); pg.goto(B + urls[1]); pg.goto(B + '/app#/nabidky'); pg.wait_for_selector('.logout'); pg.click('.logout'); pg.wait_for_selector('.auth')
