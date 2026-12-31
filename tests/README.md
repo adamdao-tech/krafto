@@ -29,6 +29,7 @@ python3 tests/qa4_test.py        # ověření e-mailu, datum nabídky, historie 
 python3 tests/qa6_test.py        # nálezy QA6: podklady pro účetní po firmách, název a obsah ZIPu, výdaje bez firmy (Playwright)
 python3 tests/qa5_test.py        # rozepsaná úhrada na faktuře, částka k úhradě v panelu, víc firem v přehledech a v editoru (Playwright)
 python3 tests/postup_test.py      # Postup jen pro přihlášené a prázdný ceník se dvěma cestami (Playwright)
+python3 tests/qa7_test.py        # soubory po odhlášení, vložení účtenky a snímku, potvrzení s fajfkou (Playwright)
 python3 tests/nahled_test.py      # mobilní náhled /mobil: šířky, celý průchod v rámečku a že na ostrém webu není (Playwright)
 python3 tests/tym_test.py        # tým: oprávnění role Kolega na každé cestě API, oddělení firem, konec tarifu, odebrání (Node)
 python3 tests/tym_pozvanky_test.py # tým: pozvánky (48 hodin, jednou, odvolání, plný tým), změna firem, odebrání člena
